@@ -7,8 +7,8 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf
 test('acceptance bundle and permission identity belong to the fork', () => {
   const config = JSON.parse(read('src-tauri/tauri.conf.json'));
   assert.equal(config.identifier, 'com.liushuya.voiceinput.dev');
-  assert.equal(config.productName, 'Voice Input Dev');
-  assert.equal(config.app.windows[0].title, 'Voice Input Dev');
+  assert.equal(config.productName, 'Speak More');
+  assert.equal(config.app.windows[0].title, 'Speak More');
   assert.ok(!config.plugins?.updater, 'no upstream update feed or signing key');
   assert.doesNotMatch(read('src-tauri/Info.plist'), /OpenLess/);
   const lib = read('src-tauri/src/lib.rs');

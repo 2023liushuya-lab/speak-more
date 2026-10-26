@@ -1,3 +1,4 @@
+import { MouthMark } from './MouthMark';
 // Onboarding.tsx — first-run permission and service setup.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -578,16 +579,7 @@ function BrandHeader({
         marginBottom: compact ? 4 : 18,
       }}
     >
-      <img
-        src="AppIcon.png"
-        alt="OpenLess"
-        style={{
-          width: compact ? 48 : 52,
-          height: compact ? 48 : 52,
-          borderRadius: compact ? 12 : 13,
-          flexShrink: 0,
-        }}
-      />
+      <MouthMark size={compact ? 48 : 52} />
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: compact ? 17 : 18, fontWeight: 650 }}>{title}</div>
         <div style={{ fontSize: 12.5, color: 'var(--ol-ink-3)', marginTop: 2, lineHeight: 1.45 }}>

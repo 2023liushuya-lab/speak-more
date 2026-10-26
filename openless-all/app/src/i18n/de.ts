@@ -57,7 +57,7 @@ export const de: typeof zhCN = {
       'Leer lassen, um den offiziellen Sync-Server zu verwenden. Die Adresse muss mit https:// beginnen und eine Root-URL sein.',
     protocolTitle: 'Cloud-Sync: Vereinbarung und Datenschutz',
     protocolIntro:
-      'OpenLess und seine unabhängigen Entwickler respektieren Ihre Privatsphäre und schützen Ihre Daten. Lesen Sie diese Hinweise, bevor Sie fortfahren.',
+      'Speak More und seine unabhängigen Entwickler respektieren Ihre Privatsphäre und schützen Ihre Daten. Lesen Sie diese Hinweise, bevor Sie fortfahren.',
     protocolPasswordTitle: 'Synchronisierungspasswort sicher aufbewahren',
     protocolPassword:
       'Passwort und Entschlüsselungsschlüssel werden lokal verwendet und nicht an den Sync-Dienst gesendet. Geht das Passwort verloren und kann kein Gerät das Backup mehr entsperren, können wir den Inhalt nicht wiederherstellen.',
@@ -66,7 +66,7 @@ export const de: typeof zhCN = {
       'Einstellungen, API-Schlüssel und Textverlauf werden auf diesem Gerät verschlüsselt. Backup-Inhalte werden als Geheimtext übertragen und gespeichert. Der Sync-Dienst kann Ihre API-Schlüssel daraus weder lesen noch verwenden und führt damit keine Modellanfragen aus.',
     protocolExcludedTitle: 'Anmeldestatus und sichtbare Metadaten',
     protocolExcluded:
-      'Das Backup enthält weder Sync-Passwort noch Entschlüsselungsschlüssel, von OpenLess verwaltete GitHub/OAuth-Anmeldedaten, Zugriffstoken oder private Geräteschlüssel. Die Kontoanmeldung verarbeitet notwendige Zugangsdaten separat. Kontokennung, Größe, Versionen und Sync-Zeiten bleiben für den Server sichtbar.',
+      'Das Backup enthält weder Sync-Passwort noch Entschlüsselungsschlüssel, von Speak More verwaltete GitHub/OAuth-Anmeldedaten, Zugriffstoken oder private Geräteschlüssel. Die Kontoanmeldung verarbeitet notwendige Zugangsdaten separat. Kontokennung, Größe, Versionen und Sync-Zeiten bleiben für den Server sichtbar.',
     protocolCheck:
       'Ich habe diese Vereinbarung gelesen, verstehe den Umfang und bewahre mein Sync-Passwort sicher auf.',
     protocolBack: 'Zurück zum Umfang',
@@ -281,15 +281,15 @@ export const de: typeof zhCN = {
     Changed: 'Der Shortcut wurde während des Speicherns geändert. Bitte erneut versuchen.',
     label: 'Mac-Diktat-Taste',
     description:
-      'Ersetzt den aktuellen Diktat-Shortcut durch die Mikrofontaste. Beim Beenden von OpenLess wird die Taste an macOS zurückgegeben.',
+      'Ersetzt den aktuellen Diktat-Shortcut durch die Mikrofontaste. Beim Beenden von Speak More wird die Taste an macOS zurückgegeben.',
     Permission:
-      'Erlaube OpenLess unter macOS „Datenschutz & Sicherheit → Bedienungshilfen“ und versuche es erneut.',
+      'Erlaube Speak More unter macOS „Datenschutz & Sicherheit → Bedienungshilfen“ und versuche es erneut.',
     Busy: 'Beende erst die aktuelle Diktat-Sitzung, bevor du den Shortcut änderst.',
     Unavailable:
       'Der Shortcut konnte nicht aktiviert werden; die gespeicherte Zuordnung ist unverändert. Versuche es erneut oder wähle eine andere Taste.',
   },
   app: {
-    name: 'OpenLess',
+    name: 'Speak More',
     tagline: 'Natürlich sprechen, klar schreiben',
   },
   common: {
@@ -368,7 +368,7 @@ export const de: typeof zhCN = {
       sending: 'Deine Frage wird gesendet…',
       addUnavailable: 'Inhalt hinzufügen · noch nicht verfügbar',
       browserUnavailable: 'Vorschau führt keine Befehle aus',
-      answer: 'OpenLess-Antwort',
+      answer: 'Speak More-Antwort',
       layoutError: 'Das Fenster konnte nicht vergrößert werden. Schließe und öffne es erneut.',
     },
     title: 'Nachfragen',
@@ -674,7 +674,7 @@ export const de: typeof zhCN = {
     },
   },
   onboarding: {
-    welcome: 'Willkommen bei OpenLess',
+    welcome: 'Willkommen bei Speak More',
     intro:
       'Lokal sprechen, lokal schreiben. Vor dem Start werden zwei Systemberechtigungen benötigt.',
     accessibilityTitle: 'Bedienungshilfen',
@@ -687,21 +687,21 @@ export const de: typeof zhCN = {
     actionNotApplicable: 'Nicht erforderlich',
     actionGranted: 'Erlaubt',
     actionOpenSystem: 'Systemeinstellungen öffnen',
-    actionRestart: 'Bedienungshilfen zurücksetzen und OpenLess neu starten',
+    actionRestart: 'Bedienungshilfen zurücksetzen und Speak More neu starten',
     actionGrant: 'Erlauben',
     actionRequestMic: 'Zugriff anfordern',
     micNoDeviceHint:
       'Kein Mikrofon erkannt. Schließe ein Mikrofon an, aktiviere es und versuche es erneut.',
     accessibilityHint:
-      'Nach der Freigabe musst du **OpenLess vollständig beenden** und erneut öffnen (Vorgabe von macOS TCC).',
+      'Nach der Freigabe musst du **Speak More vollständig beenden** und erneut öffnen (Vorgabe von macOS TCC).',
     footerHint:
-      'Diese Einführung schließt sich automatisch, sobald beide Berechtigungen erteilt wurden. Falls sie weiterhin angezeigt wird, beende OpenLess über die Menüleiste und starte es erneut.',
+      'Diese Einführung schließt sich automatisch, sobald beide Berechtigungen erteilt wurden. Falls sie weiterhin angezeigt wird, beende Speak More über die Menüleiste und starte es erneut.',
     continueToSettings:
       'Nur Einstellungen öffnen (Spracheingabe und globale Kurzbefehle nicht verfügbar)',
     androidContinue: 'Zur App',
     androidFooterHint:
       'Für Diktate ist Mikrofonzugriff erforderlich. Tippe oben auf „Zugriff anfordern“ oder fahre fort und erteile ihn später in der Übersicht.',
-    androidTitle: 'OpenLess einrichten',
+    androidTitle: 'Speak More einrichten',
     androidIntro: 'Richte Berechtigungen und Dienste für Mobilgeräte Schritt für Schritt ein.',
     androidStepCounter: 'Schritt {{current}} von {{total}}',
     androidBack: 'Zurück',
@@ -710,13 +710,13 @@ export const de: typeof zhCN = {
     androidSteps: {
       microphoneTitle: 'Mikrofonberechtigung',
       microphoneDesc:
-        'Öffne den Android-Berechtigungsdialog und erlaube OpenLess, Sprache aufzunehmen.',
+        'Öffne den Android-Berechtigungsdialog und erlaube Speak More, Sprache aufzunehmen.',
       accessibilityTitle: 'Bedienungshilfendienst',
       accessibilityDesc:
         'Fügt Erkennungsergebnisse in das aktive Eingabefeld ein und hilft, den Eingabekontext zu erkennen.',
       overlayPermissionTitle: 'Berechtigung für schwebende Fenster',
       overlayPermissionDesc:
-        'Erlaube OpenLess, die Aufnahmesteuerung über anderen Apps anzuzeigen.',
+        'Erlaube Speak More, die Aufnahmesteuerung über anderen Apps anzuzeigen.',
       overlayConfigTitle: 'Einstellungen für schwebende Fenster',
       overlayConfigDesc: 'Sichtbarkeit, Aktivierung, Wischaktionen und Tastengröße einstellen.',
       asrTitle: 'ASR-Clouddienst',
@@ -1155,7 +1155,7 @@ export const de: typeof zhCN = {
       fullPromptTitle: 'System-Prompt',
       fullPromptHint: 'Der zu diesem Paket gehörende Prompt.',
       promptChars: '{{count}} Zeichen',
-      runtimeTitle: 'OpenLess-Laufzeitanweisungen',
+      runtimeTitle: 'Speak More-Laufzeitanweisungen',
       runtimeDesc: 'Schreibgeschützte Ergänzungen zur Laufzeit.',
       runtimeContextTitle: 'Kontextgrundlage',
       runtimeContextDesc: 'Aus Sprach- und App-Kontext',
@@ -1562,12 +1562,12 @@ export const de: typeof zhCN = {
       capsuleDisplayPrimaryScreen: 'Nur Hauptbildschirm',
       capsuleDisplayForegroundWindowScreen: 'Bildschirm des Vordergrundfensters',
       capsuleDisplayAllScreens: 'Auf allen Bildschirmen anzeigen',
-      capsuleDisplayModeRestartTitle: 'OpenLess neu starten, um den Anzeigemodus anzuwenden',
+      capsuleDisplayModeRestartTitle: 'Speak More neu starten, um den Anzeigemodus anzuwenden',
       capsuleDisplayModeRestartDesc:
         'Der Wechsel vom Modus für alle Bildschirme erfordert einen Neustart, um die bisherigen Kapselfenster zu schließen. Jetzt neu starten?',
       capsuleStyleLabel: 'Kapselstil',
       capsuleStyleSiri: 'Schimmernder Siri-Stil',
-      capsuleStyleClassic: 'OpenLess-Standardstil',
+      capsuleStyleClassic: 'Speak More-Standardstil',
       stableTranscriptionLabel: 'Stabiler Modus (erst aufnehmen, dann transkribieren)',
       stableTranscriptionDesc:
         'Wenn aktiviert, verbindet sich ASR erst nach dem Aufnahmestopp und erhält die gesamte Aufnahme. Das Ergebnis erscheint später, aber Verbindungsaufbau und Netzwerkschwankungen während der Aufnahme stören die Aufzeichnung nicht.',
@@ -1664,11 +1664,11 @@ export const de: typeof zhCN = {
       windowsSendInputNewlineModeEnter: 'Enter (die meisten Editoren)',
       windowsSendInputNewlineModeShiftEnter: 'Shift+Enter (Chateingabefelder)',
       windowsSendInputNewlineModeCrLf: 'CR+LF Unicode',
-      windowsShowOpenlessInKeyboardListLabel: 'OpenLess in der Tastaturliste anzeigen',
+      windowsShowOpenlessInKeyboardListLabel: 'Speak More in der Tastaturliste anzeigen',
       windowsShowOpenlessInKeyboardListDesc:
-        'Wenn deaktiviert, wechselt Win+Space nicht zu OpenLess. SendInput und Einfügen über die Zwischenablage funktionieren weiterhin. Aktiviere die Option erneut, um den Eintrag wiederherzustellen.',
+        'Wenn deaktiviert, wechselt Win+Space nicht zu Speak More. SendInput und Einfügen über die Zwischenablage funktionieren weiterhin. Aktiviere die Option erneut, um den Eintrag wiederherzustellen.',
       windowsShowOpenlessInKeyboardListError:
-        'Die Tastaturliste konnte nicht aktualisiert werden: Das System hat die Änderung des OpenLess-Sprachprofils abgelehnt.',
+        'Die Tastaturliste konnte nicht aktualisiert werden: Das System hat die Änderung des Speak More-Sprachprofils abgelehnt.',
       historyGroupTitle: 'Verlauf und Kontext',
       historyRetentionLabel: 'Verlauf aufbewahren (Tage)',
       historyRetentionDesc:
@@ -1724,7 +1724,7 @@ export const de: typeof zhCN = {
       marketplaceDevLoginDesc:
         'Identifiziert die hochladende Person. Leer lassen, um Hochladen und „Gefällt mir“ zu deaktivieren.',
       startupAtBoot: 'Bei Anmeldung starten',
-      startupAtBootDesc: 'Startet OpenLess automatisch, wenn du dich anmeldest.',
+      startupAtBootDesc: 'Startet Speak More automatisch, wenn du dich anmeldest.',
       startupAtBootError: 'Start bei Anmeldung konnte nicht geändert werden: {{message}}',
     },
     channels: {
@@ -1810,7 +1810,7 @@ export const de: typeof zhCN = {
       credentialStorageNotice:
         'Zugangsdaten werden im geschützten Zugangsspeicher des Betriebssystems gespeichert.',
       codexOAuthNotice:
-        'Codex OAuth nutzt die lokale Codex-Anmeldung (~/.codex/auth.json). OpenLess speichert dafür weder API-Schlüssel noch Basis-URL.',
+        'Codex OAuth nutzt die lokale Codex-Anmeldung (~/.codex/auth.json). Speak More speichert dafür weder API-Schlüssel noch Basis-URL.',
       asrProviderDesc:
         'Beim Anbieterwechsel werden automatisch die zugehörigen Zugangsdaten geladen.',
       asrTitle: 'ASR (Transkription)',
@@ -2076,7 +2076,7 @@ export const de: typeof zhCN = {
       cancel: 'Aktuelle Aufnahme abbrechen',
       confirm: 'Einfügen über die Kapsel bestätigen',
       switchStyle: 'Zum vorherigen Stil wechseln',
-      openApp: 'OpenLess öffnen',
+      openApp: 'Speak More öffnen',
       stylePackTitle: 'Stilkurzbefehle',
       stylePackDesc:
         'Weise deinen Lieblingsstilpaketen Kurzbefehle zu, um mit einem Tastendruck zu wechseln. Deaktivierte Pakete werden dabei automatisch wieder aktiviert.',
@@ -2101,9 +2101,9 @@ export const de: typeof zhCN = {
     permissions: {
       title: 'Berechtigungen',
       descAcc:
-        'OpenLess benötigt die folgenden Systemberechtigungen. Beende die App nach der Freigabe vollständig und starte sie erneut, damit Änderungen wirksam werden.',
+        'Speak More benötigt die folgenden Systemberechtigungen. Beende die App nach der Freigabe vollständig und starte sie erneut, damit Änderungen wirksam werden.',
       descNoAcc:
-        'OpenLess benötigt Mikrofonzugriff und prüft anhand des globalen Kurzbefehlstatus, ob der native Hook läuft.',
+        'Speak More benötigt Mikrofonzugriff und prüft anhand des globalen Kurzbefehlstatus, ob der native Hook läuft.',
       micLabel: 'Mikrofon',
       micDesc: 'Erfasst deine Spracheingabe.',
       accLabel: 'Bedienungshilfen',
@@ -2132,7 +2132,7 @@ export const de: typeof zhCN = {
       hotkeyFailed: 'Kurzbefehlüberwachung fehlgeschlagen',
       windowsImeLabel: 'Windows-Eingabemethode',
       windowsImeDesc:
-        'Fügt diktierten Text über den OpenLess-TSF-Textdienst ein, der neben Ihrer Eingabemethode aktiv bleibt, um Einschränkungen der Zwischenablage zu umgehen.',
+        'Fügt diktierten Text über den Speak More-TSF-Textdienst ein, der neben Ihrer Eingabemethode aktiv bleibt, um Einschränkungen der Zwischenablage zu umgehen.',
       windowsImeInstalled: 'Installiert',
       windowsImeUnavailable: 'Nicht verfügbar',
       androidImeLabel: 'Eingabemethode (IME)',
@@ -2146,10 +2146,10 @@ export const de: typeof zhCN = {
       androidAccessibilityGrantedStale: 'Erlaubt, nicht verbunden',
       androidAccessibilityMessages: {
         not_android: 'Der Bedienungshilfenstatus ist nur auf Android verfügbar.',
-        not_enabled: 'Aktiviere OpenLess in den Bedienungshilfeneinstellungen des Systems.',
+        not_enabled: 'Aktiviere Speak More in den Bedienungshilfeneinstellungen des Systems.',
         operational: 'Der Bedienungshilfendienst läuft.',
         authorized_not_connected:
-          'Bedienungshilfen sind erlaubt, aber nicht verbunden. Aktiviere OpenLess in den Systemeinstellungen erneut.',
+          'Bedienungshilfen sind erlaubt, aber nicht verbunden. Aktiviere Speak More in den Systemeinstellungen erneut.',
         status_read_failed: 'Der Bedienungshilfenstatus konnte nicht gelesen werden.',
       },
       androidShizukuLabel: 'Shizuku-Erweiterung',
@@ -2159,7 +2159,7 @@ export const de: typeof zhCN = {
       androidShizukuRequestPermission: 'Freigabe anfordern',
       androidShizukuRecover: 'Bedienungshilfen wiederherstellen',
       androidShizukuRecoverConfirm:
-        'Den OpenLess-Bedienungshilfendienst mit Shizuku erneut aktivieren? OpenLess berücksichtigt dabei die beim Schreiben bereits aktivierten Dienste. Ist der globale Bedienungshilfenschalter aus, können beim Aktivieren auch andere registrierte Dienste starten.',
+        'Den Speak More-Bedienungshilfendienst mit Shizuku erneut aktivieren? Speak More berücksichtigt dabei die beim Schreiben bereits aktivierten Dienste. Ist der globale Bedienungshilfenschalter aus, können beim Aktivieren auch andere registrierte Dienste starten.',
       androidShizukuYes: 'ja',
       androidShizukuNo: 'nein',
       androidShizukuAccessibilityOperational: 'Bedienungshilfen sind registriert und laufen.',
@@ -2178,7 +2178,7 @@ export const de: typeof zhCN = {
         unsupported_backend:
           'Dieses Shizuku-Backend ist zu alt. Aktualisiere Shizuku oder Sui auf v11 oder neuer.',
         not_running: 'Shizuku läuft nicht. Starte zuerst Shizuku oder Sui.',
-        not_authorized: 'Shizuku ist nicht freigegeben. Erteile OpenLess die Berechtigung.',
+        not_authorized: 'Shizuku ist nicht freigegeben. Erteile Speak More die Berechtigung.',
         binder_dead: 'Verbindung zu Shizuku verloren. Starte Shizuku neu.',
         authorized_operational: 'Shizuku freigegeben. Bedienungshilfen laufen.',
         authorized_registered_stale:
@@ -2196,7 +2196,7 @@ export const de: typeof zhCN = {
         granted: 'Shizuku-Berechtigung erteilt.',
         denied: 'Shizuku-Berechtigung verweigert.',
         permission_permanently_denied:
-          'Die Shizuku-Freigabe wurde blockiert. Öffne Shizuku und erlaube OpenLess den Zugriff manuell.',
+          'Die Shizuku-Freigabe wurde blockiert. Öffne Shizuku und erlaube Speak More den Zugriff manuell.',
         launched: 'Shizuku-Freigabe geöffnet.',
         launch_failed: 'Shizuku-Freigabe konnte nicht geöffnet werden.',
         open_shizuku: 'Shizuku-Verwaltung geöffnet.',
@@ -2313,20 +2313,20 @@ export const de: typeof zhCN = {
       },
       windowsIme: {
         installed:
-          'Installiert. Die Spracheingabe wechselt vorübergehend zur OpenLess-Eingabemethode.',
+          'Installiert. Die Spracheingabe wechselt vorübergehend zur Speak More-Eingabemethode.',
         notInstalled:
-          'Nicht installiert. OpenLess verwendet die Alternative über Zwischenablage/WM_PASTE.',
+          'Nicht installiert. Speak More verwendet die Alternative über Zwischenablage/WM_PASTE.',
         registrationBroken:
-          'Die Registrierung ist beschädigt. Installiere die OpenLess-Eingabemethode erneut.',
+          'Die Registrierung ist beschädigt. Installiere die Speak More-Eingabemethode erneut.',
         notWindows: 'Nur unter Windows verfügbar.',
       },
     },
     inputMethod: {
-      guidanceTitle: 'OpenLess-Eingabemethode',
+      guidanceTitle: 'Speak More-Eingabemethode',
       enableSystemIme:
-        'Aktiviere OpenLess Voice in Android → Tastatur / Eingabemethoden und wähle sie bei Bedarf aus.',
+        'Aktiviere Speak More Voice in Android → Tastatur / Eingabemethoden und wähle sie bei Bedarf aus.',
       longPressLogo:
-        'Halte im OpenLess-Keyboard das Logo oben links gedrückt, um die systemeigenen Tastatureinstellungen zu öffnen.',
+        'Halte im Speak More-Keyboard das Logo oben links gedrückt, um die systemeigenen Tastatureinstellungen zu öffnen.',
     },
     advanced: {
       multimodalPipelineTitle: 'Multimodale Spracherkennung (experimentell)',
@@ -2348,7 +2348,7 @@ export const de: typeof zhCN = {
         'Verwendet das fcitx5-Plugin zur Textübermittlung. Laufendes Einfügen simuliert Tasten über enigo + XTest.',
       windowsCompositionInputLabel: 'Live-Transkript im Eingabefeld anzeigen (Windows)',
       windowsCompositionInputDesc:
-        'Während du sprichst, erscheint der erkannte Text unterstrichen im Eingabefeld und wird beim Beenden durch das Endergebnis ersetzt. Erfordert die OpenLess-TSF-Eingabekomponente und eine App mit Unterstützung für TSF.',
+        'Während du sprichst, erscheint der erkannte Text unterstrichen im Eingabefeld und wird beim Beenden durch das Endergebnis ersetzt. Erfordert die Speak More-TSF-Eingabekomponente und eine App mit Unterstützung für TSF.',
       streamingInsertSaveClipboardLabel: 'In Zwischenablage kopieren',
       streamingInsertSaveClipboardHint:
         'Kopiert nach erfolgreichem Einfügen den fertigen Text in die Zwischenablage, damit du ihn mit Cmd+V erneut einfügen kannst. Bei „Aus“ bleibt die Zwischenablage unberührt.',
@@ -2491,29 +2491,29 @@ export const de: typeof zhCN = {
       updateDialog: {
         stableChannelSwitch: {
           title: 'Zum stabilen Kanal wechseln',
-          desc: 'Aktuelle Version: OpenLess {{currentVersion}}\nZielversion: OpenLess {{version}}\nDadurch wechselst du vom Beta-Kanal zum stabilen Kanal. Fortfahren?',
+          desc: 'Aktuelle Version: Speak More {{currentVersion}}\nZielversion: Speak More {{version}}\nDadurch wechselst du vom Beta-Kanal zum stabilen Kanal. Fortfahren?',
         },
         available: {
           title: 'Update verfügbar',
-          desc: 'OpenLess {{version}} ist verfügbar. Jetzt aktualisieren?',
+          desc: 'Speak More {{version}} ist verfügbar. Jetzt aktualisieren?',
         },
         downloading: {
           title: 'Update wird heruntergeladen',
-          desc: 'OpenLess {{version}} wird heruntergeladen. Lass die App geöffnet.',
+          desc: 'Speak More {{version}} wird heruntergeladen. Lass die App geöffnet.',
         },
         downloaded: {
           title: 'Update bereit',
-          desc: 'OpenLess {{version}} wurde installiert. Jetzt automatisch neu starten, um es anzuwenden?',
+          desc: 'Speak More {{version}} wurde installiert. Jetzt automatisch neu starten, um es anzuwenden?',
         },
         installing: {
           title: 'Update wird installiert',
-          desc: 'OpenLess {{version}} wird installiert. Lass die App geöffnet.',
+          desc: 'Speak More {{version}} wird installiert. Lass die App geöffnet.',
         },
         install: 'Jetzt aktualisieren',
         androidInstall: 'Herunterladen und Installation öffnen',
         androidInstalled: {
           title: 'Systeminstallation geöffnet',
-          desc: 'Folge den Systemhinweisen, um die Installation abzuschließen. Öffne OpenLess erneut, um {{version}} zu verwenden.',
+          desc: 'Folge den Systemhinweisen, um die Installation abzuschließen. Öffne Speak More erneut, um {{version}} zu verwenden.',
         },
         downloadingLabel: 'Wird heruntergeladen…',
         installingLabel: 'Wird installiert…',
@@ -2530,9 +2530,9 @@ export const de: typeof zhCN = {
     },
   },
   startup: {
-    loading: 'OpenLess wird gestartet…',
+    loading: 'Speak More wird gestartet…',
     loadingDesc: 'Verbindung zum lokalen Dienst wird hergestellt und die Kompatibilität geprüft.',
-    failed: 'OpenLess konnte nicht gestartet werden',
+    failed: 'Speak More konnte nicht gestartet werden',
     recovery:
       'Prüfe erneut. Falls das Problem bleibt, beende die App vollständig und öffne sie wieder. Trat es nach einem Update auf, stelle sicher, dass alle App-Komponenten dieselbe Version verwenden.',
     retry: 'Erneut prüfen',
@@ -2611,7 +2611,7 @@ export const de: typeof zhCN = {
       privacy: 'Berechtigungen und Daten',
       advanced: 'Experimente und Erweiterungen',
       personalize: 'Anpassen',
-      about: 'Über OpenLess und Updates',
+      about: 'Über Speak More und Updates',
       helpCenter: 'Hilfezentrum',
       releaseNotes: 'Versionshinweise',
     },
@@ -2698,10 +2698,10 @@ export const de: typeof zhCN = {
     storageReset: 'Auf Standard zurücksetzen',
     storageReveal: 'Modellordner öffnen',
     storageDesc:
-      'Bei einem eigenen Speicherort wird OpenLess/models im gewählten Ordner erstellt und vorhandene Modelle werden dorthin verschoben. Zuvor bricht OpenLess Downloads ab und entlädt geladene Modelle.',
+      'Bei einem eigenen Speicherort wird Voice Input Dev/models im gewählten Ordner erstellt und vorhandene Modelle werden dorthin verschoben. Zuvor bricht Speak More Downloads ab und entlädt geladene Modelle.',
     storageChooseTitle: 'Übergeordneten Speicherordner für lokale Modelle wählen',
     storageChangeConfirm:
-      'Vorhandene lokale Modelle werden nach {{path}}/OpenLess/models verschoben. Zuvor werden Downloads abgebrochen und geladene Modelle entladen. Fortfahren?',
+      'Vorhandene lokale Modelle werden nach {{path}}/Voice Input Dev/models verschoben. Zuvor werden Downloads abgebrochen und geladene Modelle entladen. Fortfahren?',
     storageResetConfirm:
       'Vorhandene lokale Modelle werden in den Systemstandardordner zurückverschoben. Aktueller Ordner: {{path}}. Fortfahren?',
     modelDir: 'Modellverzeichnis',
@@ -2740,7 +2740,7 @@ export const de: typeof zhCN = {
     foundryEnabling: 'Wird aktiviert…',
     foundryPrepare: 'Modell herunterladen / prüfen',
     runtimeDownloadRestart:
-      'Der Download hat native Laufzeitkomponenten verwendet. Starten Sie OpenLess vor dem Aktivieren neu. Das Modell wird nicht automatisch aktiviert. Jetzt neu starten?',
+      'Der Download hat native Laufzeitkomponenten verwendet. Starten Sie Speak More vor dem Aktivieren neu. Das Modell wird nicht automatisch aktiviert. Jetzt neu starten?',
     restartNow: 'Jetzt neu starten',
     foundryPreparing: 'Wird vorbereitet…',
     foundryReleasing: 'Wird entladen…',

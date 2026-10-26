@@ -1,0 +1,30 @@
+import { useState } from 'react';
+import { useReducedMotion } from 'framer-motion';
+import { brandAssetFor, PRODUCT_NAME } from '../lib/brand';
+
+/** Static at rest; actual APNG only on hover or a genuine pending startup state. */
+export function MouthMark({ size = 32, pending = false }: { size?: number; pending?: boolean }) {
+  const [hovered, setHovered] = useState(false);
+  const reduceMotion = useReducedMotion() ?? true;
+  return (
+    <span
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      title={PRODUCT_NAME}
+      aria-hidden="true"
+      style={{ display: 'inline-flex', width: size, height: size, flexShrink: 0 }}
+    >
+      <picture style={{ display: 'contents' }}>
+        <source media="(prefers-reduced-motion: reduce)" srcSet="/brand/mouth.png" />
+        <img
+          src={brandAssetFor(pending || hovered, reduceMotion)}
+          alt=""
+          width={size}
+          height={size}
+          draggable={false}
+          style={{ objectFit: 'contain', width: '100%', height: '100%' }}
+        />
+      </picture>
+    </span>
+  );
+}

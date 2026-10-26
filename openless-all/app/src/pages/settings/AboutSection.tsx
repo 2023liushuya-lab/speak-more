@@ -1,11 +1,12 @@
+import { PRODUCT_NAME } from '../../lib/brand';
+import { MouthMark } from '../../components/MouthMark';
 // About → version info / check updates / font size / doc links.
 // "Personalization" was once its own tab but was left with only font size, so it merged into "About".
 // "Join the Beta channel" moved to the bottom of the Advanced page (see BetaChannelSection); here the
 // icon area keeps only the stable-channel "check updates" button.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../components/Icon';
 import { Row } from '../../components/ui/Row';
 import { getPlatformCapabilities, openExternal } from '../../lib/ipc';
 import type { PlatformCapabilities } from '../../lib/types';
@@ -15,8 +16,8 @@ import { useConservativeLayout, useLayoutStack } from '../../lib/useMobileLayout
 import { btnGhostStyle, SectionTitle } from './shared';
 import { CheckUpdateButton } from './CheckUpdateButton';
 
-const HELP_URL = 'https://github.com/Open-Less/openless#readme';
-const RELEASE_NOTES_URL = 'https://github.com/Open-Less/openless/releases';
+const HELP_URL = 'https://github.com/2023liushuya-lab/voice-input-mac#readme';
+const RELEASE_NOTES_URL = 'https://github.com/2023liushuya-lab/voice-input-mac/releases';
 
 export function AboutSection() {
   const { t } = useTranslation();
@@ -24,27 +25,11 @@ export function AboutSection() {
   const conservativeLayout = useConservativeLayout();
   const compactLayout = baseLayoutStack || conservativeLayout;
   const appIconSize = compactLayout ? 36 : 56;
-  const [qqCopied, setQqCopied] = useState(false);
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
-  const qqCopiedRef = useRef<number | null>(null);
 
   useEffect(() => {
     void getPlatformCapabilities().then(setPlatformCaps);
   }, []);
-
-  useEffect(
-    () => () => {
-      if (qqCopiedRef.current) clearTimeout(qqCopiedRef.current);
-    },
-    [],
-  );
-
-  const copyQq = () => {
-    navigator.clipboard?.writeText('1078960553');
-    setQqCopied(true);
-    if (qqCopiedRef.current) clearTimeout(qqCopiedRef.current);
-    qqCopiedRef.current = window.setTimeout(() => setQqCopied(false), 1500);
-  };
 
   return (
     <>
@@ -60,17 +45,7 @@ export function AboutSection() {
             flexWrap: 'nowrap',
           }}
         >
-          <img
-            src="AppIcon.png"
-            alt=""
-            style={{
-              width: appIconSize,
-              height: appIconSize,
-              flexShrink: 0,
-              borderRadius: 13,
-              boxShadow: '0 4px 10px rgba(0,0,0,.10), 0 0 0 0.5px rgba(0,0,0,.06)',
-            }}
-          />
+          <MouthMark size={appIconSize} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
               style={{
@@ -81,7 +56,7 @@ export function AboutSection() {
                 whiteSpace: 'nowrap',
               }}
             >
-              OpenLess
+              {PRODUCT_NAME}
             </div>
             <div
               style={{
@@ -93,7 +68,7 @@ export function AboutSection() {
                 whiteSpace: 'nowrap',
               }}
             >
-              {t('modal.about.tagline')} · {APP_VERSION_LABEL}
+              {t('modal.about.tagline')} · {APP_VERSION_LABEL} · Based on OpenLess
             </div>
           </div>
           {/* Top right of the icon: stable-channel check-updates button. Beta channel lives on the Advanced page. */}
@@ -111,14 +86,14 @@ export function AboutSection() {
         <Row label={t('modal.about.source')}>
           <button
             style={btnGhostStyle}
-            onClick={() => openExternal('https://github.com/Open-Less/openless')}
+            onClick={() => openExternal('https://github.com/2023liushuya-lab/voice-input-mac')}
           >
             GitHub
           </button>
         </Row>
         <Row label={t('modal.about.docs')}>
           <button style={btnGhostStyle} onClick={() => openExternal(HELP_URL)}>
-            {t('modal.about.docsBtn')}
+            README
           </button>
         </Row>
         <Row label={t('modal.sections.helpCenter')}>
@@ -134,36 +109,20 @@ export function AboutSection() {
         <Row label={t('modal.about.feedback')}>
           <button
             style={btnGhostStyle}
-            onClick={() => openExternal('https://github.com/Open-Less/openless/issues')}
+            onClick={() =>
+              openExternal('https://github.com/2023liushuya-lab/voice-input-mac/issues')
+            }
           >
             {t('modal.about.feedbackBtn')}
           </button>
         </Row>
-        <Row label={t('modal.about.qq')}>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <kbd
-              style={{
-                padding: '4px 10px',
-                fontSize: 12,
-                fontFamily: 'var(--ol-font-mono)',
-                borderRadius: 6,
-                background: 'var(--ol-surface-2)',
-                border: '0.5px solid var(--ol-line-strong)',
-                boxShadow: '0 1px 0 rgba(0,0,0,0.04)',
-                color: 'var(--ol-ink-2)',
-              }}
-            >
-              1078960553
-            </kbd>
-            <button onClick={copyQq} title={t('modal.about.copyQq')} style={btnGhostStyle}>
-              <Icon name="copy" size={14} />
-            </button>
-            {qqCopied && (
-              <span style={{ fontSize: 11, color: 'var(--ol-ok)', whiteSpace: 'nowrap' }}>
-                {t('common.copied')}
-              </span>
-            )}
-          </div>
+        <Row label="OpenLess 开源来源">
+          <button
+            style={btnGhostStyle}
+            onClick={() => openExternal('https://github.com/Open-Less/openless')}
+          >
+            OpenLess · AGPL-3.0
+          </button>
         </Row>
       </Card>
     </>

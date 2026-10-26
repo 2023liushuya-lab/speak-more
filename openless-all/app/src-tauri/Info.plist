@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Voice Input Dev 需要麦克风权限来听写你的语音。</string>
+  <string>Speak More 需要麦克风权限来听写你的语音。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Voice Input Dev 使用 Apple 语音识别来听写你的语音。</string>
+  <string>Speak More 使用 Apple 语音识别来听写你的语音。</string>
   <key>NSAccessibilityUsageDescription</key>
-  <string>Voice Input Dev 需要辅助功能权限来监听全局快捷键并把识别结果粘贴到当前光标位置。</string>
+  <string>Speak More 需要辅助功能权限来监听全局快捷键并把识别结果粘贴到当前光标位置。</string>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Voice Input Dev 需要发送按键事件，把识别结果粘贴到当前光标位置。</string>
+  <string>Speak More 需要发送按键事件，把识别结果粘贴到当前光标位置。</string>
 </dict>
 </plist>

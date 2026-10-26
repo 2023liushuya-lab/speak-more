@@ -1,6 +1,6 @@
-# Voice Input for macOS
+# Speak More
 
-基于 [OpenLess](https://github.com/Open-Less/openless) 的个人语音输入工具，沿用其录音、热键、ASR 和安全回填能力。
+多说话，少打字。基于 [OpenLess](https://github.com/Open-Less/openless) 的个人语音输入工具，沿用其录音、热键、ASR 和安全回填能力。
 
 - 首版 ASR：腾讯云、火山引擎、阿里云、本地 SenseVoice。
 - 文字整理：兼容 LLM API；本机 Codex / Claude Code 为待实现适配器。

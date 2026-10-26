@@ -45,3 +45,11 @@
 - 规范和质量审查无P0/P1；补齐首启contract、helper identity、临时fallback防御性隔离及签名负例测试。
 - 应用包为Apple Silicon调试测试版，尚未达到完整PRD：原生录音条、单页设置、简化历史、词典导入/导出、CLI整理和三类云同步仍待实现/验收。不把当前上游界面或已有代码称为最终体验。
 - 从未替换 /Applications/OpenLess.app。测试包、构建提交及签名/启动结果见 native-acceptance-report.md。用户接手配置后已停止UI操作，不读取或覆盖新凭据。
+
+## Speak More 品牌修改
+
+- 名称、静态Dock/Finder图标、主界面/启动/引导/关于页嘴巴标记已接入。素材来自微软Fluent Emoji，真实72帧APNG，双MIT及来源SHA保留。
+- 默认静止，悬停/真实启动等待才播放；减少动态效果有picture静态回退。录音波纹方案未改。
+- 包、菜单与权限文案使用Speak More；bundle/data/log/model/Keychain/SIWC命名空间保留，以兼容已输入配置。未读取运行中用户凭据、未关闭旧测试版。
+- 前端76个测试文件通过；品牌/隔离审查无P0/P1。新品牌包仍需基于固定提交编译签名后交付。
+- 本轮仅改品牌，不声称最终原型实现。差距、后续页面优先级见prototype-alignment.md。

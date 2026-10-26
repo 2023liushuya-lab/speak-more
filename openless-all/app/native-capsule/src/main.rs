@@ -286,7 +286,7 @@ fn main() -> eframe::Result<()> {
     });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Voice Input Dev Capsule")
+            .with_title("Speak More Capsule")
             .with_inner_size([460.0, 158.0])
             .with_decorations(false)
             .with_transparent(true)
@@ -302,7 +302,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "Voice Input Dev Capsule",
+        "Speak More Capsule",
         options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);

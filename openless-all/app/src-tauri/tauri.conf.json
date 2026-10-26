@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Voice Input Dev",
+  "productName": "Speak More",
   "version": "2.0.2-Beta.3+build.20261026-c9f49c60",
   "identifier": "com.liushuya.voiceinput.dev",
   "build": {
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Voice Input Dev",
+        "title": "Speak More",
         "width": 1300,
         "height": 835,
         "minWidth": 980,
@@ -36,7 +36,7 @@
       {
         "label": "capsule",
         "url": "index.html?window=capsule",
-        "title": "Voice Input Dev Capsule",
+        "title": "Speak More Capsule",
         "width": 460,
         "height": 180,
         "decorations": false,
@@ -75,7 +75,10 @@
       "../crates/micyou-dsp/LICENSE-RNNoise.txt": "licenses/micyou/LICENSE-RNNoise.txt",
       "../crates/micyou-dsp/LICENSE-PureVox.txt": "licenses/micyou/LICENSE-PureVox.txt",
       "../crates/micyou-dsp/LICENSE-AEC7.txt": "licenses/micyou/LICENSE-AEC7.txt",
-      "../crates/micyou-dsp/UPSTREAM.md": "licenses/micyou/UPSTREAM.md"
+      "../crates/micyou-dsp/UPSTREAM.md": "licenses/micyou/UPSTREAM.md",
+      "../../../LICENSE": "licenses/openless/LICENSE",
+      "../public/brand/LICENSE-Microsoft-Fluent-Emoji.txt": "licenses/microsoft-fluent-emoji/LICENSE",
+      "../public/brand/LICENSE-Microsoft-Fluent-Emoji-Animated.txt": "licenses/microsoft-fluent-emoji-animated/LICENSE"
     },
     "icon": [
       "icons/32x32.png",

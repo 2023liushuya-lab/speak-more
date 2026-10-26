@@ -1,3 +1,5 @@
+import { PRODUCT_NAME } from '../lib/brand';
+import { MouthMark } from './MouthMark';
 // Main window shell: sidebar navigation, page switching, mobile panels, and the
 // settings modal. Pages share preference state; business reads/writes go to Core via typed IPC.
 
@@ -105,7 +107,7 @@ export function FloatingShell({
 }: FloatingShellProps) {
   const os = osProp ?? detectOS();
   return (
-    <WindowChrome os={os} title="OpenLess" height="100%">
+    <WindowChrome os={os} title={PRODUCT_NAME} height="100%">
       <FloatingShellBody os={os} initialTab={initialTab} initialSettings={initialSettings} />
     </WindowChrome>
   );
@@ -346,8 +348,9 @@ function FloatingShellBody({
                 color: 'var(--ol-ink-4)',
               }}
             >
+              <MouthMark size={30} />
               <strong style={{ fontSize: 15, color: 'var(--ol-ink)', letterSpacing: '-0.02em' }}>
-                OpenLess
+                {PRODUCT_NAME}
               </strong>
               {IS_BETA_BUILD && (
                 <span

@@ -5,7 +5,7 @@ pub(crate) const ISOLATED_ACCEPTANCE_BUILD: bool = true;
 pub(crate) fn require_updater() -> Result<(), String> {
     if ISOLATED_ACCEPTANCE_BUILD {
         return Err(
-            "Voice Input Dev: updates unavailable until an independent feed is configured".into(),
+            "Speak More: updates unavailable until an independent feed is configured".into(),
         );
     }
     Ok(())
@@ -15,7 +15,7 @@ pub(crate) fn require_cloud_sync() -> Result<(), openless_core::BackendError> {
     if ISOLATED_ACCEPTANCE_BUILD {
         return Err(openless_core::BackendError::new(
             openless_core::BackendErrorCode::Unsupported,
-            "Voice Input Dev: cloud sync unavailable until the three-document schema is configured",
+            "Speak More: cloud sync unavailable until the three-document schema is configured",
         ));
     }
     Ok(())
