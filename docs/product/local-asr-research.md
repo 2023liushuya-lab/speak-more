@@ -28,7 +28,7 @@
 - 初步加载观察：SenseVoice 单独构造识别器约 0.42–0.53 秒；Whisper 的首个文件调用约 4.81 秒，包含模型加载、首次计算及完整转写。两者计时边界不同，不能当作公平冷启动排名；Python 启动、磁盘冷缓存、系统调度也未被固定。
 - 内存观察：独立 SenseVoice 测试进程峰值 RSS 约 586 MiB；Whisper 的 MLX allocator 峰值约 2.14 GB。**RSS 与 Metal allocator 不是同一口径，不能直接相减或相加**，这只是容量线索，不是统一内存峰值排行榜。Qwen 内存未在本机测量。
 
-原始结果：[SenseVoice 同边界测试](../../work/asr-research/matched_sensevoice.json)、[Whisper 同边界测试](../../work/asr-research/matched_whisper.json)；[可复现脚本](../../work/asr-research/benchmark_matched.py)。初步不同边界探测另有文件，不能拿其数值替换以上结果。
+原始结果：[SenseVoice 同边界测试](evidence/matched_sensevoice.json)、[Whisper 同边界测试](evidence/matched_whisper.json)；本地测试脚本（保留在研究工作目录，不作为可移植部署脚本）。初步不同边界探测另有文件，不能拿其数值替换以上结果。
 
 这组实验只说明**当前两个运行时在这两段公开音频上的响应表现**：不是 5–30 秒业务录音的 P95，不包含开麦、音频缓冲、LLM 整理和回填，也没有覆盖中英夹杂、噪声、口音、专有词、长录音和运行时调参。桌面后台工作负载未隔离，英文 SenseVoice 有明显调度离群；只报告中位数和范围，不对 5 次重复计算稳定 P95。不能把这里的倍数推广到所有语音或所有 Whisper 实现。
 

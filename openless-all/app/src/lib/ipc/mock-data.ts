@@ -715,6 +715,37 @@ export function mockSaveStylePack(stylePack: StylePack): StylePack {
   return cloneStylePack(mockStylePacks.find((pack) => pack.id === stylePack.id) ?? stylePack);
 }
 
+export function mockSaveVoicePrompt(
+  id: string,
+  prompt: string,
+  expectedPrompt: string,
+  expectedUpdatedAt: string | null,
+): StylePack {
+  const reject = (validation: boolean): never => {
+    throw {
+      code: validation ? 'invalid_argument' : 'invalid_state',
+      message: validation
+        ? 'Voice prompt must not be empty'
+        : 'Voice prompt changed or its style pack no longer exists; reload before saving',
+      retryable: false,
+      details: { reason: validation ? 'voice_prompt_validation' : 'voice_prompt_conflict' },
+    };
+  };
+  if (!prompt.trim()) reject(true);
+  const index = mockStylePacks.findIndex((pack) => pack.id === id);
+  const current = mockStylePacks[index];
+  if (
+    !current ||
+    current.prompt !== expectedPrompt ||
+    (current.updatedAt ?? null) !== expectedUpdatedAt
+  ) {
+    reject(false);
+  }
+  const saved = { ...current, prompt, updatedAt: new Date().toISOString() };
+  mockStylePacks = mockStylePacks.map((pack, position) => (position === index ? saved : pack));
+  return cloneStylePack(saved);
+}
+
 export function mockCreateStylePackFromTemplate(template: StylePack): StylePack {
   const created: StylePack = {
     ...cloneStylePack(template),

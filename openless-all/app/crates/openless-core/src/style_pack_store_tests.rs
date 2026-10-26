@@ -648,3 +648,65 @@ fn reconcile_builtin_packs_skips_equal_version_and_adds_missing() {
         .iter()
         .all(|p| p.kind == crate::style_packs::StylePackKind::Builtin));
 }
+
+#[test]
+fn voice_prompt_cas_preserves_every_other_field_and_raw_text() {
+    let store = StylePackStore::in_memory();
+    let baseline = store.list().unwrap().remove(0);
+    assert!(baseline.updated_at.is_none());
+    let raw = "  User Prompt\n\n Keep spacing.  ";
+    let saved = store
+        .update_voice_prompt(&baseline.id, raw, &baseline.prompt, None)
+        .unwrap();
+    assert_eq!(saved.prompt, raw);
+    assert!(saved.updated_at.is_some());
+    let mut expected = baseline.clone();
+    expected.prompt = saved.prompt.clone();
+    expected.updated_at = saved.updated_at.clone();
+    assert_eq!(serde_json::to_value(&saved).unwrap(), serde_json::to_value(&expected).unwrap());
+    let before = serde_json::to_value(store.list().unwrap()).unwrap();
+    for (id, prompt, expected_prompt, expected_at) in [
+        (baseline.id.as_str(), "stale", baseline.prompt.as_str(), None),
+        (baseline.id.as_str(), "stale timestamp", raw, None),
+        (baseline.id.as_str(), " \n ", raw, saved.updated_at.as_deref()),
+        ("missing-pack", "prompt", "", None),
+    ] {
+        assert!(store.update_voice_prompt(id, prompt, expected_prompt, expected_at).is_err());
+        assert_eq!(serde_json::to_value(store.list().unwrap()).unwrap(), before);
+    }
+}
+
+#[test]
+fn voice_prompt_cas_has_only_one_winner_for_concurrent_writers() {
+    let store = std::sync::Arc::new(StylePackStore::in_memory());
+    let baseline = store.list().unwrap().remove(0);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let workers = ["first", "second"].into_iter().map(|prompt| {
+        let store = std::sync::Arc::clone(&store);
+        let barrier = std::sync::Arc::clone(&barrier);
+        let baseline = baseline.clone();
+        std::thread::spawn(move || {
+            barrier.wait();
+            store.update_voice_prompt(&baseline.id, prompt, &baseline.prompt, baseline.updated_at.as_deref())
+        })
+    }).collect::<Vec<_>>();
+    let results = workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let conflict = results.into_iter().find_map(Result::err).unwrap();
+    assert_eq!(conflict.code, crate::BackendErrorCode::InvalidState);
+    assert_eq!(conflict.details.unwrap()["reason"], "voice_prompt_conflict");
+}
+
+#[test]
+fn voice_prompt_cas_refreshes_persisted_state_before_comparing() {
+    let dir = TestDir::new("voice-prompt-cas");
+    let first = StylePackStore::at_data_dir(dir.path()).unwrap();
+    let baseline = first.list().unwrap().remove(0);
+    let second = StylePackStore::at_data_dir(dir.path()).unwrap();
+    let mut changed = baseline.clone();
+    changed.description = "metadata from another store".into();
+    second.update(changed).unwrap();
+    let conflict = first.update_voice_prompt(&baseline.id, "stale writer", &baseline.prompt, baseline.updated_at.as_deref()).unwrap_err();
+    assert_eq!(conflict.code, crate::BackendErrorCode::InvalidState);
+    assert_eq!(first.get(&baseline.id).unwrap().description, "metadata from another store");
+}

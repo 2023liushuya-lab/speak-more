@@ -36,7 +36,7 @@ const localProviders = [
 ] as const;
 
 const expectedByPlatform: Record<OS, readonly string[]> = {
-  mac: ['apple-speech'],
+  mac: [],
   win: ['foundry-local-whisper', 'sherpa-onnx-local'],
   // arm64 Android links sherpa-onnx; Foundry stays Windows-only.
   android: ['sherpa-onnx-local'],
@@ -48,6 +48,10 @@ const expectedByPlatform: Record<OS, readonly string[]> = {
 // no endpoint/model defaults that could become a second provider truth.
 const descriptors: ProviderDescriptor[] = [
   'volcengine',
+  'bailian',
+  'tencent-cloud',
+  'openai',
+  'experimental-sensevoice',
   'bailian-qwen3-realtime',
   'bailian-fun-asr-flash',
   ...localProviders,
@@ -91,6 +95,50 @@ for (const os of Object.keys(expectedByPlatform) as OS[]) {
   }
   if (ids.has('local-qwen3')) {
     throw new Error('legacy local-qwen3 must remain hidden from new channels');
+  }
+}
+
+// macOS product scope is exercised through the real channel picker.
+const macCloudIds = asrPresets('mac').map((preset) => preset.id);
+if (JSON.stringify(macCloudIds) !== JSON.stringify(['volcengine', 'bailian', 'tencent-cloud'])) {
+  throw new Error('new macOS ASR channels must offer exactly the three product cloud providers');
+}
+if (
+  !asrPresets('mac', true, 'experimental-sensevoice').some(
+    (preset) => preset.id === 'experimental-sensevoice',
+  )
+) {
+  throw new Error('an existing managed SenseVoice channel must retain its known editor option');
+}
+
+const llmDescriptors: ProviderDescriptor[] = ['custom', 'codex_oauth', 'ark'].map(
+  (providerType) => ({
+    ...descriptors[0],
+    kind: 'llm',
+    providerType,
+    defaultRequestFormat: 'chat_completions',
+    supportedRequestFormats: ['chat_completions', 'responses', 'messages'],
+  }),
+);
+if (
+  JSON.stringify(
+    presetsFor('llm', 'mac', true, undefined, llmDescriptors).map((preset) => preset.id),
+  ) !== JSON.stringify(['custom'])
+) {
+  throw new Error(
+    'new macOS LLM channels must use the compatible API, without relabeling Codex OAuth as a CLI',
+  );
+}
+if (
+  !presetsFor('llm', 'mac', true, 'codex_oauth', llmDescriptors).some(
+    (preset) => preset.id === 'codex_oauth',
+  )
+) {
+  throw new Error('an existing known OAuth channel must retain its editor option');
+}
+for (const os of ['win', 'android', 'harmony'] as const) {
+  if (presetsFor('llm', os, true, undefined, llmDescriptors).length !== llmDescriptors.length) {
+    throw new Error('non-macOS LLM choices must retain upstream behavior');
   }
 }
 

@@ -6958,6 +6958,24 @@ impl OpenLessBackend {
         Ok(pack)
     }
 
+    /// Field-only CAS: no activation, creation, or preferences writes.
+    pub fn save_voice_prompt(
+        &self,
+        id: &str,
+        prompt: &str,
+        expected_prompt: &str,
+        expected_updated_at: Option<&str>,
+    ) -> Result<StylePack, BackendError> {
+        let pack = self.style_packs.update_voice_prompt(
+            id,
+            prompt,
+            expected_prompt,
+            expected_updated_at,
+        )?;
+        self.publish_style_packs_changed();
+        Ok(pack)
+    }
+
     pub fn set_style_pack_icon(
         &self,
         id: &str,

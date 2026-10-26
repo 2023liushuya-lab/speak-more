@@ -371,6 +371,56 @@ impl StylePackStore {
         )
     }
 
+    /// Atomically save only the dictation prompt on an existing pack.
+    /// The registered mutation gate and refreshed state lock cover comparison and persistence.
+    pub fn update_voice_prompt(
+        &self,
+        id: &str,
+        prompt: &str,
+        expected_prompt: &str,
+        expected_updated_at: Option<&str>,
+    ) -> Result<StylePack, BackendError> {
+        crate::cloud_sync_e2ee_store::gate::with_optional_mutation(
+            self.path.as_deref(),
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            || {
+                if prompt.trim().is_empty() {
+                    let mut error = BackendError::new(
+                        BackendErrorCode::InvalidArgument,
+                        "Voice prompt must not be empty",
+                    );
+                    error.details = Some(serde_json::json!({"reason": "voice_prompt_validation"}));
+                    return Err(error);
+                }
+                let mut live = self.lock_for_mutation()?;
+                let mut packs = live.clone();
+                let conflict = || {
+                    let mut error = BackendError::new(
+                        BackendErrorCode::InvalidState,
+                        "Voice prompt changed or its style pack no longer exists; reload before saving",
+                    );
+                    error.details = Some(serde_json::json!({"reason": "voice_prompt_conflict"}));
+                    error
+                };
+                let slot = packs
+                    .iter_mut()
+                    .find(|pack| pack.id == id)
+                    .ok_or_else(conflict)?;
+                if slot.prompt != expected_prompt
+                    || slot.updated_at.as_deref() != expected_updated_at
+                {
+                    return Err(conflict());
+                }
+                slot.prompt = prompt.to_string();
+                slot.updated_at = Some(chrono::Utc::now().to_rfc3339());
+                let updated = slot.clone();
+                self.persist_locked(&packs)?;
+                *live = packs;
+                Ok(updated)
+            },
+        )
+    }
+
     /// Save a PNG icon in this pack's owned asset directory, or clear it with `None`.
     ///
     /// Metadata is committed before the old file is removed. A failed metadata

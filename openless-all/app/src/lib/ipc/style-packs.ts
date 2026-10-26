@@ -6,6 +6,7 @@ import {
   mockSetDefaultPolishMode,
   mockSetStyleEnabled,
   mockSaveStylePack,
+  mockSaveVoicePrompt,
   mockCreateStylePackFromTemplate,
   mockSetActiveStylePack,
   mockSetStylePackEnabled,
@@ -34,6 +35,18 @@ export function listStylePacks(): Promise<StylePack[]> {
 
 export function saveStylePack(stylePack: StylePack): Promise<StylePack> {
   return invokeOrMock('save_style_pack', { stylePack }, () => mockSaveStylePack(stylePack));
+}
+
+/** Compare-and-save one existing pack's prompt without creating or activating a pack. */
+export function saveVoicePrompt(
+  id: string,
+  prompt: string,
+  expectedPrompt: string,
+  expectedUpdatedAt: string | null,
+): Promise<StylePack> {
+  return invokeOrMock('save_voice_prompt', { id, prompt, expectedPrompt, expectedUpdatedAt }, () =>
+    mockSaveVoicePrompt(id, prompt, expectedPrompt, expectedUpdatedAt),
+  );
 }
 
 export function readStylePackIcon(id: string): Promise<string | null> {

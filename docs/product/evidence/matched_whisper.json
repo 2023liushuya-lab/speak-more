@@ -1,0 +1,112 @@
+[
+  {
+    "engine": "whisper",
+    "sample": "zh",
+    "run": 1,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 2.053478082998481,
+    "setup_s": 5.758716707998246,
+    "text": "甚至出现交易几乎停滞的情况",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2139499386
+  },
+  {
+    "engine": "whisper",
+    "sample": "zh",
+    "run": 2,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 2.0962518329979503,
+    "setup_s": 5.758716707998246,
+    "text": "甚至出现交易几乎停滞的情况",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2139499386
+  },
+  {
+    "engine": "whisper",
+    "sample": "zh",
+    "run": 3,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 2.171545666999009,
+    "setup_s": 5.758716707998246,
+    "text": "甚至出现交易几乎停滞的情况",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2139499386
+  },
+  {
+    "engine": "whisper",
+    "sample": "zh",
+    "run": 4,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 2.113529791000474,
+    "setup_s": 5.758716707998246,
+    "text": "甚至出现交易几乎停滞的情况",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2139499386
+  },
+  {
+    "engine": "whisper",
+    "sample": "zh",
+    "run": 5,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 2.1107789160014363,
+    "setup_s": 5.758716707998246,
+    "text": "甚至出现交易几乎停滞的情况",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2139499386
+  },
+  {
+    "engine": "whisper",
+    "sample": "en_16k",
+    "run": 1,
+    "audio_s": 15.05125,
+    "file_to_text_s": 2.3199925420049112,
+    "setup_s": 5.758716707998246,
+    "text": " Mm-hmm. Oh, yeah, yeah. He wasn't even that big when I started listening to him. But, and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2140056442
+  },
+  {
+    "engine": "whisper",
+    "sample": "en_16k",
+    "run": 2,
+    "audio_s": 15.05125,
+    "file_to_text_s": 2.3100565839995397,
+    "setup_s": 5.758716707998246,
+    "text": " Mm-hmm. Oh, yeah, yeah. He wasn't even that big when I started listening to him. But, and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2140056442
+  },
+  {
+    "engine": "whisper",
+    "sample": "en_16k",
+    "run": 3,
+    "audio_s": 15.05125,
+    "file_to_text_s": 2.4436013330050628,
+    "setup_s": 5.758716707998246,
+    "text": " Mm-hmm. Oh, yeah, yeah. He wasn't even that big when I started listening to him. But, and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2140056442
+  },
+  {
+    "engine": "whisper",
+    "sample": "en_16k",
+    "run": 4,
+    "audio_s": 15.05125,
+    "file_to_text_s": 2.359062499999709,
+    "setup_s": 5.758716707998246,
+    "text": " Mm-hmm. Oh, yeah, yeah. He wasn't even that big when I started listening to him. But, and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2140056442
+  },
+  {
+    "engine": "whisper",
+    "sample": "en_16k",
+    "run": 5,
+    "audio_s": 15.05125,
+    "file_to_text_s": 2.42217737500323,
+    "setup_s": 5.758716707998246,
+    "text": " Mm-hmm. Oh, yeah, yeah. He wasn't even that big when I started listening to him. But, and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 619397120,
+    "mlx_peak_allocator_bytes": 2140056442
+  }
+]

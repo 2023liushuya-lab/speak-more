@@ -22,6 +22,7 @@ import { PageSkeleton } from '../../components/ui/PageSkeleton';
 import { SelectLite } from '../../components/ui/SelectLite';
 import { detectOS, type OS } from '../../components/WindowChrome';
 import { testLocalAsrChannel } from '../../lib/localAsr';
+import { productProviderDescriptors } from '../../lib/productProfile';
 import { Tooltip } from '../../components/Tooltip';
 import { isExperimentalAsrProvider, isRetiredMacAsrProvider } from '../../lib/experimentalAsr';
 import {
@@ -76,8 +77,8 @@ interface PresetOption {
   supportedRequestFormats?: ProviderDescriptor['supportedRequestFormats'];
 }
 
-/** Provider list in the "add channel" dropdown. Local engines and Codex OAuth are here too —
- *  they are not fixed preset cards but user-added like cloud vendors, only without key / endpoint fields when editing. */
+/** Product choices for new macOS channels; known saved providers remain editable.
+ * Other platforms retain their upstream provider and native-runtime filtering. */
 export function presetsFor(
   kind: ChannelKind,
   os: OS,
@@ -86,7 +87,12 @@ export function presetsFor(
   descriptors: ProviderDescriptor[] = [],
   supportsLocalAsr = true,
 ): PresetOption[] {
-  const descriptorPresets = descriptors.map((descriptor) => ({
+  const descriptorPresets = productProviderDescriptors(
+    kind,
+    os,
+    descriptors,
+    currentProviderId,
+  ).map((descriptor) => ({
     id: descriptor.providerType,
     nameKey: descriptor.labelKey,
     defaultEndpoint: descriptor.defaultEndpoint ?? undefined,

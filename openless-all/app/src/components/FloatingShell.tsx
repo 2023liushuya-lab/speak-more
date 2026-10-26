@@ -3,6 +3,7 @@
 
 import {
   lazy,
+  useCallback,
   Suspense,
   useEffect,
   useRef,
@@ -24,7 +25,9 @@ import { CloudSyncSetupPrompt } from './CloudSyncSetupPrompt';
 import { Overview } from '../pages/Overview';
 const History = lazy(() => import('../pages/History').then((m) => ({ default: m.History })));
 const Vocab = lazy(() => import('../pages/Vocab').then((m) => ({ default: m.Vocab })));
-const Style = lazy(() => import('../pages/Style').then((m) => ({ default: m.Style })));
+const PromptEditor = lazy(() =>
+  import('../pages/PromptEditor').then((m) => ({ default: m.PromptEditor })),
+);
 const Marketplace = lazy(() =>
   import('../pages/Marketplace').then((m) => ({ default: m.Marketplace })),
 );
@@ -55,6 +58,7 @@ import { type SettingsSectionId } from './SettingsModal';
 import { MobileMoreSheet } from './MobileMoreSheet';
 import { MobileStyleSheet } from './MobileStyleSheet';
 import { subItemLabelKey } from '../lib/navLabels';
+import { normalizeProductTab, PRODUCT_NAV_ITEMS } from '../lib/productNavigation';
 import { applyStackedLayoutFromPrefs } from '../lib/stackedLayout';
 import { applyConservativeLayout } from '../lib/conservativeLayout';
 import { useMobileLayout, useConservativeLayout } from '../lib/useMobileLayout';
@@ -73,7 +77,7 @@ const PAGE_CMP: Record<Exclude<AppTab, 'localAsr'>, ComponentType> = {
   overview: Overview,
   history: History,
   vocab: Vocab,
-  style: Style,
+  style: PromptEditor,
   marketplace: Marketplace,
   translation: Translation,
   selectionAsk: SelectionAsk,
@@ -86,28 +90,7 @@ type NavNode =
   | { kind: 'item'; id: AppTab; icon: string }
   | { kind: 'group'; key: string; icon: string; children: Array<{ id: AppTab }> };
 
-const NAV_TREE: NavNode[] = [
-  { kind: 'item', id: 'overview', icon: 'overview' },
-  { kind: 'item', id: 'history', icon: 'history' },
-  { kind: 'item', id: 'vocab', icon: 'vocab' },
-  {
-    kind: 'group',
-    key: 'style',
-    icon: 'style',
-    children: [{ id: 'style' }, { id: 'marketplace' }],
-  },
-  {
-    kind: 'group',
-    key: 'tools',
-    icon: 'selectionAsk',
-    children: [
-      { id: 'translation' },
-      { id: 'selectionAsk' },
-      { id: 'quickNote' },
-      { id: 'corrections' },
-    ],
-  },
-];
+const NAV_TREE: NavNode[] = [...PRODUCT_NAV_ITEMS];
 
 interface FloatingShellProps {
   os?: OS;
@@ -117,7 +100,7 @@ interface FloatingShellProps {
 
 export function FloatingShell({
   os: osProp,
-  initialTab = 'overview',
+  initialTab = 'history',
   initialSettings = false,
 }: FloatingShellProps) {
   const os = osProp ?? detectOS();
@@ -141,10 +124,12 @@ function FloatingShellBody({
   const mobile = useMobileLayout();
   const conservative = useConservativeLayout();
   const { prefs } = useHotkeySettings();
-  const { currentTab, setCurrentTab, settingsOpen, setSettingsOpen } = useAppState(
-    initialTab,
-    initialSettings,
-  );
+  const {
+    currentTab,
+    setCurrentTab: setCurrentTabRaw,
+    settingsOpen,
+    setSettingsOpen,
+  } = useAppState(normalizeProductTab(initialTab), initialSettings);
   const [settingsInitialSection, setSettingsInitialSection] = useState<
     SettingsSectionId | undefined
   >();
@@ -163,6 +148,15 @@ function FloatingShellBody({
   }, [settingsMount.mounted]);
 
   const pageRef = useRef<HTMLDivElement>(null);
+  const [promptDirty, setPromptDirty] = useState(false);
+  const [promptSaving, setPromptSaving] = useState(false);
+  const setCurrentTab = (tab: AppTab) => {
+    const next = normalizeProductTab(tab);
+    if (next === currentTab || promptSaving) return;
+    if (promptDirty && !window.confirm('Prompt 尚未保存，确定放弃编辑并离开？')) return;
+    setPromptDirty(false);
+    setCurrentTabRaw(next);
+  };
   const displayTab = usePageTransition(currentTab, pageRef, mobile);
 
   // Already applied before React mounts; no first-frame scale jump.
@@ -240,12 +234,16 @@ function FloatingShellBody({
     setHotkeyModePromptOpen(false);
   };
 
-  const openSettings = (section?: SettingsSectionId) => {
-    setSettingsInitialSection(section);
-    setSettingsOpen(true);
-    setMoreOpen(false);
-    setStyleOpen(false);
-  };
+  const openSettings = useCallback(
+    (section?: SettingsSectionId) => {
+      if (promptSaving) return;
+      setSettingsInitialSection(section);
+      setSettingsOpen(true);
+      setMoreOpen(false);
+      setStyleOpen(false);
+    },
+    [promptSaving, setSettingsOpen],
+  );
 
   // Platform-appropriate settings shortcut.
   useEffect(() => {
@@ -257,7 +255,7 @@ function FloatingShellBody({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [os]);
+  }, [os, openSettings]);
 
   const openProviderSettings = () => {
     rememberProviderPrompt();
@@ -396,7 +394,9 @@ function FloatingShellBody({
                         style={navBtnStyle}
                       >
                         <Icon name={node.icon} size={16} />
-                        <span style={{ flex: 1 }}>{t(`nav.${node.id}`)}</span>
+                        <span style={{ flex: 1 }}>
+                          {node.id === 'style' ? '整理 Prompt' : t(`nav.${node.id}`)}
+                        </span>
                       </button>
                     </Tooltip>
                   );
@@ -582,7 +582,9 @@ function FloatingShellBody({
                       minHeight: 0,
                     }}
                   >
-                    {displayTab === 'selectionAsk' ? (
+                    {displayTab === 'style' ? (
+                      <PromptEditor onDirtyChange={setPromptDirty} onBusyChange={setPromptSaving} />
+                    ) : displayTab === 'selectionAsk' ? (
                       <SelectionAsk onOpenShortcuts={() => openSettings('shortcuts')} />
                     ) : (
                       <Page />

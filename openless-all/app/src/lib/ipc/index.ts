@@ -113,6 +113,7 @@ export {
   setStyleEnabled,
   listStylePacks,
   saveStylePack,
+  saveVoicePrompt,
   setStylePackIcon,
   readStylePackIcon,
   createStylePackFromTemplate,

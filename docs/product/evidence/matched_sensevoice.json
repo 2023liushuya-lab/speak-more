@@ -1,0 +1,102 @@
+[
+  {
+    "engine": "sensevoice",
+    "sample": "zh",
+    "run": 1,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 0.10922629199922085,
+    "setup_s": 0.9779172080015996,
+    "text": "甚至出现交易几乎停滞的情况。",
+    "peak_process_rss_bytes": 613236736
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "zh",
+    "run": 2,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 0.07153162500617327,
+    "setup_s": 0.9779172080015996,
+    "text": "甚至出现交易几乎停滞的情况。",
+    "peak_process_rss_bytes": 614694912
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "zh",
+    "run": 3,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 0.07951708400651114,
+    "setup_s": 0.9779172080015996,
+    "text": "甚至出现交易几乎停滞的情况。",
+    "peak_process_rss_bytes": 614727680
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "zh",
+    "run": 4,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 0.0756642090054811,
+    "setup_s": 0.9779172080015996,
+    "text": "甚至出现交易几乎停滞的情况。",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "zh",
+    "run": 5,
+    "audio_s": 4.2039375,
+    "file_to_text_s": 0.06286579200241249,
+    "setup_s": 0.9779172080015996,
+    "text": "甚至出现交易几乎停滞的情况。",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "en_16k",
+    "run": 1,
+    "audio_s": 15.05125,
+    "file_to_text_s": 0.2202077090041712,
+    "setup_s": 0.9779172080015996,
+    "text": "Oh yeah, yeah, he wasn't even that big when I started listening to him, but and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "en_16k",
+    "run": 2,
+    "audio_s": 15.05125,
+    "file_to_text_s": 0.2942297499976121,
+    "setup_s": 0.9779172080015996,
+    "text": "Oh yeah, yeah, he wasn't even that big when I started listening to him, but and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "en_16k",
+    "run": 3,
+    "audio_s": 15.05125,
+    "file_to_text_s": 0.8782216249965131,
+    "setup_s": 0.9779172080015996,
+    "text": "Oh yeah, yeah, he wasn't even that big when I started listening to him, but and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "en_16k",
+    "run": 4,
+    "audio_s": 15.05125,
+    "file_to_text_s": 0.2641373750011553,
+    "setup_s": 0.9779172080015996,
+    "text": "Oh yeah, yeah, he wasn't even that big when I started listening to him, but and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 614760448
+  },
+  {
+    "engine": "sensevoice",
+    "sample": "en_16k",
+    "run": 5,
+    "audio_s": 15.05125,
+    "file_to_text_s": 0.20887520800170023,
+    "setup_s": 0.9779172080015996,
+    "text": "Oh yeah, yeah, he wasn't even that big when I started listening to him, but and his solo music didn't do overly well, but he did very well when he started writing for other people.",
+    "peak_process_rss_bytes": 614760448
+  }
+]
