@@ -56,7 +56,6 @@ use anyhow::anyhow;
 
 /// Legacy plaintext JSON credentials path. Migration source only; deleted
 /// once the system credential store write succeeds.
-const LEGACY_CREDS_DIR: &str = ".openless";
 const LEGACY_CREDS_FILE: &str = "credentials.json";
 
 const KEYRING_CREDENTIALS_ACCOUNT: &str = "credentials.v1";
@@ -1450,22 +1449,9 @@ fn is_reserved_extra_header_name(name: &str) -> bool {
 }
 
 fn credentials_path() -> Result<PathBuf> {
-    // macOS: ~/.openless/credentials.json (与 Swift 同源)
-    // Windows: %APPDATA%\OpenLess\credentials.json (Windows 没有标准 HOME 环境变量)
-    #[cfg(target_os = "windows")]
-    {
-        let appdata = std::env::var("APPDATA").context("APPDATA not set")?;
-        return Ok(PathBuf::from(appdata)
-            .join("OpenLess")
-            .join(LEGACY_CREDS_FILE));
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let home = std::env::var("HOME").context("HOME not set")?;
-        Ok(PathBuf::from(home)
-            .join(LEGACY_CREDS_DIR)
-            .join(LEGACY_CREDS_FILE))
-    }
+    // Acceptance builds may only examine their own namespace. Never import
+    // ~/.openless, installed OpenLess appdata, or upstream Keychain accounts.
+    Ok(super::data_dir()?.join(LEGACY_CREDS_FILE))
 }
 
 #[cfg(not(any(target_os = "android", target_os = "macos")))]
@@ -3497,7 +3483,7 @@ pub struct CredentialsVault;
 
 impl CredentialsVault {
     /// System credential store service name; maps to the Keychain service on macOS.
-    pub const SERVICE_NAME: &'static str = "com.openless.app";
+    pub const SERVICE_NAME: &'static str = "com.liushuya.voiceinput.dev";
 
     pub(crate) fn bind_sync_gate(
         gate: std::sync::Arc<openless_core::credentials::SyncWriteGate>,

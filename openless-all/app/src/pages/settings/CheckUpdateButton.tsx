@@ -1,3 +1,4 @@
+import { ISOLATED_ACCEPTANCE_BUILD, UPDATES_UNAVAILABLE } from '../../lib/productIsolation';
 // Check-update button — the About page checks the stable channel (channel='stable') and the
 // Advanced page's Beta section checks the test channel (channel='beta'); both share this
 // component. channel is passed explicitly and is not affected by prefs.updateChannel.
@@ -44,10 +45,14 @@ export function CheckUpdateButton({
   const label = checking ? t('settings.about.checkingUpdate') : t(labelKey);
 
   useEffect(() => {
-    if (autoCheckChannel) void updater.checkForUpdates(autoCheckChannel);
+    if (!ISOLATED_ACCEPTANCE_BUILD && autoCheckChannel)
+      void updater.checkForUpdates(autoCheckChannel);
     // checkForUpdates changes with updater state; this effect is driven only by a channel switch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheckChannel]);
+
+  // 更新暂不可用 until this fork has an independent feed.
+  if (ISOLATED_ACCEPTANCE_BUILD) return <span role="status">{UPDATES_UNAVAILABLE}</span>;
 
   return (
     <>

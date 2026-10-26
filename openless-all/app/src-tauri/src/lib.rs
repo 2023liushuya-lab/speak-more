@@ -10,6 +10,8 @@
 //! - coordinator: dictation state machine glue
 //! - commands: Tauri IPC surface
 
+mod product_isolation;
+
 // ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────
 // 用户在 Linux 上已使用 egui 前端（`openless-all/app/linux-egui`），Tauri 版的 Linux
 // 桌面实现（fcitx5 插件桥 `linux_fcitx.rs`、Linux 热键/插入/选区路径、平台覆盖配置
@@ -134,7 +136,7 @@ use std::time::Duration;
 
 const LOG_ROTATE_LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 #[cfg(target_os = "macos")]
-const OPENLESS_BUNDLE_ID: &str = "com.openless.app";
+const OPENLESS_BUNDLE_ID: &str = "com.liushuya.voiceinput.dev";
 
 /// Positions the QA window at the bottom-center of the screen on first show only, so the
 /// user-dragged position survives hide → show cycles. See issue #118 v2.
@@ -848,7 +850,6 @@ fn run_desktop() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
     builder
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         // 桌面开机自启：mac 写 LaunchAgent plist，windows 写
         // HKCU\Software\Microsoft\Windows\CurrentVersion\Run。前端 toggle 直接
@@ -1871,7 +1872,7 @@ fn reset_tcc_service_for_restart(service: &str, reason: &str) {
     }
 }
 
-/// Writes logs to both stderr and ~/Library/Logs/OpenLess/openless.log (matches Swift `Log.swift`).
+/// Writes logs to stderr and the isolated ~/Library/Logs/Voice Input Dev/openless.log.
 pub(crate) fn init_file_logger() {
     use simplelog::{
         ColorChoice, CombinedLogger, ConfigBuilder, LevelFilter, TermLogger, TerminalMode,
@@ -1938,14 +1939,14 @@ pub fn log_dir_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(home)
                 .join("Library")
                 .join("Logs")
-                .join("OpenLess");
+                .join("Voice Input Dev");
         }
     }
     #[cfg(target_os = "windows")]
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             return std::path::PathBuf::from(local)
-                .join("OpenLess")
+                .join("Voice Input Dev")
                 .join("Logs");
         }
     }
@@ -1955,7 +1956,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(home)
                 .join(".local")
                 .join("share")
-                .join("OpenLess")
+                .join("Voice Input Dev")
                 .join("logs");
         }
     }
@@ -1970,7 +1971,7 @@ pub fn log_dir_path() -> std::path::PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join("OpenLess")
+        std::env::temp_dir().join("Voice Input Dev")
     }
 }
 

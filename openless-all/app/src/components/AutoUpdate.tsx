@@ -1,3 +1,4 @@
+import { ISOLATED_ACCEPTANCE_BUILD, UPDATES_UNAVAILABLE } from '../lib/productIsolation';
 // Auto-update shared module — the Settings "about" section and the footer button share
 // one state machine + dialog UI. Each calls useAutoUpdate() with the same dialog
 // render conditions.
@@ -150,6 +151,11 @@ export function useAutoUpdate(): UseAutoUpdate {
   };
 
   const checkForUpdates = async (channel?: UpdateChannel, options?: CheckUpdateOptions) => {
+    if (ISOLATED_ACCEPTANCE_BUILD) {
+      setErrorMessage(UPDATES_UNAVAILABLE);
+      setStatus('error');
+      return;
+    }
     setStatus('checking');
     setCurrentVersion('');
     setVersion('');

@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.openless.native-capsule</string>
+    <string>com.liushuya.voiceinput.dev.capsule</string>
     <key>CFBundleName</key>
-    <string>OpenLess Capsule</string>
+    <string>Voice Input Dev Capsule</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>

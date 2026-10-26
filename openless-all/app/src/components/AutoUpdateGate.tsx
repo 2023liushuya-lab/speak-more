@@ -1,3 +1,4 @@
+import { ISOLATED_ACCEPTANCE_BUILD } from '../lib/productIsolation';
 // Main-window startup + background auto update check every 60 minutes.
 // Controlled by the prefs.autoUpdateCheck switch; when off, only the manual Settings
 // button runs. Desktop: a new version opens UpdateDialog for user confirmation.
@@ -27,6 +28,7 @@ export function AutoUpdateGate() {
   uRef.current = u;
 
   useEffect(() => {
+    if (ISOLATED_ACCEPTANCE_BUILD) return;
     if (!enabled) return;
     let cancelled = false;
 

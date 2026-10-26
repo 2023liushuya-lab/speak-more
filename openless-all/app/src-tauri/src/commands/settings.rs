@@ -604,6 +604,7 @@ pub struct LatestBetaRelease {
 /// `Ok(None)` = no Beta release published yet; `Err(String)` = network/parse failure.
 #[tauri::command]
 pub async fn fetch_latest_beta_release() -> Result<Option<LatestBetaRelease>, String> {
+    crate::product_isolation::require_updater()?;
     let resp = net::send_with_retry(|| {
         net::http()
             .get("https://github.com/Open-Less/openless/releases.atom")
@@ -733,6 +734,7 @@ pub async fn app_check_update_with_channel<R: tauri::Runtime>(
     timeout_ms: Option<u64>,
     channel: Option<UpdateChannel>,
 ) -> Result<Option<AppUpdateMetadata>, String> {
+    crate::product_isolation::require_updater()?;
     use tauri_plugin_updater::UpdaterExt;
 
     let prefs = coord.backend().get_preferences();

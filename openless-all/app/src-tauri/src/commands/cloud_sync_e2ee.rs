@@ -4,6 +4,7 @@ use openless_core::cloud_sync_e2ee::*;
 use openless_core::{BackendError, BackendErrorCode};
 
 fn require_settings_window(window: &tauri::WebviewWindow) -> Result<(), BackendError> {
+    crate::product_isolation::require_cloud_sync()?;
     let allowed = window.label() == "main"
         && window.url().is_ok_and(|url| {
             let bundled = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))

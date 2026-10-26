@@ -102,7 +102,7 @@ const factory = new Function(
   'exports',
   'require',
   '__listen',
-  `${compiled};return {CloudSyncSection,CustomSyncServerSection,PasswordForm,ConsentForm,ProtocolWarning,RestoreReview,normalizeCustomServerOrigin};`,
+  `${compiled};return {CloudSyncSection: CloudSyncSectionAvailable,CustomSyncServerSection: CustomSyncServerSectionAvailable,IsolatedCloudSyncSection: CloudSyncSection,IsolatedCustomSyncServerSection: CustomSyncServerSection,PasswordForm,ConsentForm,ProtocolWarning,RestoreReview,normalizeCustomServerOrigin};`,
 );
 
 const initial: EncryptedSyncStatus = {
@@ -152,6 +152,8 @@ const update = (value: Partial<EncryptedSyncStatus>) => {
 };
 const dependencies: Record<string, any> = {
   ...api,
+  ISOLATED_ACCEPTANCE_BUILD: true,
+  CLOUD_SYNC_UNAVAILABLE: 'Cloud sync unavailable in acceptance build',
   CONSENT_VERSION: api.CLOUD_SYNC_E2EE_CONSENT_VERSION,
   useState: (value: unknown) => active.state(value),
   useRef: (value: unknown) => active.ref(value),
@@ -250,6 +252,21 @@ const components = factory(
     return () => events.delete(name);
   },
 );
+// The acceptance wrappers must not mount the upstream form or run its effects.
+for (const component of [
+  components.IsolatedCloudSyncSection,
+  components.IsolatedCustomSyncServerSection,
+]) {
+  const hooks = new Hooks();
+  const view = hooks.render(() => component());
+  assert.equal(view.props.role, 'status');
+  assert.equal(view.props.children, dependencies.CLOUD_SYNC_UNAVAILABLE);
+  assert.equal(hooks.slots.length, 0);
+  assert.deepEqual(calls, []);
+  assert.equal(credentialReads, 0);
+}
+// Keep the upstream implementation fixtures below as regression coverage; it
+// is deliberately unreachable from the acceptance build's public wrappers.
 assert.equal(
   components.normalizeCustomServerOrigin(' https://sync.example.com/ '),
   'https://sync.example.com',

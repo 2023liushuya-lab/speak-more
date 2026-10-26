@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "OpenLess",
+  "productName": "Voice Input Dev",
   "version": "2.0.2-Beta.3+build.20261026-c9f49c60",
-  "identifier": "com.openless.app",
+  "identifier": "com.liushuya.voiceinput.dev",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -15,7 +15,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "OpenLess",
+        "title": "Voice Input Dev",
         "width": 1300,
         "height": 835,
         "minWidth": 980,
@@ -26,14 +26,17 @@
         "shadow": true,
         "hiddenTitle": true,
         "titleBarStyle": "Overlay",
-        "trafficLightPosition": { "x": 16, "y": 26 },
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 26
+        },
         "visible": false,
         "acceptFirstMouse": true
       },
       {
         "label": "capsule",
         "url": "index.html?window=capsule",
-        "title": "OpenLess Capsule",
+        "title": "Voice Input Dev Capsule",
         "width": 460,
         "height": 180,
         "decorations": false,
@@ -95,23 +98,10 @@
         "installerHooks": "nsis/openless-ime-hooks.nsh"
       },
       "wix": {
-        "fragmentPaths": [
-          "wix/openless-ime.wxs"
-        ],
-        "componentRefs": [
-          "OpenLessImeDllX64Component",
-          "OpenLessImeDllX86Component"
-        ]
+        "fragmentPaths": ["wix/openless-ime.wxs"],
+        "componentRefs": ["OpenLessImeDllX64Component", "OpenLessImeDllX86Component"]
       }
     }
   },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFERUFBODAzNTY0QzMyM0YKUldRL01reFdBNmpxSGE1K0JadlpONXNWTzhJcGZCRGxjUVdIWExNNFJpeUNsSGZwazdlQThhemkK",
-      "endpoints": [
-        "https://github.com/Open-Less/openless/releases/latest/download/latest-{{target}}-{{arch}}.json",
-        "https://fastgit.cc/https://github.com/Open-Less/openless/releases/latest/download/latest-{{target}}-{{arch}}-mirror.json"
-      ]
-    }
-  }
+  "plugins": {}
 }

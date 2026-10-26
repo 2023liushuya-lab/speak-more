@@ -2,7 +2,7 @@
 //! platform-backed credentials vault.
 //!
 //! Storage roots:
-//! - macOS:   `~/Library/Application Support/OpenLess`
+//! - macOS:   `~/Library/Application Support/Voice Input Dev`
 //! - Windows: `%APPDATA%\OpenLess`
 //! - Android: `{Context.getFilesDir()}/OpenLess` (never `/data/local/tmp`)
 //!
@@ -66,7 +66,7 @@ pub(crate) fn data_dir() -> Result<PathBuf> {
         Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("OpenLess"))
+            .join("Voice Input Dev"))
     }
 
     #[cfg(target_os = "windows")]
@@ -106,7 +106,7 @@ fn fallback_store_path(file_name: &str) -> PathBuf {
     }
     #[cfg(not(target_os = "android"))]
     {
-        std::env::temp_dir().join(file_name)
+        std::env::temp_dir().join(format!("voice-input-dev-{file_name}"))
     }
 }
 

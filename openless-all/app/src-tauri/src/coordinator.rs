@@ -418,7 +418,7 @@ fn shared_backend_from_stores(
 ) -> Arc<openless_core::OpenLessBackend> {
     let data_dir = crate::persistence::data_dir().unwrap_or_else(|error| {
         log::warn!("[core] data directory unavailable, using fallback config path: {error}");
-        std::env::temp_dir().join("openless-core-fallback")
+        std::env::temp_dir().join("voice-input-dev-core-fallback")
     });
     let locale = std::env::var("LANG")
         .ok()
@@ -456,18 +456,21 @@ fn shared_backend_from_stores(
         hotkey_status,
         qa_context,
     );
-    dependencies.marketplace_config = Some(
-        openless_core::MarketplaceConfig::production().with_encrypted_sync(
-            openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
-                // The custom origin is a live remote-routing preference. Keep
-                // the adapter's local encrypted-storage identity stable across
-                // remote-server changes; the sync service reads the preference
-                // separately when it builds the transport.
-                service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
-                app_version: env!("CARGO_PKG_VERSION").into(),
-            },
-        ),
-    );
+    // No upstream account or sync transport in the isolated acceptance build.
+    if !crate::product_isolation::ISOLATED_ACCEPTANCE_BUILD {
+        dependencies.marketplace_config = Some(
+            openless_core::MarketplaceConfig::production().with_encrypted_sync(
+                openless_core::cloud_sync_e2ee::EncryptedSyncConfig {
+                    // The custom origin is a live remote-routing preference. Keep
+                    // the adapter's local encrypted-storage identity stable across
+                    // remote-server changes; the sync service reads the preference
+                    // separately when it builds the transport.
+                    service_origin: openless_core::cloud_sync_e2ee::DEFAULT_SYNC_SERVICE_ORIGIN.into(),
+                    app_version: env!("CARGO_PKG_VERSION").into(),
+                },
+            ),
+        );
+    }
     let backend = Arc::new(
         match openless_core::OpenLessBackend::new_with_repositories(
             config.clone(),

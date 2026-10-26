@@ -3,6 +3,8 @@ import { discoverTestFiles, runTestFiles } from './frontend-test-runner.mjs';
 // selected macOS source contracts. Full upstream publishing/mobile tests remain
 // available via npm run test:upstream and are not claimed as product verification.
 const macContracts = new Set([
+  'scripts/sign-macos-dev.test.mjs',
+  'scripts/product-native-isolation.test.mjs',
   'scripts/macos-audio-usage-description-contract.test.mjs',
   'scripts/macos-capsule-spaces-contract.test.mjs',
   'scripts/macos-local-asr-retirement-contract.test.mjs',

@@ -1,3 +1,4 @@
+import { ISOLATED_ACCEPTANCE_BUILD, CLOUD_SYNC_UNAVAILABLE } from '../lib/productIsolation';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CloudIcon, XIcon } from 'lucide-react';
@@ -34,7 +35,7 @@ export function CloudSyncSetupPrompt({
   const focusRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!isTauri || blocked) return;
+    if (ISOLATED_ACCEPTANCE_BUILD || !isTauri || blocked) return;
     let cancelled = false;
     let inFlight = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -196,12 +197,13 @@ export function CloudSyncWelcome() {
       <button
         type="button"
         className="ol-tool-button"
-        disabled={!isTauri}
+        disabled={ISOLATED_ACCEPTANCE_BUILD || !isTauri}
+        title={ISOLATED_ACCEPTANCE_BUILD ? CLOUD_SYNC_UNAVAILABLE : undefined}
         onClick={() => setOpen(true)}
         style={{ position: 'fixed', top: 18, right: 18, zIndex: 10 }}
       >
         <CloudIcon size={16} />
-        {t('cloudSync.restore')}
+        {ISOLATED_ACCEPTANCE_BUILD ? '云同步暂不可用' : t('cloudSync.restore')}
       </button>
       <PresenceModal
         open={Boolean(open)}

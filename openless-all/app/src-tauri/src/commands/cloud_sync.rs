@@ -7,6 +7,7 @@ use openless_core::{
 
 #[tauri::command]
 pub async fn cloud_sync_status(core: CoreState<'_>) -> Result<CloudSyncStatus, BackendError> {
+    crate::product_isolation::require_cloud_sync()?;
     core.cloud_sync_status().await
 }
 
@@ -16,6 +17,7 @@ pub async fn cloud_sync_upload(
     base_revision: u64,
     ui_preferences: CloudSyncUiPreferences,
 ) -> Result<CloudSyncStatus, BackendError> {
+    crate::product_isolation::require_cloud_sync()?;
     core.cloud_sync_upload(base_revision, ui_preferences).await
 }
 
@@ -23,6 +25,7 @@ pub async fn cloud_sync_upload(
 pub async fn cloud_sync_restore(
     core: CoreState<'_>,
 ) -> Result<CloudSyncRestoreResult, BackendError> {
+    crate::product_isolation::require_cloud_sync()?;
     core.cloud_sync_restore().await
 }
 
@@ -31,5 +34,6 @@ pub async fn cloud_sync_delete(
     core: CoreState<'_>,
     base_revision: u64,
 ) -> Result<CloudSyncStatus, BackendError> {
+    crate::product_isolation::require_cloud_sync()?;
     core.cloud_sync_delete(base_revision).await
 }

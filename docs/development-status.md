@@ -1,4 +1,4 @@
-# 开发状态 · 2026-10-26
+# 开发状态 · 2026-10-26（原生验收准备）
 
 ## 已完成的第一批改造
 
@@ -15,7 +15,7 @@
 - 原始基线 npm build 已通过。
 - 改造后的 TypeScript + Vite production build、全部 src TypeScript 行为测试与选定 macOS/source contracts 由 npm test 运行。本轮 npm test 通过72个前端/macOS测试文件；另执行了新增CAS接线合同与mock行为检查。
 - 两阶段审查已完成：规范初审发现的3个P1已修复；复审和质量审查无剩余P0/P1。质量审查发现的快捷键闭包P2亦已修复。
-- CAS新增Rust单测已编写，但本机无cargo/rustc/rustfmt：没有执行Rust编译/单测、没有构建或安装macOS应用，没有真实Tauri IPC/录音/回填验证。source contract和浏览器mock均不能替代这些检查。
+- Rust 1.99/rustfmt 已安装在父工作目录，未修改全局PATH。3个Core CAS真单测、1个原生隔离守卫真单测已通过；Tauri macOS首次编译及.app封装成功。最终固定源码包、开发签名、启动与真实IPC仍按验收报告逐项记录；编译不能替代录音/回填体验测试。
 - npm run test:upstream 保留上游全量测试入口；原始上游发布/移动端工作流已移除，该入口不作为本项目本阶段通过声明。
 - GitHub frontend workflow 只运行前端检查；没有发布、签名、镜像、安装或上传模型的动作。
 
@@ -25,7 +25,7 @@
 
 ## 仍待实现/验证
 
-1. 原生Rust工具链和编译；独立应用身份/数据目录/自动更新配置；真机保存、关闭、退出与录音生命周期。
+1. 最终测试包完整性/首次启动/真实IPC、关闭、退出与录音生命周期；Native隔离及首次编译已完成。
 2. 单页五部分设置、简单历史、词典导入/下载、本地模型下拉下载状态。
 3. 真音量驱动的无边框录音条、toggle热键、目标校验与取消/去重全链路。
 4. 本机Codex/Claude Code受限适配器，未安装/未登录/取消/超时/无工具调用校验；当前没有把Codex OAuth伪装为CLI。
@@ -36,4 +36,13 @@
 
 在 openless-all/app 执行 npm ci --ignore-scripts，再执行 npm run dev。普通浏览器使用模拟IPC，不能录音或操作其他应用；不要把预览中的示例历史/连接状态当作本机真实状态。
 
-原生启动沿用上游配置，独立应用身份尚未完成，因此本批不提供安装包，也未替换本机OpenLess。原生启动前先完成上列第一项隔离与验证。
+## 第二批原生隔离改造
+
+- 主bundle为 com.liushuya.voiceinput.dev / Voice Input Dev；appdata、日志、模型、主Keychain、SIWC、临时fallback和可选capsule helper身份独立。
+- 上游updater插件/权限/feed移除；更新和云同步IPC硬拒绝；不构造production marketplace/sync依赖，不读取或迁移旧OpenLess目录。
+- 首启contract覆盖onboarding只check权限、ambient flags默认false、macOS不启动warm capture、无CLI录音意图不start。
+- 本轮前端测试范围增至74个文件；安全/隔离source contracts 12项；新增开发签名脚本只允许自己的bundle并做strict verify，不使用Apple账号/公证。
+- 规范和质量审查无P0/P1；补齐首启contract、helper identity、临时fallback防御性隔离及签名负例测试。
+- 应用包为Apple Silicon调试测试版，尚未达到完整PRD：原生录音条、单页设置、简化历史、词典导入/导出、CLI整理和三类云同步仍待实现/验收。不把当前上游界面或已有代码称为最终体验。
+- 从未替换 /Applications/OpenLess.app。测试包及源SHA、签名/启动结果见后续原生验收报告。
+

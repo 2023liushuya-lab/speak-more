@@ -1,3 +1,4 @@
+import { ISOLATED_ACCEPTANCE_BUILD, CLOUD_SYNC_UNAVAILABLE } from '../../lib/productIsolation';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -152,6 +153,12 @@ async function prepareEncryptedSync(): Promise<EnablePreparation> {
 
 /** Advanced-only configuration; the normal sync flow never loads the server token. */
 export function CustomSyncServerSection() {
+  // 云同步暂不可用: do not mount hooks that read credentials or contact upstream.
+  if (ISOLATED_ACCEPTANCE_BUILD) return <p role="status">{CLOUD_SYNC_UNAVAILABLE}</p>;
+  return <CustomSyncServerSectionAvailable />;
+}
+
+function CustomSyncServerSectionAvailable() {
   const { t } = useTranslation();
   const { prefs, refresh } = useHotkeySettings();
   const [origin, setOrigin] = useState(prefs?.syncCustomServerOrigin ?? '');
@@ -295,6 +302,12 @@ export function CustomSyncServerSection() {
 }
 
 export function CloudSyncSection() {
+  // 云同步暂不可用: do not mount hooks that read credentials or contact upstream.
+  if (ISOLATED_ACCEPTANCE_BUILD) return <p role="status">{CLOUD_SYNC_UNAVAILABLE}</p>;
+  return <CloudSyncSectionAvailable />;
+}
+
+function CloudSyncSectionAvailable() {
   const { t, i18n } = useTranslation();
   const { prefs, updatePrefs, refresh } = useHotkeySettings();
   const [status, setStatus] = useState<EncryptedSyncStatus | null>(null);
