@@ -32,6 +32,30 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     }
 }
 
+#[path = "clipboard_guard.rs"]
+mod clipboard_guard;
+
+#[cfg(target_os = "macos")]
+fn clipboard_generation() -> Option<i64> {
+    use objc2::{
+        msg_send,
+        runtime::{AnyClass, AnyObject},
+    };
+    unsafe {
+        let class = AnyClass::get("NSPasteboard")?;
+        let pasteboard: *mut AnyObject = msg_send![class, generalPasteboard];
+        if pasteboard.is_null() {
+            return None;
+        }
+        let generation: isize = msg_send![pasteboard, changeCount];
+        Some(generation as i64)
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn clipboard_generation() -> Option<i64> {
+    None
+}
+
 pub struct TextInserter;
 
 impl TextInserter {
@@ -92,10 +116,31 @@ impl TextInserter {
         &self,
         text: &str,
         restore_clipboard_after_paste: bool,
-        _paste_shortcut: PasteShortcut,
+        paste_shortcut: PasteShortcut,
     ) -> InsertStatus {
+        self.insert_guarded(text, restore_clipboard_after_paste, paste_shortcut, || true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn insert_guarded(
+        &self,
+        text: &str,
+        restore_clipboard_after_paste: bool,
+        _paste_shortcut: PasteShortcut,
+        target_current: impl Fn() -> bool,
+    ) -> InsertStatus {
+        if !target_current() {
+            return InsertStatus::Failed;
+        }
         if text.is_empty() {
             return InsertStatus::CopiedFallback;
+        }
+        if !matches!(
+            crate::permissions::check_accessibility(),
+            crate::permissions::PermissionStatus::Granted
+        ) || crate::unicode_keystroke::is_secure_input_enabled()
+        {
+            return InsertStatus::Failed;
         }
         // issue #525: record the user's original clipboard first and restore it only after the
         // paste succeeds and the "restore clipboard" switch is on, so user-copied content is not
@@ -109,10 +154,16 @@ impl TextInserter {
                 return InsertStatus::Failed;
             }
         };
-        if let Err(err) = simulate_paste() {
+        if let Err(err) = simulate_paste_with_target(target_current) {
             log::warn!("[insertion] simulated paste failed: {}", err);
-            // Paste failed: leave the transcribed text in the clipboard for manual pasting; no restore.
-            return InsertStatus::CopiedFallback;
+            let (restore_id, original) = remember_pending_clipboard_restore_generation(
+                restore_plan.previous_text.clone(),
+                restore_plan.previous_generation,
+                restore_plan.generation,
+                true,
+            );
+            restore_clipboard_after_delay(restore_plan, original, restore_id, Duration::ZERO);
+            return InsertStatus::Failed;
         }
         if restore_clipboard_after_paste {
             schedule_clipboard_restore(restore_plan);
@@ -189,6 +240,8 @@ fn map_sendinput_type_result(
 #[derive(Debug)]
 struct ClipboardRestorePlan {
     inserted_text: String,
+    generation: Option<i64>,
+    previous_generation: Option<i64>,
     previous_text: Option<String>,
 }
 
@@ -196,6 +249,7 @@ struct ClipboardRestorePlan {
 #[derive(Debug, Clone)]
 struct PendingClipboardRestore {
     latest_restore_id: u64,
+    generation: Option<i64>,
     original_text: Option<String>,
 }
 
@@ -246,6 +300,10 @@ fn copy_to_clipboard(text: &str) -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn copy_to_clipboard_with_restore_plan(text: &str) -> Result<ClipboardRestorePlan, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    let previous_generation = clipboard_generation();
+    if cfg!(target_os = "macos") && previous_generation.is_none() {
+        return Err("clipboard generation unavailable".into());
+    }
     let previous_text = match clipboard.get_text() {
         Ok(existing) => Some(existing),
         Err(err) => {
@@ -256,11 +314,16 @@ fn copy_to_clipboard_with_restore_plan(text: &str) -> Result<ClipboardRestorePla
             None
         }
     };
+    if cfg!(target_os = "macos") && clipboard_generation() != previous_generation {
+        return Err("clipboard changed while preparing insertion".into());
+    }
     clipboard
         .set_text(text.to_string())
         .map_err(|e| e.to_string())?;
     Ok(ClipboardRestorePlan {
         inserted_text: text.to_string(),
+        generation: clipboard_generation(),
+        previous_generation,
         previous_text,
     })
 }
@@ -292,24 +355,46 @@ fn insert_with_clipboard_restore(
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn schedule_clipboard_restore(plan: ClipboardRestorePlan) {
-    let (restore_id, original_text) =
-        remember_pending_clipboard_restore(plan.previous_text.clone());
+    let (restore_id, original_text) = remember_pending_clipboard_restore_generation(
+        plan.previous_text.clone(),
+        plan.previous_generation,
+        plan.generation,
+        cfg!(target_os = "macos"),
+    );
     std::thread::spawn(move || {
         restore_clipboard_after_delay(plan, original_text, restore_id, CLIPBOARD_RESTORE_DELAY)
     });
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(test)]
 fn remember_pending_clipboard_restore(previous_text: Option<String>) -> (u64, Option<String>) {
+    remember_pending_clipboard_restore_generation(previous_text, None, None, false)
+}
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn remember_pending_clipboard_restore_generation(
+    previous_text: Option<String>,
+    previous_generation: Option<i64>,
+    generation: Option<i64>,
+    requires_generation: bool,
+) -> (u64, Option<String>) {
     let restore_id = NEXT_CLIPBOARD_RESTORE_ID.fetch_add(1, Ordering::SeqCst);
     let original_text = {
         let mut pending = PENDING_CLIPBOARD_RESTORE.lock();
         let original = pending
             .as_ref()
+            .filter(|batch| {
+                clipboard_guard::can_reuse_original(
+                    previous_generation,
+                    batch.generation,
+                    requires_generation,
+                )
+            })
             .map(|batch| batch.original_text.clone())
             .unwrap_or(previous_text);
         *pending = Some(PendingClipboardRestore {
             latest_restore_id: restore_id,
+            generation,
             original_text: original.clone(),
         });
         original
@@ -353,7 +438,15 @@ fn restore_clipboard_after_delay(
         }
     };
 
-    if should_restore_clipboard(current_text.as_deref(), &plan.inserted_text) {
+    if should_restore_clipboard(current_text.as_deref(), &plan.inserted_text)
+        && clipboard_guard::can_restore(
+            current_text.as_deref(),
+            &plan.inserted_text,
+            plan.generation,
+            clipboard_generation(),
+            cfg!(target_os = "macos"),
+        )
+    {
         if let Some(previous_text) = original_text {
             if let Err(err) = clipboard.set_text(previous_text) {
                 log::warn!("[insertion] clipboard restore failed: {}", err);
@@ -410,15 +503,31 @@ where
 }
 
 #[cfg(target_os = "macos")]
-fn simulate_paste() -> Result<(), String> {
-    simulate_macos_paste_with(
+fn simulate_paste_with_target(target_current: impl FnOnce() -> bool) -> Result<(), String> {
+    simulate_macos_guarded_paste_with(
         matches!(
             crate::permissions::check_accessibility(),
             crate::permissions::PermissionStatus::Granted
         ),
         crate::unicode_keystroke::is_secure_input_enabled(),
+        target_current,
         macos::post_cmd_v,
     )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn simulate_macos_guarded_paste_with(
+    accessibility: bool,
+    secure: bool,
+    target_current: impl FnOnce() -> bool,
+    post: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    simulate_macos_paste_with(accessibility, secure, || {
+        if !target_current() {
+            return Err("dictationTargetChanged".into());
+        }
+        post()
+    })
 }
 
 /// Split `PasteShortcut` into `(modifiers, primary)`; the order defines press/release order.
@@ -473,7 +582,8 @@ fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn insertion_success_status() -> InsertStatus {
-    InsertStatus::Inserted
+    // Posting Cmd+V proves only delivery of a synthetic event, never visible text.
+    InsertStatus::PasteSent
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
@@ -688,11 +798,11 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "macos")]
-    fn macos_paste_success_reports_inserted_and_guards_restore() {
-        // Paste success -> Inserted; restore runs only while the clipboard still holds the
+    fn macos_paste_post_reports_only_paste_sent_and_guards_restore() {
+        // Posting alone -> PasteSent; restore runs only while the clipboard still holds the
         // just-inserted text (issue #525), i.e. the "restore clipboard" switch really works on
         // macOS.
-        assert_eq!(insertion_success_status(), InsertStatus::Inserted);
+        assert_eq!(insertion_success_status(), InsertStatus::PasteSent);
         assert!(should_restore_clipboard(
             Some("dictated text"),
             "dictated text"
@@ -701,6 +811,22 @@ mod tests {
             Some("user changed clipboard"),
             "dictated text"
         ));
+    }
+
+    #[test]
+    fn macos_target_change_at_commit_boundary_never_posts_cmd_v() {
+        let mut posted = false;
+        let result = simulate_macos_guarded_paste_with(
+            true,
+            false,
+            || false,
+            || {
+                posted = true;
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!posted);
     }
 
     #[test]

@@ -22,10 +22,34 @@ struct ActiveVoiceSession {
 #[derive(Default)]
 pub(crate) struct VoiceSessionGate {
     active: Mutex<Option<ActiveVoiceSession>>,
+    configuration: Mutex<bool>,
+    starts: OnceLock<std::sync::Weak<RuntimeActivityGate>>,
     restore_guard: OnceLock<crate::domains::RuntimeRestoreGuard>,
 }
 
+/// Exclusive product configuration lease; admission stays closed across awaits.
+pub struct ConfigurationMutationLease { gate: Arc<VoiceSessionGate>, release: bool }
+impl ConfigurationMutationLease {
+    pub(crate) fn protect_async(&mut self) { self.release = false; }
+    pub(crate) fn finish(&mut self) { self.release = true; }
+}
+impl Drop for ConfigurationMutationLease {
+    fn drop(&mut self) { if self.release { *self.gate.configuration.lock().unwrap() = false; } }
+}
 impl VoiceSessionGate {
+    pub(crate) fn bind_configuration_starts(self: &Arc<Self>, starts: &Arc<RuntimeActivityGate>) {
+        let _ = self.starts.set(Arc::downgrade(starts));
+        let _ = starts.configuration.set(Arc::downgrade(self));
+    }
+    pub(crate) fn claim_configuration(self: &Arc<Self>) -> Result<ConfigurationMutationLease, BackendError> {
+        let mut claimed = self.configuration.lock().unwrap();
+        if *claimed || !self.active.lock().is_ok_and(|active| active.is_none()) || self.starts.get().and_then(|s|s.upgrade()).is_some_and(|s|!s.runtime_restore_idle()) {
+            return Err(BackendError::new(BackendErrorCode::Busy, "正在录音、处理或释放本机资源，请结束后再修改服务配置。"));
+        }
+        *claimed = true;
+        Ok(ConfigurationMutationLease { gate: Arc::clone(self), release: true })
+    }
+
     pub(crate) fn bind_restore_guard(
         &self,
         guard: crate::domains::RuntimeRestoreGuard,
@@ -40,7 +64,8 @@ impl VoiceSessionGate {
 
     pub(crate) fn runtime_restore_idle(&self) -> bool {
         // A released owner with native cleanup holds is deliberately not idle.
-        self.active.lock().is_ok_and(|active| active.is_none())
+        let configuration = self.configuration.lock().unwrap();
+        !*configuration && self.active.lock().is_ok_and(|active| active.is_none())
     }
 
     pub(crate) fn acquire(
@@ -48,6 +73,8 @@ impl VoiceSessionGate {
         session_id: SessionId,
         kind: VoiceSessionKind,
     ) -> Result<(), BackendError> {
+        let configuration = self.configuration.lock().unwrap();
+        if *configuration { return Err(BackendError::new(BackendErrorCode::Busy, "服务配置正在更新，请稍后开始录音。")); }
         let mut active = self.active.lock().expect("voice session lock poisoned");
         match active.as_ref() {
             Some(current)
@@ -150,6 +177,7 @@ impl Drop for VoiceResourceHold {
 pub(crate) struct RuntimeActivityGate {
     state: Mutex<RuntimeActivityState>,
     binding: OnceLock<RuntimeActivityBinding>,
+    configuration: OnceLock<std::sync::Weak<VoiceSessionGate>>,
 }
 
 #[derive(Default)]
@@ -179,6 +207,9 @@ impl RuntimeActivityGate {
     }
 
     pub(crate) fn acquire(self: &Arc<Self>) -> Result<RuntimeActivityHold, BackendError> {
+        let configuration = self.configuration.get().and_then(|g|g.upgrade());
+        let admission = configuration.as_ref().map(|g|g.configuration.lock().unwrap());
+        if admission.as_ref().is_some_and(|held| **held) { return Err(BackendError::new(BackendErrorCode::Busy, "服务配置正在更新。")); }
         let mut state = self.state.lock().expect("runtime activity lock poisoned");
         if let Some(binding) = self.binding.get() {
             (binding.guard)()?;
@@ -509,5 +540,46 @@ mod tests {
         task.await;
         cleanup.await.unwrap();
         assert!(gate.runtime_restore_idle());
+    }
+}
+
+#[cfg(test)]
+mod configuration_mutation_tests {
+    use super::*;
+    #[test]
+    fn configuration_claim_and_voice_admission_are_mutually_exclusive() {
+        let gate = Arc::new(VoiceSessionGate::default());
+        let claim = gate.claim_configuration().unwrap();
+        let contender = gate.clone();
+        assert_eq!(std::thread::spawn(move || contender.acquire(SessionId::new(), VoiceSessionKind::Dictation)).join().unwrap().unwrap_err().code, BackendErrorCode::Busy);
+        drop(claim);
+        let id = SessionId::new();
+        gate.acquire(id, VoiceSessionKind::Dictation).unwrap();
+        assert!(gate.claim_configuration().is_err());
+        let native = gate.hold_resources(id).unwrap();
+        gate.release(id);
+        assert!(gate.claim_configuration().is_err(), "logical cancellation cannot release native protection");
+        drop(native);
+        assert!(gate.claim_configuration().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod configuration_runtime_tests {
+    use super::*;
+    #[test]
+    fn start_work_and_abandoned_configuration_remain_exclusive() {
+        let voice = Arc::new(VoiceSessionGate::default());
+        let starts = Arc::new(RuntimeActivityGate::default());
+        voice.bind_configuration_starts(&starts);
+        let work = starts.acquire().unwrap();
+        assert!(voice.claim_configuration().is_err());
+        drop(work);
+        let mut claim = voice.claim_configuration().unwrap();
+        assert!(starts.acquire().is_err());
+        claim.protect_async();
+        drop(claim);
+        assert!(voice.acquire(SessionId::new(), VoiceSessionKind::Dictation).is_err());
+        assert!(starts.acquire().is_err());
     }
 }

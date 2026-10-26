@@ -200,6 +200,32 @@ impl Fixture {
     }
 }
 #[test]
+fn sensevoice_display_revision_and_download_artifacts_share_one_manifest() {
+    let package: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../src/assets/sensevoice-model.json")).unwrap();
+    let revision = package["version"]
+        .as_str()
+        .unwrap()
+        .split(" · ")
+        .last()
+        .unwrap();
+    assert_eq!(revision.len(), 40);
+    let files = Model::SenseVoice.files();
+    assert_eq!(
+        files.iter().map(|file| file.size_bytes).sum::<u64>(),
+        239_549_735
+    );
+    for file in files {
+        let url = url::Url::parse(&file.url).unwrap();
+        assert_eq!(url.host_str(), Some("huggingface.co"));
+        assert!(url
+            .path_segments()
+            .unwrap()
+            .any(|segment| segment == revision));
+    }
+}
+
+#[test]
 fn pinned_catalog_is_scoped_and_complete() {
     for model in Model::ALL {
         let files = model.files();
@@ -271,6 +297,13 @@ async fn register_is_idempotent_append_only_and_keeps_existing_routes() {
     let channels = f.credentials.list_channels(ChannelKind::Asr).await.unwrap();
     assert_eq!(channels.len(), 3);
     assert_eq!(channels[0].id, previous);
+    assert!(
+        channels
+            .iter()
+            .filter(|channel| channel.id != previous)
+            .all(|channel| !channel.enabled),
+        "download must not select a service"
+    );
     f.service.set_enabled(Model::SenseVoice, true).unwrap();
     assert_eq!(
         f.credentials
@@ -314,6 +347,14 @@ async fn register_is_idempotent_append_only_and_keeps_existing_routes() {
         .join("sherpa-onnx/sense-voice-small-zh/model.int8.onnx");
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     std::fs::write(&legacy, b"existing legacy model").unwrap();
+    f.credentials
+        .mutate_channel(ChannelMutation::SetEnabled {
+            kind: ChannelKind::Asr,
+            id: Model::SenseVoice.channel_id().into(),
+            enabled: true,
+        })
+        .await
+        .unwrap();
     f.credentials
         .mutate_channel(ChannelMutation::Reorder {
             kind: ChannelKind::Asr,
@@ -613,4 +654,29 @@ async fn unsupported_models_are_not_downloaded() {
     assert!(f.service.set_enabled(Model::EmbeddingGemma, true).is_err());
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(!f.service.status().unwrap()[1].enabled);
+}
+
+#[tokio::test]
+async fn product_configuration_gate_keeps_live_sensevoice_enabled_and_loaded() {
+    let f = Fixture::new(1, false);
+    f.service.set_enabled(Model::SenseVoice, true).unwrap();
+    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Ready).await;
+    let voice = Arc::new(crate::voice_session::VoiceSessionGate::default());
+    f.service.bind_configuration_gate(voice.clone());
+    let session = crate::SessionId::new();
+    voice.acquire(session, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+    let native = voice.hold_resources(session).unwrap();
+    let releases = f.runtime.releases.load(Ordering::SeqCst);
+    let (_, generation) = f.service.lease(Model::SenseVoice).unwrap();
+    for cancelled in [false, true] {
+        if cancelled { voice.release(session); }
+        assert_eq!(f.service.set_enabled(Model::SenseVoice, false).unwrap_err().code, BackendErrorCode::Busy);
+        assert_eq!(f.service.delete_model(Model::SenseVoice).unwrap_err().code, BackendErrorCode::Busy);
+        f.service.check_lease(Model::SenseVoice, generation).unwrap();
+        assert_eq!(f.runtime.releases.load(Ordering::SeqCst), releases);
+    }
+    drop(native);
+    f.service.set_enabled(Model::SenseVoice, false).unwrap();
+    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Disabled).await;
+    assert!(voice.claim_configuration().is_ok());
 }

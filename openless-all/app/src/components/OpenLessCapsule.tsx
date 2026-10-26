@@ -1,58 +1,84 @@
-import { motion } from 'framer-motion';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { Icon } from './Icon';
+import { useEffect, useRef, useState } from 'react';
 import { VoiceOrbStage } from './VoiceOrbStage';
+import { Icon } from './Icon';
 import { useReducedMotion } from '../lib/motion';
 import type { OS } from './WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../lib/types';
+import { capsuleControls, waveformPoints } from '../lib/borderlessCapsule';
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
-
-// Measured from the 60 fps reference: 232×64 physical pixels at 2×.
-const ENVELOPE = [0.22, 0.34, 0.48, 0.65, 0.82, 1, 0.82, 0.65, 0.48, 0.34, 0.22];
-const MORPH = { duration: 0.22, ease: [0.22, 1, 0.36, 1] as const };
-export const DEFAULT_CAPSULE_EXIT_MS = 180;
-
-export function CapsuleWaveform({ level, active = true }: { level: number; active?: boolean }) {
-  const root = useRef<HTMLSpanElement>(null);
+export const DEFAULT_CAPSULE_EXIT_MS = 150;
+export function CapsuleWaveform({
+  level,
+  active = true,
+  processing = false,
+}: {
+  level: number;
+  active?: boolean;
+  processing?: boolean;
+}) {
+  const root = useRef<SVGSVGElement>(null);
   const input = useRef(level);
   input.current = level;
   const reduced = useReducedMotion();
   useEffect(() => {
-    const bars = root.current?.children;
-    if (!bars) return;
-    let frame = 0;
-    let previous = 0;
-    let smoothed = 0;
+    let frame = 0,
+      previous = 0,
+      smoothed = 0;
     const draw = (now: number) => {
-      const dt = previous ? Math.min(now - previous, 50) : 16;
+      const dt = previous ? Math.min(50, now - previous) : 16;
       previous = now;
-      const voice = active ? Math.min(1, Math.max(0, (input.current - 0.008) / 0.32)) : 0;
-      smoothed += (voice - smoothed) * (1 - Math.exp(-dt / (voice > smoothed ? 35 : 90)));
-      ENVELOPE.forEach((envelope, index) => {
-        // The centre stays strongest; neighbouring bars do not move as one rigid icon.
-        const ripple = reduced ? 1 : 0.86 + 0.14 * Math.sin(now / 85 + index * 0.8);
-        (bars[index] as HTMLElement).style.height =
-          `${1.5 + 14.5 * Math.pow(smoothed, 0.6) * envelope * ripple}px`;
-      });
-      if (active && !reduced) frame = requestAnimationFrame(draw);
+      const target =
+        Number.isFinite(input.current) && active ? Math.max(0, Math.min(1, input.current)) : 0;
+      smoothed = reduced
+        ? target
+        : smoothed + (target - smoothed) * (1 - Math.exp(-dt / (target > smoothed ? 35 : 90)));
+      const paths = root.current?.children;
+      if (paths)
+        Array.from(paths).forEach((path, index) => {
+          const points = waveformPoints(
+            processing ? 0.035 : smoothed,
+            (now / 1000) * (processing ? 0.4 : 1),
+            index,
+            reduced,
+          );
+          path.setAttribute(
+            'd',
+            points
+              .map(([x, y], i) => `${i ? 'L' : 'M'}${(x + 108).toFixed(2)},${(y + 22).toFixed(2)}`)
+              .join(' '),
+          );
+        });
+      if (!reduced) frame = requestAnimationFrame(draw);
     };
     draw(performance.now());
     return () => cancelAnimationFrame(frame);
-  }, [active, reduced, reduced ? level : undefined]);
+  }, [active, processing, reduced, reduced ? level : undefined]);
   return (
-    <span ref={root} className="ol-default-waveform" aria-hidden="true">
-      {ENVELOPE.map((_, index) => (
-        <span key={index} />
+    <svg
+      ref={root}
+      className="sm-recording-wave"
+      width="216"
+      height="44"
+      viewBox="0 0 216 44"
+      aria-hidden="true"
+    >
+      {Array.from({ length: 5 }, (_, i) => (
+        <path
+          key={i}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={i === 0 ? 2 : 1.4}
+          opacity={1 - i * 0.15}
+        />
       ))}
-    </span>
+    </svg>
   );
 }
-
 interface OpenLessPillProps {
   os?: OS;
   state: CapsuleState;
+  committing?: boolean;
   level: number;
   insertedChars?: number;
   message?: string;
@@ -64,106 +90,107 @@ interface OpenLessPillProps {
   onConfirm?: () => void;
   preview?: boolean;
 }
-
-/** A persistent shell clips the outgoing controls as it contracts. Content never scales. */
 export function OpenLessPill({
   state,
+  committing = false,
   level,
-  insertedChars = 0,
   message,
-  operating = false,
-  translation = false,
   warming = false,
   leaving = false,
   onCancel,
   onConfirm,
   preview = false,
 }: OpenLessPillProps) {
-  const { t } = useTranslation();
-  const reduced = useReducedMotion();
-  const recording = state === 'recording';
+  const controls = capsuleControls(state, warming, leaving, committing);
   const processing = state === 'transcribing' || state === 'polishing';
-  const label = processing
-    ? message || t(operating ? 'capsule.using' : 'capsule.thinking')
-    : state === 'done'
-      ? message || t('capsule.inserted', { count: insertedChars })
-      : state === 'cancelled'
-        ? t('capsule.cancelled')
-        : message || t('capsule.error');
-  const labelRef = useRef<HTMLSpanElement>(null);
-  const [statusWidth, setStatusWidth] = useState(80);
-  useLayoutEffect(() => {
-    const element = labelRef.current;
-    if (!element) return;
-    const measure = () => setStatusWidth(Math.min(300, Math.max(80, element.scrollWidth + 28)));
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [label]);
-  return (
-    <motion.div
-      className="ol-capsule-pill ol-default-capsule"
-      data-recording={recording}
-      data-warming={warming}
-      data-processing={processing}
-      data-translation={translation && (recording || warming)}
-      data-error={state === 'error'}
-      data-leaving={leaving}
-      initial={preview || reduced ? false : { width: 68, opacity: 0, y: 8 }}
-      animate={{
-        width: leaving || warming ? 68 : recording ? 116 : statusWidth,
-        opacity: leaving ? 0 : 1,
-        y: leaving ? 7 : 0,
-      }}
-      transition={
-        reduced
-          ? { duration: 0 }
-          : {
-              ...MORPH,
-              opacity: { duration: leaving ? 0.16 : 0.1 },
-              y: { duration: leaving ? 0.18 : 0.22 },
-            }
+  const [longProcessing, setLongProcessing] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
+  useEffect(() => {
+    if (state === 'recording') {
+      setSubmitted(false);
+      setCancelled(false);
+    }
+  }, [state]);
+  useEffect(() => {
+    setLongProcessing(false);
+    if (!processing) return;
+    const timer = window.setTimeout(() => setLongProcessing(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [processing]);
+  const cancelRef = useRef(onCancel);
+  cancelRef.current = onCancel;
+  useEffect(() => {
+    if (!controls.cancel || preview || cancelled) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.repeat) {
+        event.preventDefault();
+        setCancelled(true);
+        cancelRef.current?.();
       }
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [controls.cancel, preview, cancelled]);
+  const notice =
+    state === 'error'
+      ? message || '处理失败，请重试'
+      : longProcessing
+        ? '正在整理…'
+        : warming
+          ? '正在启动…'
+          : '';
+  return (
+    <div
+      className="sm-borderless-capsule"
+      data-processing={processing}
+      data-leaving={leaving}
+      style={{ opacity: leaving ? 0 : 1 }}
     >
-      <div className="ol-default-recording" aria-hidden={!recording && !warming}>
-        <button
-          className="ol-default-action ol-default-cancel"
-          aria-label={t('common.cancel')}
-          aria-hidden={!recording}
-          disabled={!recording || preview}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onCancel}
-        >
-          <Icon name="close" size={15} strokeWidth={1.8} />
-        </button>
-        <CapsuleWaveform level={level} active={recording && !leaving} />
-        <button
-          className="ol-default-action ol-default-confirm"
-          aria-label={t('settings.shortcuts.confirm')}
-          aria-hidden={!recording}
-          disabled={!recording || preview}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onConfirm}
-        >
-          <Icon name="check" size={17} strokeWidth={2} />
-        </button>
-      </div>
-      <div className="ol-default-status" aria-hidden={recording || warming}>
-        <span ref={labelRef} role="status" title={label}>
-          {label}
-        </span>
-      </div>
-      {processing && (
-        <button
-          className="ol-default-processing-cancel"
-          aria-label={`${label} · ${t('common.cancel')}`}
-          disabled={preview}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onCancel}
-        />
-      )}
-    </motion.div>
+      <button
+        type="button"
+        className="sm-recording-action"
+        aria-label="取消录音"
+        aria-hidden={committing}
+        style={{ visibility: committing ? 'hidden' : undefined }}
+        disabled={!controls.cancel || preview || cancelled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          setCancelled(true);
+          onCancel?.();
+        }}
+      >
+        <Icon name="close" size={23} strokeWidth={1.7} />
+      </button>
+      <CapsuleWaveform
+        level={level}
+        active={state === 'recording' && !warming && !leaving}
+        processing={processing}
+      />
+      <button
+        type="button"
+        className="sm-recording-action"
+        aria-label="完成录音"
+        disabled={!controls.confirm || preview || submitted || cancelled}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          setSubmitted(true);
+          onConfirm?.();
+        }}
+      >
+        <Icon name="check" size={26} strokeWidth={1.7} />
+      </button>
+      <span
+        className="sm-recording-notice"
+        role={state === 'error' ? 'alert' : 'status'}
+        aria-live="polite"
+      >
+        {notice}
+      </span>
+      <span className="sm-recording-sr" role="status">
+        {warming ? '正在启动' : processing ? '正在整理' : state === 'recording' ? '正在录音' : ''}
+      </span>
+    </div>
   );
 }
 

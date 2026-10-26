@@ -1,5 +1,5 @@
 import { invokeOrMock } from './ipc';
-import { createChannel, deleteChannel, listChannels, setChannelEnabled } from './ipc/channels';
+import { createChannel, deleteChannel, setChannelEnabled } from './ipc/channels';
 
 export type ExperimentalAsrModel = 'text-stream' | 'sense-voice' | 'embedding-gemma';
 export type ExperimentalAsrPhase =
@@ -87,13 +87,12 @@ export async function getExperimentalAsrStatus(): Promise<ExperimentalAsrStatus[
       status.downloadedBytes = Math.floor(status.totalBytes * Math.min(1, elapsed / 1800));
       if (elapsed >= 1800) {
         if (!status.channelId) {
-          const hasSelection = (await listChannels('asr')).some((channel) => channel.enabled);
           status.channelId = await createChannel(
             'asr',
             experimentalAsrProvider(status.model),
             experimentalAsrName(status.model),
           );
-          if (!hasSelection) await setChannelEnabled('asr', status.channelId, false);
+          await setChannelEnabled('asr', status.channelId, false);
         }
         status.phase = 'ready';
         status.needsGuidance = true;

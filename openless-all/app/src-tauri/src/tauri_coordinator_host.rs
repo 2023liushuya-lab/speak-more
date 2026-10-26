@@ -824,6 +824,15 @@ pub(crate) struct CapsuleSnapshot {
     pub(crate) sequence: u64,
     pub(crate) revision: u64,
     pub(crate) payload_revision: u64,
+    pub(crate) committing: bool,
+}
+
+/// Host-private presentation metadata; Core capsule contracts remain unchanged.
+#[derive(Clone, serde::Serialize)]
+struct CapsuleWirePayload {
+    #[serde(flatten)]
+    payload: CapsulePayload,
+    committing: bool,
 }
 
 struct CapsuleMenuFrame {
@@ -2102,7 +2111,11 @@ impl TauriCoordinatorHost {
             {
                 native.stop();
             } else {
-                native.present(payload, epoch, self.capsule.snapshot.lock().text.clone());
+                let (text, committing) = {
+                    let snapshot = self.capsule.snapshot.lock();
+                    (snapshot.text.clone(), snapshot.committing_for(payload))
+                };
+                native.present(payload, epoch, text, committing);
             }
         }
         true
@@ -2161,6 +2174,7 @@ impl TauriCoordinatorHost {
             // revision together with transcript/session data from another.
             return None;
         }
+        let committing = snapshot.payload.as_ref().is_some_and(|payload| snapshot.committing_for(payload));
         let mut payload = snapshot.payload?;
         payload.session_id = snapshot.session_id.clone();
         Some(CapsuleSnapshot {
@@ -2169,6 +2183,7 @@ impl TauriCoordinatorHost {
             sequence: snapshot.sequence,
             revision: snapshot.revision,
             payload_revision: snapshot.payload_revision,
+            committing,
         })
     }
 
@@ -2374,9 +2389,10 @@ impl TauriCoordinatorHost {
     }
 
     pub(crate) fn emit_capsule_state_to_capsule(&self, payload: &crate::types::CapsulePayload) {
+        let payload = CapsuleWirePayload { payload: payload.clone(), committing: self.capsule.snapshot.lock().committing_for(payload) };
         if let Some(app) = self.app() {
-            let _ = app.emit_to("capsule", "capsule:state", payload);
-            let _ = app.emit_to("capsule-rail", "capsule:state", payload);
+            let _ = app.emit_to("capsule", "capsule:state", &payload);
+            let _ = app.emit_to("capsule-rail", "capsule:state", &payload);
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             for prefix in [
                 crate::capsule_mirrors::CAPSULE_MIRROR_PREFIX,
@@ -2387,7 +2403,7 @@ impl TauriCoordinatorHost {
                         .get_webview_window(&label)
                         .is_some_and(|window| window.is_visible().unwrap_or(false))
                     {
-                        let _ = app.emit_to(label.as_str(), "capsule:state", payload);
+                        let _ = app.emit_to(label.as_str(), "capsule:state", &payload);
                     }
                 }
             }
@@ -2395,8 +2411,9 @@ impl TauriCoordinatorHost {
     }
 
     pub(crate) fn emit_capsule_state_to_main(&self, payload: &crate::types::CapsulePayload) {
+        let payload = CapsuleWirePayload { payload: payload.clone(), committing: self.capsule.snapshot.lock().committing_for(payload) };
         if let Some(app) = self.app() {
-            let _ = app.emit_to("main", "capsule:state", payload);
+            let _ = app.emit_to("main", "capsule:state", &payload);
         }
     }
 

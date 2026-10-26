@@ -969,6 +969,11 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
         if let Some(local) = packs.iter_mut().find(|pack| pack.id == builtin.id) {
             if version_newer(&builtin.version, &local.version) {
                 local.version = builtin.version;
+                changed = true;
+            }
+            // A version is not evidence that text is untouched. Existing nonempty
+            // Prompts belong to the user; only an explicit restore may replace them.
+            if local.prompt.trim().is_empty() {
                 local.prompt = builtin.prompt;
                 local.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 changed = true;
@@ -1313,3 +1318,39 @@ mod tests {
 #[cfg(test)]
 #[path = "style_pack_store_tests.rs"]
 mod contract_tests;
+
+impl StylePackStore {
+    /// Private preference restore owns prompt text only; preserve every local icon path and asset.
+    pub(crate) fn sync_replace_prompt_texts(
+        &self,
+        records: &[crate::cloud_sync_e2ee_documents::StylePackRecord],
+        permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,
+    ) -> Result<(), BackendError> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| persistence_error("style store unavailable"))?;
+        crate::cloud_sync_e2ee_store::gate::require_exclusive(path, permit)?;
+        let mut state = self.lock()?;
+        let mut next = state.clone();
+        if next.len() != records.len() {
+            return Err(persistence_error(
+                "private prompt restore cannot change style collection",
+            ));
+        }
+        for record in records {
+            let incoming: StylePack = serde_json::from_value(record.pack.expose().clone())
+                .map_err(|_| persistence_error("invalid private prompt"))?;
+            let existing = next
+                .iter_mut()
+                .find(|p| p.id == incoming.id)
+                .ok_or_else(|| persistence_error("private prompt style changed"))?;
+            existing.prompt = incoming.prompt;
+        }
+        let bytes = serde_json::to_vec_pretty(&next)
+            .map_err(|_| persistence_error("encode private prompt"))?;
+        crate::persistence::atomic_write_for_sync(path, &bytes, permit)?;
+        *state = next;
+        Ok(())
+    }
+}

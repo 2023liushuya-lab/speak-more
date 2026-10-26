@@ -792,7 +792,8 @@ impl CredentialMetadata {
                         ));
                     }
                 } else {
-                    let enabled = channels.iter().any(|c| c.enabled && c.id == active);
+                    // Preparing a model never changes the user's selected service.
+                    let enabled = false;
                     let order = channels
                         .iter()
                         .map(|c| c.order)

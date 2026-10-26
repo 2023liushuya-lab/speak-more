@@ -11,7 +11,8 @@ use futures_util::future::BoxFuture;
 use crate::config::TaskSpawner;
 use crate::credentials::{CredentialStore, ProviderSlot};
 use crate::dictation_context::{
-    DictationContext, DictationProviderInvocations, DictationStartOptions, ProviderInvocation,
+    DictationContext, DictationOutputTarget, DictationProviderInvocations, DictationStartOptions,
+    ProviderInvocation,
 };
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::ports::{TextPolisher, TextStreamChunk, TextStreamSink, TranscriptionEngine};
@@ -179,6 +180,9 @@ impl AuxiliaryService {
             .map(|entry| entry.phrase)
             .collect();
         let options = DictationStartOptions {
+            // Reprocessing captured text returns a draft, never normal foreground dictation.
+            output_target: DictationOutputTarget::QuickNote,
+            insert_text: false,
             style_pack_id: Some(style_pack.id.clone()),
             front_app,
             ..DictationStartOptions::default()
@@ -476,8 +480,9 @@ mod tests {
 
     #[tokio::test]
     async fn untouched_builtin_raw_repolish_is_a_true_passthrough() {
+        let polisher = FixtureTextPolisher::successful("must not be used");
         let (service, path) = service(
-            Arc::new(FixtureTextPolisher::successful("must not be used")),
+            Arc::new(polisher.clone()),
             Arc::new(FixtureTranscriptionEngine::successful("unused", 0)),
         );
 
@@ -491,6 +496,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(result, "原样输出");
+        assert!(
+            polisher.inputs().is_empty(),
+            "explicit untouched Raw repolish must never dispatch a model request"
+        );
         let _ = std::fs::remove_file(path);
     }
 

@@ -25,3 +25,79 @@ export async function persistSinglePrompt(
     return { pack, active: null };
   }
 }
+
+export type PromptLeaveChoice = 'save' | 'discard' | 'stay';
+export function createPromptLeaveGuard(actions: {
+  hasChanges(): boolean;
+  isBusy(): boolean;
+  show(visible: boolean): void;
+  save(): Promise<boolean>;
+  discard(): void;
+}) {
+  let pending: { promise: Promise<boolean>; resolve(value: boolean): void } | null = null;
+  let choosing = false;
+  const settle = (value: boolean) => {
+    const current = pending;
+    pending = null;
+    actions.show(false);
+    current?.resolve(value);
+  };
+  return {
+    requestLeave(): Promise<boolean> {
+      if (pending) return pending.promise;
+      if (actions.isBusy()) return Promise.resolve(false);
+      if (!actions.hasChanges()) return Promise.resolve(true);
+      let resolve!: (value: boolean) => void;
+      const promise = new Promise<boolean>((yes) => {
+        resolve = yes;
+      });
+      pending = { promise, resolve };
+      actions.show(true);
+      return promise;
+    },
+    async choose(choice: PromptLeaveChoice) {
+      if (!pending || choosing) return;
+      choosing = true;
+      try {
+        if (choice === 'stay') settle(false);
+        else if (choice === 'discard') {
+          actions.discard();
+          settle(true);
+        } else settle(await actions.save());
+      } catch {
+        settle(false);
+      } finally {
+        choosing = false;
+      }
+    },
+    dispose() {
+      settle(false);
+    },
+  };
+}
+
+export interface PromptComparison {
+  saved: StylePack;
+  draft: string;
+}
+export function isVoicePromptConflict(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'details' in error) {
+    const details = error.details;
+    if (typeof details === 'object' && details !== null && 'reason' in details)
+      return details.reason === 'voice_prompt_conflict';
+  }
+  return typeof error === 'string' && error.includes('Voice prompt changed');
+}
+export async function compareCurrentPrompt(
+  baseline: StylePack,
+  draft: string,
+  store: Pick<PromptStore, 'list'>,
+): Promise<PromptComparison> {
+  const saved = (await store.list()).find((item) => item.id === baseline.id);
+  if (!saved) throw Error('原 Prompt 已不存在；你的草稿仍保留，请复制后处理。');
+  return { saved: { ...saved }, draft };
+}
+export function persistComparedPrompt(comparison: PromptComparison, store: PromptStore) {
+  // Reuse the same CAS gate. A second remote change must require another comparison.
+  return persistSinglePrompt(comparison.saved, comparison.draft, store);
+}

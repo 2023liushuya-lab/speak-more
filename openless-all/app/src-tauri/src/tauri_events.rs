@@ -72,6 +72,19 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
         if backend.ensure_runtime_ready().is_err() {
             return;
         }
+        // `start` is invoked from Host setup after main-window construction. Core
+        // startup also finished credential binding and journal recovery. Only now
+        // may an optional retirement hold the vault mutex while Keychain prompts.
+        // Starting this from backend_dependencies can make main-thread binding
+        // wait on that same mutex before a window exists.
+        #[cfg(target_os = "macos")]
+        tauri::async_runtime::spawn(async {
+            let _ = tauri::async_runtime::spawn_blocking(|| {
+                if let Err(error) = crate::persistence::CredentialsVault::retire_macos_local_asr() {
+                    log::error!("[local-asr-retirement] credential migration will retry: {error}");
+                }
+            }).await;
+        });
         let preferences = backend.get_preferences();
         #[cfg(target_os = "windows")]
         {
@@ -200,6 +213,17 @@ async fn forward_legacy_event(
             let _ = app.emit("vocab:updated", ());
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
+            let stage = match snapshot.phase {
+                DictationPhase::Starting => Some(crate::product_metrics::Stage::Starting),
+                DictationPhase::Recording => Some(crate::product_metrics::Stage::Recording),
+                DictationPhase::Transcribing => Some(crate::product_metrics::Stage::Transcribing),
+                DictationPhase::Polishing => Some(crate::product_metrics::Stage::Polishing),
+                DictationPhase::Inserting => Some(crate::product_metrics::Stage::Inserting),
+                DictationPhase::Cancelled => Some(crate::product_metrics::Stage::Cancelled),
+                DictationPhase::Failed => Some(crate::product_metrics::Stage::Failed),
+                _ => None,
+            };
+            if let Some(stage) = stage { crate::product_metrics::record(stage, snapshot.session_id, None, None); }
             capsule_owners.transcription_notice = None;
             if snapshot.phase != DictationPhase::Idle {
                 capsule_owners.qa_voice = None;
@@ -215,6 +239,10 @@ async fn forward_legacy_event(
         }
         BackendEventKind::TranscriptDelta(_) => {}
         BackendEventKind::DictationCompleted(result) => {
+            crate::product_metrics::record(
+                if matches!(result.inserted, openless_core::DictationInsertStatus::Inserted) {crate::product_metrics::Stage::InsertConfirmed} else {crate::product_metrics::Stage::InsertUnknown},
+                Some(result.session_id), None, None,
+            );
             capsule_owners.transcription_notice = None;
             capsule_owners.qa_voice = None;
             capsule_owners.qa_capsule = None;

@@ -11,6 +11,9 @@
 //! - commands: Tauri IPC surface
 
 mod product_isolation;
+mod product_logging;
+mod product_metrics;
+mod product_window;
 
 // ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────
 // 用户在 Linux 上已使用 egui 前端（`openless-all/app/linux-egui`），Tauri 版的 Linux
@@ -207,16 +210,17 @@ pub(crate) fn set_backend_preferences_for_test(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tls_crypto::install_tls_crypto_provider();
+    product_metrics::init();
     // Explicit acceptance in a debug bundle bypasses UI, microphone and the
     // system credential vault, but exercises the actual shared/native engines.
     // This entry point does not exist in production release builds.
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
     if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--openless-local-asr-check"))
+        .is_some_and(|arg| arg == "--openless-local-asr-check" || arg == "--speak-more-local-asr-check")
     {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
-        if !(args.len() == 2 || (args.len() == 3 && args[2] == "--download")) {
-            eprintln!("usage: openless --openless-local-asr-check <isolated openless-asr-acceptance* directory> <16kHz mono WAV> [--download]");
+        if args.len() < 2 || args.len() > 4 || args.iter().skip(2).any(|arg|arg != "--download" && arg != "--sensevoice-only") {
+            eprintln!("usage: openless --openless-local-asr-check <isolated openless-asr-acceptance* directory> <16kHz mono WAV> [--download] [--sensevoice-only]");
             std::process::exit(2);
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -226,7 +230,8 @@ pub fn run() {
         match runtime.block_on(crate::asr::local::experimental::acceptance::run(
             args[0].clone().into(),
             args[1].clone().into(),
-            args.len() == 3,
+            args.iter().skip(2).any(|arg|arg == "--download"),
+            args.iter().skip(2).any(|arg|arg == "--sensevoice-only"),
         )) {
             Ok(()) => return,
             Err(error) => {
@@ -300,6 +305,8 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_credentials,
             commands::set_credential,
             commands::list_history,
+            commands::list_temporary_results,
+            commands::dismiss_temporary_result,
             commands::delete_history_entry,
             commands::clear_history,
             commands::get_activity_stats,
@@ -414,6 +421,25 @@ macro_rules! app_invoke_handler_desktop {
             commands::open_system_settings,
             commands::trigger_microphone_prompt,
             commands::read_credential,
+            commands::get_credential_presence,
+            product_window::set_prompt_close_guard,
+            product_window::complete_product_window_close,
+            product_window::confirm_product_exit,
+            commands::choose_vocab_txt,
+            commands::import_vocab_txt,
+            commands::export_vocab_txt,
+            commands::detect_local_cli_provider,
+            commands::github_private_sync_status,
+            commands::github_private_sync_set_auto,
+            commands::github_private_sync_connect,
+            commands::github_private_sync_unlock,
+            commands::github_private_sync_run,
+            commands::github_private_sync_acknowledge_restore,
+            commands::github_private_sync_lock,
+            commands::github_private_sync_disconnect,
+            commands::github_private_sync_delete_cloud,
+            commands::get_private_sync_snapshot,
+            commands::apply_private_sync_snapshot,
             commands::set_active_asr_provider,
             commands::set_active_llm_provider,
             commands::list_channels,
@@ -588,6 +614,25 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::get_credentials,
             $crate::commands::set_credential,
             $crate::commands::read_credential,
+            $crate::commands::get_credential_presence,
+            $crate::product_window::set_prompt_close_guard,
+            $crate::product_window::complete_product_window_close,
+            $crate::product_window::confirm_product_exit,
+            $crate::commands::choose_vocab_txt,
+            $crate::commands::import_vocab_txt,
+            $crate::commands::export_vocab_txt,
+            $crate::commands::detect_local_cli_provider,
+            $crate::commands::github_private_sync_status,
+            $crate::commands::github_private_sync_set_auto,
+            $crate::commands::github_private_sync_connect,
+            $crate::commands::github_private_sync_unlock,
+            $crate::commands::github_private_sync_run,
+            $crate::commands::github_private_sync_acknowledge_restore,
+            $crate::commands::github_private_sync_lock,
+            $crate::commands::github_private_sync_disconnect,
+            $crate::commands::github_private_sync_delete_cloud,
+            $crate::commands::get_private_sync_snapshot,
+            $crate::commands::apply_private_sync_snapshot,
             $crate::commands::set_active_asr_provider,
             $crate::commands::set_active_llm_provider,
             $crate::commands::list_channels,
@@ -607,6 +652,8 @@ macro_rules! app_invoke_handler_mobile {
             $crate::commands::siwc_models,
             $crate::commands::siwc_action,
             $crate::commands::list_history,
+            $crate::commands::list_temporary_results,
+            $crate::commands::dismiss_temporary_result,
             $crate::commands::delete_history_entry,
             $crate::commands::clear_history,
             $crate::commands::get_activity_stats,
@@ -1001,6 +1048,7 @@ fn run_desktop() {
                         "toggle" => show_main_window(app),
                         "quit" => app.exit(0),
                         id => {
+                            if handle_temporary_result_menu_event(app, id) { return; }
                             if handle_style_tray_menu_event(app, id) {
                                 return;
                             }
@@ -1035,6 +1083,7 @@ fn run_desktop() {
                 coordinator.sync_capsule_style_from_preferences();
             }
             crate::tauri_events::start(app.handle().clone(), Arc::clone(&core_backend));
+            commands::start_private_sync_worker(app.handle().clone(), Arc::clone(&core_backend));
             // QA / custom combo hotkeys use `global-hotkey` (Carbon on macOS).
             // Start those after RunEvent::Ready, when the AppKit event loop is live.
             if std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1") {
@@ -1062,12 +1111,20 @@ fn run_desktop() {
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main_window(app),
+            RunEvent::ExitRequested { api, .. } if product_window::needs_exit_confirmation(app) => {
+                api.prevent_exit();
+                product_window::request_exit_confirmation(app);
+            }
             RunEvent::ExitRequested { code: None, api, .. } if desktop_resources::active() => api.prevent_exit(),
             RunEvent::WindowEvent { label, event, .. } => {
                 if label == "main" {
                     if let tauri::WindowEvent::CloseRequested { ref api, .. } = event {
                         api.prevent_close();
-                        hide_main_window(app);
+                        if product_window::prompt_dirty() {
+                            let _ = app.emit("product:close-requested", ());
+                        } else {
+                            hide_main_window(app);
+                        }
                     } else if matches!(event, tauri::WindowEvent::Destroyed) {
                         desktop_resources::main_destroyed(app);
                     }
@@ -1373,13 +1430,49 @@ fn build_tray_menu<M: Manager<tauri::Wry>>(
     if let Some(style_menu) = &style_menu {
         builder = builder.item(&style_menu.submenu);
     }
-    let menu = builder
-        .items(&[&toggle, &microphone_menu.submenu, &quit])
-        .build()?;
+    let temporary = coordinator.backend().temporary_results();
+    let pending: Vec<_> = temporary.iter().filter(|entry| !matches!(entry.insert_status,
+        openless_core::HistoryInsertStatus::Inserted) || entry.error_code.is_some()).collect();
+    let mut recovery = SubmenuBuilder::with_id(app, "temporary-results", format!("待复制结果（{}）", pending.len()));
+    for entry in &pending {
+        let text = if entry.final_text.is_empty() { &entry.raw_transcript } else { &entry.final_text };
+        let summary: String = text.chars().take(32).map(|c|if c.is_control() {' '}else{c}).collect();
+        let copy = MenuItemBuilder::with_id(format!("temporary-copy-{}", entry.id), format!("复制并清除：{}", summary)).build(app)?;
+        let discard = MenuItemBuilder::with_id(format!("temporary-discard-{}", entry.id), format!("清除：{}", summary)).build(app)?;
+        recovery = recovery.item(&copy).item(&discard);
+    }
+    let recovery = recovery.build()?;
+    let last = MenuItemBuilder::with_id("temporary-last", "复制上次结果").enabled(temporary.iter().any(|entry| matches!(entry.insert_status, openless_core::HistoryInsertStatus::Inserted) && entry.error_code.is_none())).build(app)?;
+    let menu = builder.items(&[&toggle, &last, &recovery, &microphone_menu.submenu, &quit]).build()?;
     Ok(TrayMenu {
         menu,
         microphone_items: microphone_menu.items,
     })
+}
+
+#[cfg(not(mobile))]
+fn handle_temporary_result_menu_event(app: &AppHandle, id: &str) -> bool {
+    let core = app.state::<Arc<openless_core::OpenLessBackend>>();
+    let items = core.temporary_results();
+    let selected = if id == "temporary-last" {
+        items.iter().find(|entry| matches!(entry.insert_status, openless_core::HistoryInsertStatus::Inserted) && entry.error_code.is_none())
+    } else if let Some(key) = id.strip_prefix("temporary-copy-") {
+        items.iter().find(|entry|entry.id == key)
+    } else if let Some(key) = id.strip_prefix("temporary-discard-") {
+        core.dismiss_temporary_result(key);
+        let _ = refresh_tray_microphone_menu(app);
+        return true;
+    } else { return false; };
+    if let Some(entry) = selected {
+        let text = if entry.final_text.is_empty() { &entry.raw_transcript } else { &entry.final_text };
+        if crate::insertion::copy_text_to_clipboard(text).is_err() {
+            show_main_window(app);
+        } else if entry.insert_status != openless_core::HistoryInsertStatus::Inserted || entry.error_code.is_some() {
+            core.dismiss_temporary_result(&entry.id);
+            let _ = refresh_tray_microphone_menu(app);
+        }
+    }
+    true
 }
 
 #[cfg(not(mobile))]
@@ -1874,45 +1967,7 @@ fn reset_tcc_service_for_restart(service: &str, reason: &str) {
 
 /// Writes logs to stderr and the isolated ~/Library/Logs/Voice Input Dev/openless.log.
 pub(crate) fn init_file_logger() {
-    use simplelog::{
-        ColorChoice, CombinedLogger, ConfigBuilder, LevelFilter, TermLogger, TerminalMode,
-        WriteLogger,
-    };
-    let log_dir = log_dir_path();
-    if let Err(e) = std::fs::create_dir_all(&log_dir) {
-        eprintln!(
-            "[logger] WARN create log dir failed path={}: {e}",
-            log_dir.display()
-        );
-    }
-    let log_file = log_dir.join("openless.log");
-    if let Err(e) = rotate_log_if_too_large(&log_file) {
-        eprintln!("[logger] WARN 日志轮转失败: {e}");
-    }
-    let config = ConfigBuilder::new().set_time_format_rfc3339().build();
-    let mut loggers: Vec<Box<dyn simplelog::SharedLogger>> = vec![TermLogger::new(
-        LevelFilter::Info,
-        config.clone(),
-        TerminalMode::Mixed,
-        ColorChoice::Auto,
-    )];
-    match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_file)
-    {
-        Ok(file) => {
-            loggers.push(WriteLogger::new(LevelFilter::Info, config, file));
-            eprintln!("[logger] file logger ready path={}", log_file.display());
-        }
-        Err(e) => {
-            eprintln!(
-                "[logger] ERROR open log file failed path={}: {e}",
-                log_file.display()
-            );
-        }
-    }
-    let _ = CombinedLogger::init(loggers);
+    product_logging::init();
 }
 
 fn rotate_log_if_too_large(path: &std::path::Path) -> std::io::Result<()> {

@@ -1,0 +1,161 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Fingerprint {
+    pub pid: i32,
+    pub text: String,
+    pub selection: (isize, isize),
+}
+pub(crate) struct CommitGuard {
+    baseline: Fingerprint,
+    dirty: AtomicBool,
+    committed: AtomicBool,
+}
+impl CommitGuard {
+    pub fn new(baseline: Fingerprint) -> Self {
+        Self {
+            baseline,
+            dirty: AtomicBool::new(false),
+            committed: AtomicBool::new(false),
+        }
+    }
+    pub fn invalidate(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
+    pub fn validate(
+        &self,
+        current: &Fingerprint,
+        same_element: bool,
+        safe: bool,
+    ) -> Result<(), String> {
+        if !safe || !same_element || self.dirty.load(Ordering::Acquire) || current != &self.baseline
+        {
+            return Err("dictationTargetChanged".into());
+        }
+        Ok(())
+    }
+    pub fn claim(
+        &self,
+        current: &Fingerprint,
+        same_element: bool,
+        safe: bool,
+    ) -> Result<(), String> {
+        self.committed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "dictationAlreadyCommitted".to_string())?;
+        self.validate(current, same_element, safe)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn original() -> Fingerprint {
+        Fingerprint {
+            pid: 42,
+            text: "draft".into(),
+            selection: (5, 0),
+        }
+    }
+    #[test]
+    fn mutations_in_same_field_and_selection_are_rejected() {
+        for changed in [
+            Fingerprint {
+                text: "draft changed".into(),
+                ..original()
+            },
+            Fingerprint {
+                selection: (2, 0),
+                ..original()
+            },
+            Fingerprint {
+                selection: (1, 3),
+                ..original()
+            },
+            Fingerprint {
+                pid: 99,
+                ..original()
+            },
+        ] {
+            assert!(CommitGuard::new(original())
+                .claim(&changed, true, true)
+                .is_err());
+        }
+    }
+    #[test]
+    fn lost_focus_secure_unreadable_and_observed_reverted_edits_are_rejected() {
+        assert!(CommitGuard::new(original())
+            .claim(&original(), false, true)
+            .is_err());
+        assert!(CommitGuard::new(original())
+            .claim(&original(), true, false)
+            .is_err());
+        let guard = CommitGuard::new(original());
+        guard.invalidate();
+        assert!(guard.claim(&original(), true, true).is_err());
+        let failed = CommitGuard::new(original());
+        assert!(failed.claim(&original(), false, true).is_err());
+        assert!(failed.claim(&original(), true, true).is_err());
+    }
+    #[test]
+    fn simultaneous_finish_attempts_acquire_only_one_commit() {
+        let guard = std::sync::Arc::new(CommitGuard::new(original()));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let guard = std::sync::Arc::clone(&guard);
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    guard.claim(&original(), true, true).is_ok()
+                })
+            })
+            .collect();
+        assert_eq!(
+            threads
+                .into_iter()
+                .map(|thread| usize::from(thread.join().unwrap()))
+                .sum::<usize>(),
+            1
+        );
+    }
+    #[test]
+    fn one_target_has_only_one_insertion_attempt_even_after_failure() {
+        let guard = CommitGuard::new(original());
+        assert!(guard.claim(&original(), true, true).is_ok());
+        assert!(guard.claim(&original(), true, true).is_err());
+        let failed = CommitGuard::new(original());
+        assert!(failed.claim(&original(), false, true).is_err());
+        assert!(failed.claim(&original(), true, true).is_err());
+    }
+}
+
+/// AX offsets use UTF-16; reject a split surrogate or an invalid range.
+pub(crate) fn expected_text(
+    text: &str,
+    selection: (isize, isize),
+    inserted: &str,
+) -> Option<String> {
+    let (location, length) = selection;
+    if location < 0 || length < 0 {
+        return None;
+    }
+    let original: Vec<u16> = text.encode_utf16().collect();
+    let start = location as usize;
+    let end = start.checked_add(length as usize)?;
+    if end > original.len() {
+        return None;
+    }
+    let mut output = original[..start].to_vec();
+    output.extend(inserted.encode_utf16());
+    output.extend_from_slice(&original[end..]);
+    String::from_utf16(&output).ok()
+}
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    #[test]
+    fn expected_readback_inserts_at_caret_or_replaces_exact_utf16_selection() {
+        assert_eq!(expected_text("a😀b", (1, 2), "字"), Some("a字b".into()));
+        assert_eq!(expected_text("draft", (2, 0), "X"), Some("drXaft".into()));
+        assert_eq!(expected_text("😀", (1, 0), "X"), None);
+    }
+}

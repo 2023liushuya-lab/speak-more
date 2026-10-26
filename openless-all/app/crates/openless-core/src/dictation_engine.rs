@@ -22,9 +22,10 @@ use crate::ports::{
 };
 use crate::types::{PolishDelta, SessionId, TranscriptDelta};
 
-// Keep one MiB for PCM callbacks that arrive while the host handles the stop request.
-const MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES: usize = 128 * 1024 * 1024;
-const BUFFERED_TRANSCRIPTION_STOP_HEADROOM_BYTES: usize = 1024 * 1024;
+// Five minutes of canonical 16 kHz mono S16LE PCM. Stop one second early
+// to reserve space for callbacks flushed while the native recorder closes.
+const MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES: usize = 5 * 60 * 16_000 * 2;
+const BUFFERED_TRANSCRIPTION_STOP_HEADROOM_BYTES: usize = 16_000 * 2;
 const BUFFERED_TRANSCRIPTION_STOP_THRESHOLD_BYTES: usize =
     MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES - BUFFERED_TRANSCRIPTION_STOP_HEADROOM_BYTES;
 const BUFFERED_TRANSCRIPTION_FORWARD_CHUNK_BYTES: usize = 64 * 1024;
@@ -502,7 +503,10 @@ impl DictationEngine for PipelineDictationEngine {
         })
     }
 
-    fn stop_recording(&self, session_id: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
+    fn stop_recording(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
         let session = self
             .sessions
             .lock()
@@ -692,7 +696,7 @@ impl DictationEngine for PipelineDictationEngine {
             }
             let context = session.context();
 
-            let (recording, transcription, prepared) = {
+            let (recording, transcription, prepared, buffered) = {
                 let mut resources = session
                     .resources
                     .lock()
@@ -701,6 +705,7 @@ impl DictationEngine for PipelineDictationEngine {
                     resources.recording.take(),
                     resources.transcription.clone(),
                     resources.prepared.clone(),
+                    resources.buffered.clone(),
                 )
             };
             let recording = recording.ok_or_else(|| {
@@ -726,6 +731,20 @@ impl DictationEngine for PipelineDictationEngine {
                     "[dictation] recorder stop failed; transcribing the captured audio anyway: {error}"
                 );
             }
+            // Freeze only after stop() has joined the native tail callbacks. This
+            // replay source is never exposed as a historical recording archive.
+            let replay_pcm = match buffered
+                .as_ref()
+                .map(|buffer| buffer.take_replay_pcm())
+                .transpose()
+            {
+                Ok(pcm) => pcm.unwrap_or_else(|| Arc::new(Vec::new())),
+                Err(error) => {
+                    let _ = cancel_transcription_once(&session, transcription).await;
+                    remove_session(&sessions, session_id, &session);
+                    return Err(EngineFailure::new(error, EngineFailureStage::Transcribing));
+                }
+            };
             if context.output_target == crate::dictation_context::DictationOutputTarget::QuickNote {
                 if let Some(archive) = archive.as_ref() {
                     if let Err(error) = archive.promote_to_quick_note().await {
@@ -762,20 +781,18 @@ impl DictationEngine for PipelineDictationEngine {
             let mut asr_call_label = transcription.asr_call_label();
             // With a local fallback configured, the local model stands by on
             // the same recording in case the cloud is slow or fails.
-            let standby = context
-                .asr_fallback
-                .is_some()
-                .then(|| archive.clone().filter(|archive| archive.is_available()))
-                .flatten()
-                .map(|archive| {
-                    LocalStandby::new(
-                        Arc::clone(&transcription_engine),
-                        Arc::clone(&context),
-                        Arc::clone(&session),
-                        session_id,
-                        archive,
-                    )
-                });
+            let automatic_replay = !context.uses_single_prompt_contract();
+            let standby =
+                (automatic_replay && context.asr_fallback.is_some() && !replay_pcm.is_empty())
+                    .then(|| {
+                        LocalStandby::new(
+                            Arc::clone(&transcription_engine),
+                            Arc::clone(&context),
+                            Arc::clone(&session),
+                            session_id,
+                            Arc::clone(&replay_pcm),
+                        )
+                    });
             let race = match standby {
                 Some(standby) => {
                     race_cloud_with_local_standby(transcription.finish(), standby).await
@@ -855,16 +872,11 @@ impl DictationEngine for PipelineDictationEngine {
                     })?;
                     // The recording is replayed for a cloud retry (retryable
                     // errors only).
-                    let retry_pcm = if !cancelled && first_error.retryable {
-                        match archive.as_ref().filter(|archive| archive.is_available()) {
-                            Some(archive) => {
-                                archive.read_pcm().await.ok().filter(|pcm| !pcm.is_empty())
-                            }
-                            None => None,
-                        }
-                    } else {
-                        None
-                    };
+                    let retry_pcm = (automatic_replay
+                        && !cancelled
+                        && first_error.retryable
+                        && !replay_pcm.is_empty())
+                    .then(|| Arc::clone(&replay_pcm));
                     let _ = cancel_transcription_once(&session, Arc::clone(&transcription)).await;
                     // Local first, on any cloud error — an expired key or
                     // exhausted quota is as much a reason to go local as a dead
@@ -1016,10 +1028,11 @@ impl DictationEngine for PipelineDictationEngine {
             let skips_polish_for_short_text = context.skips_polish_for_short_text(&transcript.text);
             // Optional polish may be skipped after fallback; an explicit translation is still required.
             let translation_active = context.polish.translation_active;
+            let single_prompt = context.uses_single_prompt_contract();
             let uses_polisher = context.uses_llm_polisher()
                 && !(context.voice_activation.is_some() && transcript.text.trim().is_empty())
                 && !skips_polish_for_short_text
-                && (!local_fallback_used || translation_active);
+                && (single_prompt || !local_fallback_used || translation_active);
             log::info!(
                 "[polish-diagnostics] session_id={} stage=decision uses_polisher={} short_text_skipped={} composition_input={} translation_active={} mode={:?}",
                 session_id,
@@ -1031,9 +1044,10 @@ impl DictationEngine for PipelineDictationEngine {
             );
             // Local recognition makes polish optional: when it fails because
             // the network never answered, the raw transcript is the result.
-            let local_asr_used = local_fallback_used
-                || local_won_race
-                || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type);
+            let local_asr_used = !single_prompt
+                && (local_fallback_used
+                    || local_won_race
+                    || crate::dictation_context::is_local_asr_provider(&context.asr.provider_type));
             let (polish_output, polish_failed, polish_ms) = if uses_polisher {
                 publish_progress(
                     &session,
@@ -1072,7 +1086,7 @@ impl DictationEngine for PipelineDictationEngine {
                     Ok(text) => (text, false),
                     // Offline after local recognition: the raw transcript is the
                     // expected output. A rejected key or quota is still reported.
-                    Err(error) if can_fallback_to_raw(policy, &error) => (
+                    Err(error) if !single_prompt && can_fallback_to_raw(policy, &error) => (
                         crate::ports::PolishOutput::text(transcript.text.clone()),
                         !(local_asr_used && error.retryable && !translation_active),
                     ),
@@ -1474,21 +1488,23 @@ impl LocalStandby {
         context: Arc<DictationContext>,
         session: Arc<PipelineSession>,
         session_id: SessionId,
-        archive: Arc<dyn RecordingArchive>,
+        pcm: Arc<Vec<u8>>,
     ) -> Self {
         let started: Arc<Mutex<Option<Arc<dyn TranscriptionSession>>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&started);
         let run = Box::pin(async move {
             let transcribe = async {
                 let fallback = context.asr_fallback.clone()?;
-                let pcm = archive.read_pcm().await.ok().filter(|pcm| !pcm.is_empty())?;
                 let mut local = (*context).clone();
                 local.asr = fallback;
                 local.asr_fallback = None;
                 let prepared = match engine.prepare(session_id, Arc::new(local)).await {
                     Ok(prepared) => prepared,
                     Err(error) => {
-                        log::warn!("[dictation] local ASR standby unavailable: {}", error.message);
+                        log::warn!(
+                            "[dictation] local ASR standby unavailable: {}",
+                            error.message
+                        );
                         return None;
                     }
                 };
@@ -1496,11 +1512,15 @@ impl LocalStandby {
                 let transcription = match prepared.start(Arc::new(DiscardedTextStream)).await {
                     Ok(transcription) => transcription,
                     Err(error) => {
-                        log::warn!("[dictation] local ASR standby failed to start: {}", error.message);
+                        log::warn!(
+                            "[dictation] local ASR standby failed to start: {}",
+                            error.message
+                        );
                         return None;
                     }
                 };
-                *slot.lock().expect("local standby lock poisoned") = Some(Arc::clone(&transcription));
+                *slot.lock().expect("local standby lock poisoned") =
+                    Some(Arc::clone(&transcription));
                 let label = transcription.asr_call_label();
                 transcription.consume_pcm_chunk(&pcm);
                 let result = transcription.finish().await;
@@ -1538,7 +1558,11 @@ impl LocalStandby {
     /// Stops a standby whose result is no longer needed and releases its model.
     async fn abandon(self) {
         drop(self.run);
-        let started = self.started.lock().expect("local standby lock poisoned").take();
+        let started = self
+            .started
+            .lock()
+            .expect("local standby lock poisoned")
+            .take();
         if let Some(transcription) = started {
             let _ = transcription.cancel().await;
         }
@@ -1564,7 +1588,7 @@ async fn retry_transcription(
     session: Arc<PipelineSession>,
     session_id: SessionId,
     progress: Arc<dyn EngineProgressSink>,
-    pcm: Vec<u8>,
+    pcm: Arc<Vec<u8>>,
     plan: ReplayPlan,
 ) -> Result<
     (
@@ -1779,6 +1803,14 @@ struct BufferedTranscriptionInner {
     has_nonzero_pcm: AtomicBool,
     limit_threshold_bytes: usize,
     state: Mutex<BufferedTranscriptionState>,
+    replay: Mutex<SessionReplayPcm>,
+}
+
+#[derive(Default)]
+struct SessionReplayPcm {
+    pcm: Vec<u8>,
+    closed: bool,
+    overflowed: bool,
 }
 
 enum BufferedTranscriptionState {
@@ -1821,6 +1853,7 @@ impl BufferedTranscriptionSession {
                 has_nonzero_pcm: AtomicBool::new(false),
                 limit_threshold_bytes,
                 state: Mutex::new(BufferedTranscriptionState::Buffering(Vec::new())),
+                replay: Mutex::new(SessionReplayPcm::default()),
             }),
         }
     }
@@ -2019,41 +2052,63 @@ impl Drop for NotifyOnDrop {
 
 impl AudioConsumer for BufferedTranscriptionSession {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
-        if !self.inner.has_nonzero_pcm.load(Ordering::Relaxed) && pcm.iter().any(|byte| *byte != 0)
-        {
-            self.inner.has_nonzero_pcm.store(true, Ordering::Release);
-        }
-        let (downstream, buffer_limit_reached) = {
+        let (downstream, limit_reached, overflow) = {
             let mut state = self
                 .inner
                 .state
                 .lock()
                 .expect("buffered transcription lock poisoned");
-            match &mut *state {
-                BufferedTranscriptionState::Buffering(buffer)
-                | BufferedTranscriptionState::Attaching { pcm: buffer, .. } => {
-                    buffer.extend_from_slice(pcm);
-                    (None, buffer.len() >= self.inner.limit_threshold_bytes)
+            if matches!(
+                &*state,
+                BufferedTranscriptionState::Failed(_) | BufferedTranscriptionState::Cancelled
+            ) {
+                return;
+            }
+            let mut replay = self.inner.replay.lock().expect("replay PCM lock poisoned");
+            if replay.closed || replay.overflowed {
+                return;
+            }
+            if pcm.len() > MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES.saturating_sub(replay.pcm.len()) {
+                replay.overflowed = true;
+                replay.pcm = Vec::new();
+                // Refuse the entire over-limit session, never return truncated speech.
+                (None, false, true)
+            } else {
+                append_bounded_pcm(&mut replay.pcm, pcm);
+                if pcm.iter().any(|byte| *byte != 0) {
+                    self.inner.has_nonzero_pcm.store(true, Ordering::Release);
                 }
-                BufferedTranscriptionState::Direct(session) => (Some(Arc::clone(session)), false),
-                BufferedTranscriptionState::Failed(_) | BufferedTranscriptionState::Cancelled => {
-                    (None, false)
+                let limit = replay.pcm.len() >= self.inner.limit_threshold_bytes;
+                match &mut *state {
+                    BufferedTranscriptionState::Buffering(buffer)
+                    | BufferedTranscriptionState::Attaching { pcm: buffer, .. } => {
+                        append_bounded_pcm(buffer, pcm);
+                        (None, limit, false)
+                    }
+                    BufferedTranscriptionState::Direct(session) => {
+                        (Some(Arc::clone(session)), limit, false)
+                    }
+                    _ => unreachable!(),
                 }
             }
         };
+        if overflow {
+            let _ = self
+                .inner
+                .progress
+                .publish(crate::ports::RecordingEvent::Fatal(replay_limit_error()));
+            return;
+        }
         if let Some(downstream) = downstream {
             downstream.consume_pcm_chunk(pcm);
         }
-        if buffer_limit_reached
+        if limit_reached
             && self
                 .inner
                 .limit_notified
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
-            // ponytail: one stop request only; if the host cannot honor it, PCM
-            // may exceed 128 MiB until the caller stops. Never truncate the tail;
-            // add a hard cap only with a product-level overflow policy.
             if let Err(error) = self
                 .inner
                 .progress
@@ -2063,6 +2118,24 @@ impl AudioConsumer for BufferedTranscriptionSession {
             }
         }
     }
+}
+
+fn append_bounded_pcm(buffer: &mut Vec<u8>, pcm: &[u8]) {
+    let needed = buffer.len() + pcm.len();
+    if needed > buffer.capacity() {
+        let capacity = needed
+            .max(buffer.capacity().max(4096).saturating_mul(2))
+            .min(MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES);
+        buffer.reserve_exact(capacity - buffer.len());
+    }
+    buffer.extend_from_slice(pcm);
+}
+
+fn replay_limit_error() -> BackendError {
+    BackendError::new(
+        BackendErrorCode::InvalidArgument,
+        "录音达到 5 分钟上限且设备未及时停止；本次未提交截断文字，请重新录音",
+    )
 }
 
 impl TranscriptionSession for BufferedTranscriptionSession {
@@ -2079,6 +2152,15 @@ impl TranscriptionSession for BufferedTranscriptionSession {
     fn finish(&self) -> BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>> {
         // Inspect after the caller stops capture. Cancellation remains independent
         // of audio validity, and quiet non-zero samples do not trip a speech threshold.
+        if self
+            .inner
+            .replay
+            .lock()
+            .expect("replay PCM lock poisoned")
+            .overflowed
+        {
+            return Box::pin(async { Err(replay_limit_error()) });
+        }
         let terminal = matches!(
             &*self
                 .inner
@@ -2117,6 +2199,15 @@ impl TranscriptionSession for BufferedTranscriptionSession {
 }
 
 impl BufferedTranscriptionSession {
+    fn take_replay_pcm(&self) -> Result<Arc<Vec<u8>>, BackendError> {
+        let mut replay = self.inner.replay.lock().expect("replay PCM lock poisoned");
+        replay.closed = true;
+        if replay.overflowed {
+            return Err(replay_limit_error());
+        }
+        Ok(Arc::new(std::mem::take(&mut replay.pcm)))
+    }
+
     fn take_cancel_state(
         &self,
     ) -> (
@@ -2128,6 +2219,11 @@ impl BufferedTranscriptionSession {
             .state
             .lock()
             .expect("buffered transcription lock poisoned");
+        {
+            let mut replay = self.inner.replay.lock().expect("replay PCM lock poisoned");
+            replay.closed = true;
+            replay.pcm = Vec::new();
+        }
         let waiter = match &*state {
             BufferedTranscriptionState::Attaching { waiter, .. } => Some(Arc::clone(waiter)),
             _ => None,
@@ -2272,6 +2368,194 @@ mod tests {
         fn publish_level(&self, _elapsed_ms: u64, _level: f32) -> Result<(), BackendError> {
             Ok(())
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn mac_normal_never_starts_automatic_local_fallback_or_cloud_retry() {
+        let (engine, progress, started, calls) = fallback_polish_test_engine(
+            vec![
+                Err(
+                    BackendError::new(BackendErrorCode::Provider, "first cloud error")
+                        .retryable(true),
+                ),
+                transcript("must not retry"),
+            ],
+            vec![transcript("must not send to local provider")],
+            Ok(crate::ports::PolishOutput::text("must not polish")),
+        );
+        let mut context = (*polishing_fallback_context()).clone();
+        context.output_target = DictationOutputTarget::ForegroundApp;
+        let id = SessionId::new();
+        engine
+            .start(id, Arc::new(context), progress.clone())
+            .await
+            .unwrap();
+        let failure = engine.finish(id, progress).await.unwrap_err();
+        assert_eq!(failure.error.message, "first cloud error");
+        assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD]);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn memory_replay_freezes_after_native_stop_flushes_the_last_pcm_chunk() {
+        struct TailRecording(Arc<dyn AudioConsumer>);
+        impl ActiveRecording for TailRecording {
+            fn stop(self: Box<Self>) -> BoxFuture<'static, Result<(), BackendError>> {
+                Box::pin(async move {
+                    tokio::task::yield_now().await;
+                    self.0.consume_pcm_chunk(&[2, 0]);
+                    Ok(())
+                })
+            }
+        }
+        struct TailRecorder;
+        impl AudioRecorder for TailRecorder {
+            fn start(
+                &self,
+                _id: SessionId,
+                _context: Arc<DictationContext>,
+                consumer: Arc<dyn AudioConsumer>,
+                _progress: Arc<dyn RecordingProgressSink>,
+            ) -> BoxFuture<'static, Result<Box<dyn ActiveRecording>, BackendError>> {
+                Box::pin(async move {
+                    consumer.consume_pcm_chunk(&[1, 0]);
+                    Ok(Box::new(TailRecording(consumer)) as Box<dyn ActiveRecording>)
+                })
+            }
+        }
+        let pcm = Arc::new(Mutex::new(Vec::new()));
+        let (mut engine, progress, _) = retry_test_engine(Vec::new(), false);
+        engine.recorder = Arc::new(TailRecorder);
+        engine.transcription = Arc::new(RetryTranscriber {
+            outputs: Arc::new(Mutex::new(VecDeque::from([
+                Err(BackendError::new(BackendErrorCode::Provider, "temporary").retryable(true)),
+                transcript("tail survived"),
+            ]))),
+            starts: Arc::new(AtomicUsize::new(0)),
+            pcm: pcm.clone(),
+        });
+        let mut context = (*raw_dictation_context()).clone();
+        context.recording.transcribe_after_stop = true;
+        let id = SessionId::new();
+        engine
+            .start(id, Arc::new(context), progress.clone())
+            .await
+            .unwrap();
+        let result = engine.finish(id, progress).await.unwrap();
+        assert_eq!(result.raw_text, "tail survived");
+        assert_eq!(
+            *pcm.lock().unwrap(),
+            vec![vec![1, 0, 2, 0], vec![1, 0, 2, 0]]
+        );
+        assert_eq!(result.has_audio_recording, None);
+    }
+
+    #[tokio::test]
+    async fn memory_replay_pcm_is_bounded_and_overflow_rejects_the_whole_session() {
+        let downstream = Arc::new(FixtureTranscriptionSession {
+            pcm: Arc::new(Mutex::new(Vec::new())),
+            cancels: Arc::new(AtomicUsize::new(0)),
+            finish_entered: None,
+            finish_release: None,
+        });
+        let prepared: Arc<dyn PreparedTranscription> =
+            Arc::new(ReadyFixturePreparation(downstream));
+        let buffered = BufferedTranscriptionSession::new(
+            prepared,
+            Arc::new(DiscardTextStream),
+            Arc::new(LimitRecordingProgress::default()),
+        );
+        let chunk = vec![1; 64 * 1024];
+        for _ in 0..(MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES / chunk.len()) {
+            buffered.consume_pcm_chunk(&chunk);
+        }
+        let remaining = MAX_BUFFERED_TRANSCRIPTION_PCM_BYTES % chunk.len();
+        buffered.consume_pcm_chunk(&vec![1; remaining]);
+        assert_eq!(buffered.inner.replay.lock().unwrap().pcm.len(), 9_600_000);
+        assert!(buffered.inner.replay.lock().unwrap().pcm.capacity() <= 9_600_000);
+        buffered.consume_pcm_chunk(&[1, 0]);
+        assert!(buffered.finish().await.is_err());
+        assert!(buffered.inner.replay.lock().unwrap().pcm.is_empty());
+        buffered.cancel().await.unwrap();
+        assert!(matches!(
+            &*buffered.inner.state.lock().unwrap(),
+            BufferedTranscriptionState::Cancelled
+        ));
+    }
+
+    #[tokio::test]
+    async fn memory_replay_keeps_tail_after_asr_attach_and_cancel_clears_pcm() {
+        let downstream = Arc::new(FixtureTranscriptionSession {
+            pcm: Arc::new(Mutex::new(Vec::new())),
+            cancels: Arc::new(AtomicUsize::new(0)),
+            finish_entered: None,
+            finish_release: None,
+        });
+        let prepared: Arc<dyn PreparedTranscription> =
+            Arc::new(ReadyFixturePreparation(downstream));
+        let buffered = BufferedTranscriptionSession::new(
+            prepared,
+            Arc::new(DiscardTextStream),
+            Arc::new(LimitRecordingProgress::default()),
+        );
+        buffered.consume_pcm_chunk(&[1, 0]);
+        buffered.attach().await.unwrap();
+        buffered.consume_pcm_chunk(&[2, 0, 3, 0]);
+        assert_eq!(
+            buffered.take_replay_pcm().unwrap().as_slice(),
+            &[1, 0, 2, 0, 3, 0]
+        );
+        buffered.consume_pcm_chunk(&[4, 0]);
+        assert!(buffered.inner.replay.lock().unwrap().pcm.is_empty());
+        buffered.cancel().await.unwrap();
+        let weak = Arc::downgrade(&buffered.inner);
+        drop(buffered);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn memory_replay_retries_without_any_available_audio_archive() {
+        let (engine, progress, starts) = retry_test_engine(
+            vec![
+                Err(BackendError::new(BackendErrorCode::Provider, "temporary").retryable(true)),
+                transcript("memory replay succeeded"),
+            ],
+            false,
+        );
+        let id = SessionId::new();
+        engine
+            .start(id, raw_dictation_context(), progress.clone())
+            .await
+            .unwrap();
+        let result = engine.finish(id, progress).await.unwrap();
+        assert_eq!(result.raw_text, "memory replay succeeded");
+        assert_eq!(starts.load(Ordering::Acquire), 2);
+        assert_ne!(result.has_audio_recording, Some(true));
+    }
+
+    #[tokio::test]
+    async fn memory_replay_local_fallback_needs_no_disk_archive() {
+        let (mut engine, progress, started) = fallback_test_engine(
+            vec![Err(BackendError::new(
+                BackendErrorCode::Provider,
+                "offline",
+            ))],
+            vec![transcript("local memory result")],
+        );
+        engine.recorder = Arc::new(ExposedRecorder {
+            consumer: Arc::new(Mutex::new(None)),
+            stops: Arc::new(AtomicUsize::new(0)),
+        });
+        let id = SessionId::new();
+        engine
+            .start(id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
+        let result = engine.finish(id, progress).await.unwrap();
+        assert_eq!(result.raw_text, "local memory result");
+        assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
+        assert_ne!(result.has_audio_recording, Some(true));
     }
 
     #[tokio::test]
@@ -3788,6 +4072,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordinary_product_polish_failure_retains_asr_for_manual_recovery() {
+        let fixture = fixture_engine(
+            false,
+            Err(BackendError::new(
+                BackendErrorCode::Provider,
+                "fixture polish failure",
+            )),
+            None,
+            None,
+        );
+        let id = SessionId::new();
+        let context = DictationContext::default();
+        fixture
+            .engine
+            .start(id, Arc::new(context), fixture.progress.clone())
+            .await
+            .unwrap();
+        let result = fixture.engine.finish(id, fixture.progress.clone()).await;
+        if cfg!(target_os = "macos") {
+            let failure = result.expect_err(
+                "ordinary macOS polish failure must never become an insertable Raw result",
+            );
+            assert_eq!(failure.stage, EngineFailureStage::Polishing);
+            assert_eq!(failure.raw_text.as_deref(), Some("raw text"));
+            assert!(failure.asr_ms.is_some() && failure.polish_ms.is_some());
+        } else {
+            let output = result.unwrap();
+            assert_eq!(output.polished_text, "raw text");
+            assert!(output.polish_failed);
+        }
+    }
+
+    #[tokio::test]
     async fn provider_polish_failure_uses_raw_text_fallback() {
         let fixture = fixture_engine(
             false,
@@ -3803,7 +4120,10 @@ mod tests {
             .engine
             .start(
                 session_id,
-                Arc::new(DictationContext::default()),
+                Arc::new(DictationContext {
+                    output_target: DictationOutputTarget::QuickNote,
+                    ..Default::default()
+                }),
                 fixture.progress.clone(),
             )
             .await
@@ -4163,6 +4483,7 @@ mod tests {
         let progress = Arc::new(RecordingProgress::default());
         let session_id = SessionId::new();
         let mut context = DictationContext::default();
+        context.output_target = DictationOutputTarget::QuickNote;
         context.polish.mode = crate::types::PolishMode::Raw;
         context.polish.style_system_prompt =
             crate::style_packs::default_style_system_prompt_for_mode(crate::types::PolishMode::Raw);
@@ -4220,6 +4541,7 @@ mod tests {
 
     fn raw_dictation_context() -> Arc<DictationContext> {
         let mut context = DictationContext::default();
+        context.output_target = DictationOutputTarget::QuickNote;
         context.polish.mode = crate::types::PolishMode::Raw;
         context.polish.style_system_prompt =
             crate::style_packs::default_style_system_prompt_for_mode(crate::types::PolishMode::Raw);
@@ -4394,7 +4716,11 @@ mod tests {
             )),
             ..DictationContext::default()
         };
-        assert!(context.uses_llm_polisher(), "fixture must exercise the polisher");
+        assert!(
+            context.uses_llm_polisher(),
+            "fixture must exercise the polisher"
+        );
+        context.output_target = DictationOutputTarget::QuickNote;
         context.polish.polish_skip_max_chars = 0;
         Arc::new(context)
     }
@@ -4482,8 +4808,15 @@ mod tests {
                     .start(id, Arc::new(context), progress.clone())
                     .await
                     .unwrap();
-                let result = engine.finish(id, progress).await.unwrap();
+                let result = engine.finish(id, progress).await;
                 assert_eq!(calls.load(Ordering::SeqCst), 1);
+                if cfg!(target_os = "macos") && !fallback && !polish_succeeds {
+                    let failure = result.unwrap_err();
+                    assert_eq!(failure.stage, EngineFailureStage::Polishing);
+                    assert_eq!(failure.raw_text.as_deref(), Some("你好"));
+                    continue;
+                }
+                let result = result.unwrap();
                 assert_eq!(
                     result.polished_text,
                     if polish_succeeds { "Hello" } else { "你好" }
@@ -4494,7 +4827,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_local_fallback_skips_polish_and_reports_no_failure() {
+    async fn legacy_note_fallback_preserves_its_optional_polish_policy() {
         let (engine, progress, started, polish_calls) = fallback_polish_test_engine(
             vec![Err(BackendError::new(
                 BackendErrorCode::Provider,
@@ -4505,20 +4838,23 @@ mod tests {
             Err(BackendError::new(BackendErrorCode::Provider, "offline")),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, polishing_fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, polishing_fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
         assert_eq!(result.raw_text, "本地识别");
         assert_eq!(result.polished_text, "本地识别");
         assert!(!result.polish_failed);
-        // The cloud was unreachable a moment ago: no polish request at all.
         assert_eq!(polish_calls.load(Ordering::SeqCst), 0);
         assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL]);
     }
 
     fn local_polishing_context() -> Arc<DictationContext> {
         let mut context = (*polishing_fallback_context()).clone();
+        context.output_target = DictationOutputTarget::ForegroundApp;
         context.asr = crate::dictation_context::ProviderInvocation::new(LOCAL, LOCAL);
         context.asr_fallback = None;
         Arc::new(context)
@@ -4535,32 +4871,55 @@ mod tests {
             )),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, local_polishing_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, local_polishing_context(), progress.clone())
+            .await
+            .unwrap();
 
-        let result = engine.finish(session_id, progress).await.unwrap();
-
-        assert_eq!(result.polished_text, "本地识别");
-        assert!(result.polish_failed, "a rejected key must not be hidden as offline");
+        let result = engine.finish(session_id, progress).await;
+        if cfg!(target_os = "macos") {
+            let failure = result.unwrap_err();
+            assert_eq!(failure.stage, EngineFailureStage::Polishing);
+            assert_eq!(failure.raw_text.as_deref(), Some("本地识别"));
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.polished_text, "本地识别");
+            assert!(
+                result.polish_failed,
+                "a rejected key must not be hidden as offline"
+            );
+        }
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn an_offline_polish_after_local_recognition_is_raw_output_not_a_failure() {
+    async fn offline_polish_after_local_recognition_retains_raw_and_reports_product_failure() {
         let (engine, progress, started, polish_calls) = fallback_polish_test_engine(
             vec![],
             vec![transcript("本地识别")],
             Err(BackendError::new(BackendErrorCode::Provider, "offline").retryable(true)),
         );
         let mut context = (*polishing_fallback_context()).clone();
+        context.output_target = DictationOutputTarget::ForegroundApp;
         context.asr = crate::dictation_context::ProviderInvocation::new(LOCAL, LOCAL);
         context.asr_fallback = None;
         let session_id = SessionId::new();
-        engine.start(session_id, Arc::new(context), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, Arc::new(context), progress.clone())
+            .await
+            .unwrap();
 
-        let result = engine.finish(session_id, progress).await.unwrap();
-
-        assert_eq!(result.polished_text, "本地识别");
-        assert!(!result.polish_failed);
+        let result = engine.finish(session_id, progress).await;
+        if cfg!(target_os = "macos") {
+            let failure =
+                result.expect_err("ordinary local ASR does not make polish failure insertable");
+            assert_eq!(failure.stage, EngineFailureStage::Polishing);
+            assert_eq!(failure.raw_text.as_deref(), Some("本地识别"));
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.polished_text, "本地识别");
+            assert!(!result.polish_failed);
+        }
         assert_eq!(polish_calls.load(Ordering::SeqCst), 1);
         assert_eq!(started.lock().unwrap().as_slice(), &[LOCAL]);
     }
@@ -4573,7 +4932,10 @@ mod tests {
             Err(BackendError::new(BackendErrorCode::Provider, "offline")),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, polishing_fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, polishing_fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4609,7 +4971,10 @@ mod tests {
             vec![transcript("本地识别")],
         );
         let session_id = SessionId::new();
-        engine.start(session_id, fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4628,7 +4993,10 @@ mod tests {
             vec![transcript("本地识别")],
         );
         let session_id = SessionId::new();
-        engine.start(session_id, fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4648,14 +5016,20 @@ mod tests {
             ))],
         );
         let session_id = SessionId::new();
-        engine.start(session_id, fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let failure = engine.finish(session_id, progress).await.unwrap_err();
 
         // The cloud's own error, not the local model's.
         assert_eq!(failure.error.code, BackendErrorCode::Provider);
         assert_eq!(failure.error.message, "offline");
-        assert_eq!(started.lock().unwrap().as_slice(), &[CLOUD, LOCAL, CLOUD, CLOUD]);
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            &[CLOUD, LOCAL, CLOUD, CLOUD]
+        );
     }
 
     #[tokio::test]
@@ -4667,7 +5041,10 @@ mod tests {
         let mut context = (*fallback_context()).clone();
         context.asr_fallback = None;
         let session_id = SessionId::new();
-        engine.start(session_id, Arc::new(context), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, Arc::new(context), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4684,7 +5061,10 @@ mod tests {
             Ok(crate::ports::PolishOutput::text("润色后")),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, polishing_fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, polishing_fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4704,7 +5084,10 @@ mod tests {
             Ok(crate::ports::PolishOutput::text("unused")),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4723,7 +5106,10 @@ mod tests {
             Ok(crate::ports::PolishOutput::text("unused")),
         );
         let session_id = SessionId::new();
-        engine.start(session_id, fallback_context(), progress.clone()).await.unwrap();
+        engine
+            .start(session_id, fallback_context(), progress.clone())
+            .await
+            .unwrap();
 
         let result = engine.finish(session_id, progress).await.unwrap();
 
@@ -4790,7 +5176,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_empty_and_missing_archive_never_retry() {
+    async fn terminal_and_empty_transcripts_never_retry() {
         let terminal = Err(BackendError::new(BackendErrorCode::Provider, "terminal"));
         let (engine, progress, starts) = retry_test_engine(vec![terminal], true);
         let session_id = SessionId::new();
@@ -4827,25 +5213,6 @@ mod tests {
             .unwrap()
             .raw_text
             .is_empty());
-        assert_eq!(starts.load(Ordering::Acquire), 1);
-
-        let retryable =
-            Err(BackendError::new(BackendErrorCode::Provider, "temporary").retryable(true));
-        let (engine, progress, starts) = retry_test_engine(vec![retryable], false);
-        let session_id = SessionId::new();
-        engine
-            .start(session_id, raw_dictation_context(), progress.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            engine
-                .finish(session_id, progress)
-                .await
-                .unwrap_err()
-                .error
-                .code,
-            BackendErrorCode::Provider
-        );
         assert_eq!(starts.load(Ordering::Acquire), 1);
     }
 

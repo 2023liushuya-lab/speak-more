@@ -67,6 +67,15 @@ pub(super) async fn handle_pressed_edge(
                 openless_core::QaPhase::Recording | openless_core::QaPhase::Thinking | openless_core::QaPhase::AwaitingApproval) { return; }
         }
     }
+    let state = inner.backend.snapshot().dictation;
+    crate::product_metrics::record(
+        match state.phase {
+            openless_core::DictationPhase::Starting | openless_core::DictationPhase::Recording => crate::product_metrics::Stage::HotkeyStop,
+            openless_core::DictationPhase::Idle => crate::product_metrics::Stage::HotkeyStart,
+            _ => crate::product_metrics::Stage::IgnoredPress,
+        },
+        state.session_id, Some(press_id), Some(pressed_at.elapsed().as_micros() as u64),
+    );
     match dispatch(
         inner,
         openless_core::DictationHotkeyEdge::Pressed {

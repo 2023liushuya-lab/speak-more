@@ -608,7 +608,7 @@ fn pack_version_newer_compares_numeric_segments() {
 }
 
 #[test]
-fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
+fn reconcile_builtin_packs_upgrades_metadata_and_preserves_nonempty_user_prompt() {
     let mut packs = builtin_style_packs();
     let local = packs
         .iter_mut()
@@ -626,9 +626,9 @@ fn reconcile_builtin_packs_upgrades_prompt_only_and_preserves_user_fields() {
         .find(|p| p.id == "builtin.structured")
         .expect("builtin structured pack");
     assert_eq!(upgraded.version, "3.0.0", "版本应推进到官方 3.0.0");
-    assert!(
-        upgraded.prompt.contains("# 场景优先级"),
-        "prompt 应推进为 v3.0 Beta"
+    assert_eq!(
+        upgraded.prompt, "用户自定义的旧 prompt",
+        "version upgrades cannot replace nonempty text"
     );
     assert_eq!(upgraded.name, "我的清晰结构", "用户改名必须保留");
     assert!(!upgraded.enabled, "用户 enabled 状态必须保留");
@@ -663,15 +663,30 @@ fn voice_prompt_cas_preserves_every_other_field_and_raw_text() {
     let mut expected = baseline.clone();
     expected.prompt = saved.prompt.clone();
     expected.updated_at = saved.updated_at.clone();
-    assert_eq!(serde_json::to_value(&saved).unwrap(), serde_json::to_value(&expected).unwrap());
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        serde_json::to_value(&expected).unwrap()
+    );
     let before = serde_json::to_value(store.list().unwrap()).unwrap();
     for (id, prompt, expected_prompt, expected_at) in [
-        (baseline.id.as_str(), "stale", baseline.prompt.as_str(), None),
+        (
+            baseline.id.as_str(),
+            "stale",
+            baseline.prompt.as_str(),
+            None,
+        ),
         (baseline.id.as_str(), "stale timestamp", raw, None),
-        (baseline.id.as_str(), " \n ", raw, saved.updated_at.as_deref()),
+        (
+            baseline.id.as_str(),
+            " \n ",
+            raw,
+            saved.updated_at.as_deref(),
+        ),
         ("missing-pack", "prompt", "", None),
     ] {
-        assert!(store.update_voice_prompt(id, prompt, expected_prompt, expected_at).is_err());
+        assert!(store
+            .update_voice_prompt(id, prompt, expected_prompt, expected_at)
+            .is_err());
         assert_eq!(serde_json::to_value(store.list().unwrap()).unwrap(), before);
     }
 }
@@ -681,16 +696,27 @@ fn voice_prompt_cas_has_only_one_winner_for_concurrent_writers() {
     let store = std::sync::Arc::new(StylePackStore::in_memory());
     let baseline = store.list().unwrap().remove(0);
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
-    let workers = ["first", "second"].into_iter().map(|prompt| {
-        let store = std::sync::Arc::clone(&store);
-        let barrier = std::sync::Arc::clone(&barrier);
-        let baseline = baseline.clone();
-        std::thread::spawn(move || {
-            barrier.wait();
-            store.update_voice_prompt(&baseline.id, prompt, &baseline.prompt, baseline.updated_at.as_deref())
+    let workers = ["first", "second"]
+        .into_iter()
+        .map(|prompt| {
+            let store = std::sync::Arc::clone(&store);
+            let barrier = std::sync::Arc::clone(&barrier);
+            let baseline = baseline.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                store.update_voice_prompt(
+                    &baseline.id,
+                    prompt,
+                    &baseline.prompt,
+                    baseline.updated_at.as_deref(),
+                )
+            })
         })
-    }).collect::<Vec<_>>();
-    let results = workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
+    let results = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect::<Vec<_>>();
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
     let conflict = results.into_iter().find_map(Result::err).unwrap();
     assert_eq!(conflict.code, crate::BackendErrorCode::InvalidState);
@@ -706,7 +732,77 @@ fn voice_prompt_cas_refreshes_persisted_state_before_comparing() {
     let mut changed = baseline.clone();
     changed.description = "metadata from another store".into();
     second.update(changed).unwrap();
-    let conflict = first.update_voice_prompt(&baseline.id, "stale writer", &baseline.prompt, baseline.updated_at.as_deref()).unwrap_err();
+    let conflict = first
+        .update_voice_prompt(
+            &baseline.id,
+            "stale writer",
+            &baseline.prompt,
+            baseline.updated_at.as_deref(),
+        )
+        .unwrap_err();
     assert_eq!(conflict.code, crate::BackendErrorCode::InvalidState);
-    assert_eq!(first.get(&baseline.id).unwrap().description, "metadata from another store");
+    assert_eq!(
+        first.get(&baseline.id).unwrap().description,
+        "metadata from another store"
+    );
+}
+
+#[test]
+fn startup_preserves_existing_nonempty_prompt_even_with_old_builtin_version() {
+    let root = TestDir::new("preserve-old-user-prompt");
+    let path = root.path().join("style-packs.json");
+    let mut packs = builtin_style_packs();
+    let original = "  我的旧 Prompt\n{{HOTWORDS}}\n不要更改空白。  ";
+    let structured = packs
+        .iter_mut()
+        .find(|p| p.id == "builtin.structured")
+        .unwrap();
+    structured.version = "1.0.0".into();
+    structured.prompt = original.into();
+    structured.name = "个人命名".into();
+    super::write_packs(&path, &packs).unwrap();
+    for _ in 0..2 {
+        let store = StylePackStore::at_path(path.clone()).unwrap();
+        let saved = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "builtin.structured")
+            .unwrap();
+        assert_eq!(
+            saved.prompt, original,
+            "opening/reopening the store must never reset user text"
+        );
+        assert_eq!(saved.name, "个人命名");
+        assert!(
+            saved.updated_at.is_none(),
+            "metadata reconciliation is not a new Prompt edit"
+        );
+    }
+    let mut legacy_preferences = UserPreferences::default();
+    legacy_preferences.style_system_prompts.structured = "另一个旧偏好字段".into();
+    let store =
+        StylePackStore::at_data_dir_with_preferences(root.path(), &legacy_preferences).unwrap();
+    assert_eq!(
+        store
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|pack| pack.id == "builtin.structured")
+            .unwrap()
+            .prompt,
+        original
+    );
+}
+#[test]
+fn fresh_store_uses_exact_product_default_prompt() {
+    let root = TestDir::new("fresh-product-prompt");
+    let store = StylePackStore::at_data_dir(root.path()).unwrap();
+    let pack = store
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == "builtin.structured")
+        .unwrap();
+    assert_eq!(pack.prompt, include_str!("prompts/voice_default.md"));
 }

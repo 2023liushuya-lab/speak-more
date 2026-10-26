@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::atomic_write;
@@ -201,6 +201,7 @@ fn backup_unparseable_preferences(path: &Path, bytes: &[u8]) -> Result<PathBuf, 
 pub struct PreferencesStore {
     path: PathBuf,
     state: Mutex<UserPreferences>,
+    host_projection: OnceLock<fn(&mut UserPreferences)>,
 }
 
 impl PreferencesStore {
@@ -222,6 +223,7 @@ impl PreferencesStore {
         Ok(Self {
             path,
             state: Mutex::new(preferences),
+            host_projection: OnceLock::new(),
         })
     }
 
@@ -231,6 +233,7 @@ impl PreferencesStore {
         Self {
             path: PathBuf::new(),
             state: Mutex::new(UserPreferences::default()),
+            host_projection: OnceLock::new(),
         }
     }
 
@@ -240,14 +243,30 @@ impl PreferencesStore {
         Self {
             path: path.into(),
             state: Mutex::new(UserPreferences::default()),
+            host_projection: OnceLock::new(),
         }
     }
 
+    /// A Host may bind a pure product restriction before constructing Core. Other
+    /// Hosts keep identity behavior. Binding/reading never rewrites a file or vault.
+    pub fn bind_host_projection(&self, project: fn(&mut UserPreferences)) -> Result<(), BackendError> {
+        match self.host_projection.set(project) {
+            Ok(()) => Ok(()),
+            Err(_) if self.host_projection.get().is_some_and(|old| std::ptr::fn_addr_eq(*old, project)) => Ok(()),
+            Err(_) => Err(BackendError::new(BackendErrorCode::InvalidState, "preferences Host policy already bound")),
+        }
+    }
+
+    pub(crate) fn has_host_projection(&self) -> bool { self.host_projection.get().is_some() }
+
+    pub(crate) fn project_for_host(&self, preferences: &mut UserPreferences) {
+        if let Some(project) = self.host_projection.get() { project(preferences); }
+    }
+
     pub fn get(&self) -> UserPreferences {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        let mut preferences = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        self.project_for_host(&mut preferences);
+        preferences
     }
 
     /// Immutable Host-selected path, used to check a write barrier before taking store locks.

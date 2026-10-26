@@ -720,7 +720,7 @@ impl Coordinator {
             qa_context.bind_voice_surface_owner(Arc::new(move |active| {
                 voice_surface_host.set_qa_voice_active(active)
             }));
-            let hotkey_runtime_target = (&backend.get_preferences()).into();
+            let hotkey_runtime_target = crate::product_isolation::project_hotkey_target((&backend.get_preferences()).into());
             let inner = Arc::new(Inner {
                 host,
                 backend,
@@ -860,7 +860,7 @@ impl Coordinator {
         qa_context.bind_voice_surface_owner(Arc::new(move |active| {
             voice_surface_host.set_qa_voice_active(active)
         }));
-        let hotkey_runtime_target = (&backend.get_preferences()).into();
+        let hotkey_runtime_target = crate::product_isolation::project_hotkey_target((&backend.get_preferences()).into());
         let inner = Arc::new(Inner {
             host,
             backend,
@@ -1174,6 +1174,11 @@ impl Coordinator {
                 if inner.backend.ensure_runtime_ready().is_ok() {
                     let coord = Coordinator { inner };
                     coord.start_hotkey_listener();
+                    if crate::product_isolation::ISOLATED_ACCEPTANCE_BUILD {
+                        coord.start_combo_hotkey_listener();
+                        coord.start_open_app_hotkey_listener();
+                        return;
+                    }
                     coord.start_qa_hotkey_listener();
                     #[cfg(not(mobile))]
                     coord.start_selection_polish_hotkey_listener();
@@ -1664,8 +1669,8 @@ impl Coordinator {
         &self,
         change: &openless_core::SettingsValueChange<openless_core::HotkeyRuntimeTarget>,
     ) -> Result<(), String> {
-        let previous = &change.previous;
-        let next = &change.next;
+        let previous = crate::product_isolation::project_hotkey_target(change.previous.clone());
+        let next = crate::product_isolation::project_hotkey_target(change.next.clone());
         *self.inner.hotkey_runtime_target.lock() = next.clone();
         if previous.dictation != next.dictation || previous.qa_companion_key != next.qa_companion_key {
             crate::recording_companion::configure(next.dictation.clone(), next.qa_companion_key.clone());

@@ -8,7 +8,7 @@ use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
 use crate::types::{DictationSession, HistorySource};
 
-pub const HISTORY_CAP: usize = 200;
+pub const HISTORY_CAP: usize = 1_000;
 
 pub struct HistoryStore {
     path: PathBuf,

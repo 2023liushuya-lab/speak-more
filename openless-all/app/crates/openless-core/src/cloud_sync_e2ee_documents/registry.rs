@@ -33,6 +33,20 @@ pub struct PreferenceField {
 }
 pub const PREFERENCE_FIELDS: &[PreferenceField] = &[
     PreferenceField {
+        rust_name: "save_dictation_history",
+        key: "saveDictationHistory",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_privacy_policy",
+    },
+    PreferenceField {
+        rust_name: "diagnostic_logs_enabled",
+        key: "diagnosticLogsEnabled",
+        class: PreferenceClass::Excluded,
+        shape: PreferenceShape::Boolean,
+        reason: "local_privacy_policy",
+    },
+    PreferenceField {
         rust_name: "hotkey",
         key: "hotkey",
         class: PreferenceClass::DeviceProfile,

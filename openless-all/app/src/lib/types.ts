@@ -588,6 +588,8 @@ export interface UserPreferences {
    *  When off, only the manual "Check for updates" button in Settings works. */
   autoUpdateCheck: boolean;
   /** History entry cap. null = default 200; 5..=200 for user-defined values. */
+  saveDictationHistory?: boolean;
+  diagnosticLogsEnabled?: boolean;
   historyMaxEntries: number | null;
   /** Whether to keep the raw microphone audio file (wav) per session, for debugging ASR misrecognition / mic sensitivity.
    *  Default false. When on, it uses disk space and follows the same cleanup policy as historyRetentionDays. */
@@ -783,6 +785,8 @@ export type CapsuleState =
 export type CapsuleStyle = 'siri' | 'classic' | 'typeless';
 
 export interface CapsulePayload {
+  /** Host-private projection of the real native insertion commit boundary. */
+  committing?: boolean;
   /** Session generation that owns this capsule frame. */
   sessionId?: string | null;
   state: CapsuleState;

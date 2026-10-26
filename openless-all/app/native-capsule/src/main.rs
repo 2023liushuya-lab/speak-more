@@ -5,12 +5,12 @@ use eframe::egui;
 use openless_capsule::pill::{self, DefaultCapsule};
 use openless_capsule::renderer::CapsuleAction;
 use openless_capsule::{
-    read_message, write_message, Action, Frame, HostMessage, ThemeMode, UiMessage,
-    PROTOCOL_VERSION,
+    read_message, write_message, Action, Frame, HostMessage, ThemeMode, UiMessage, PROTOCOL_VERSION,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
+mod borderless;
 mod platform;
 
 struct CapsuleApp {
@@ -20,6 +20,7 @@ struct CapsuleApp {
     shown: bool,
     window: Arc<winit::window::Window>,
     capsule: DefaultCapsule,
+    borderless: borderless::BorderlessCapsule,
     reduce_motion: bool,
 }
 
@@ -48,10 +49,7 @@ impl eframe::App for CapsuleApp {
                     }
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
-                            !frame.interactive
-                                || frame.leaving
-                                || frame.state.selection_polish
-                                || frame.state.style == "siri",
+                            !frame.interactive || frame.leaving || frame.state.selection_polish,
                         ));
                     self.frame = Some(*frame);
                     if !self.shown {
@@ -69,16 +67,15 @@ impl eframe::App for CapsuleApp {
         let Some(frame) = &self.frame else {
             return;
         };
-        let action = if frame.state.style == "siri" && !frame.state.selection_polish {
-            siri_transcript(ui, frame);
-            openless_capsule::renderer::dictation_capsule(ui, &frame.state, &frame.labels)
-        } else {
-            let dark = match frame.theme {
-                ThemeMode::Light => false,
-                ThemeMode::Dark => true,
-                ThemeMode::System => ui.ctx().system_theme() == Some(egui::Theme::Dark),
-            };
+        let dark = match frame.theme {
+            ThemeMode::Light => false,
+            ThemeMode::Dark => true,
+            ThemeMode::System => ui.ctx().system_theme() == Some(egui::Theme::Dark),
+        };
+        let action = if frame.state.selection_polish {
             self.capsule.show(ui, frame, dark, self.reduce_motion)
+        } else {
+            self.borderless.show(ui, frame, dark, self.reduce_motion)
         };
         let action = match action {
             CapsuleAction::None => None,
@@ -99,34 +96,6 @@ impl eframe::App for CapsuleApp {
             }
         }
     }
-}
-
-/// The spectral style keeps a compact transcript strip above the orb.
-fn siri_transcript(ui: &egui::Ui, frame: &Frame) {
-    if !frame.show_transcript || frame.transcript.is_empty() {
-        return;
-    }
-    let area = egui::Rect::from_min_size(egui::pos2(12.0, 4.0), egui::vec2(436.0, 40.0));
-    ui.painter()
-        .rect_filled(area, 12, egui::Color32::from_black_alpha(205));
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = 420.0;
-    job.wrap.max_rows = 1;
-    job.append(
-        &frame.transcript,
-        0.0,
-        egui::text::TextFormat {
-            font_id: egui::FontId::proportional(frame.transcript_font_size.clamp(11.0, 24.0)),
-            color: egui::Color32::WHITE,
-            ..Default::default()
-        },
-    );
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(
-        area.center() - galley.size() * 0.5,
-        galley,
-        egui::Color32::WHITE,
-    );
 }
 
 /// One fallback slot: the candidate (file, face) for the regular, medium and
@@ -153,13 +122,24 @@ fn font_slots() -> Vec<Slot> {
                 .to_string_lossy()
                 .starts_with("com_apple_MobileAsset_Font")
         })
-        .flat_map(|kind| std::fs::read_dir(kind.path()).into_iter().flatten().flatten())
+        .flat_map(|kind| {
+            std::fs::read_dir(kind.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
         .map(|asset| asset.path().join("AssetData/PingFang.ttc"))
         .find(|path| path.is_file());
     let mut slots = vec![same("/System/Library/Fonts/SFNS.ttf", [0; 3])];
     slots.extend(pingfang.map(|path| same(path, [3, 7, 11])));
-    slots.push(same("/System/Library/Fonts/Hiragino Sans GB.ttc", [0, 0, 2]));
-    slots.push(same("/System/Library/Fonts/AppleSDGothicNeo.ttc", [0, 2, 4]));
+    slots.push(same(
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        [0, 0, 2],
+    ));
+    slots.push(same(
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+        [0, 2, 4],
+    ));
     slots.push(same("/System/Library/Fonts/Apple Symbols.ttf", [0; 3]));
     slots
 }
@@ -175,8 +155,16 @@ fn font_slots() -> Vec<Slot> {
             vec![face("SegUIVar.ttf"), face("segoeui.ttf")],
             vec![face("SegUIVar.ttf"), face("seguisb.ttf")],
         ],
-        [vec![face("msyh.ttc")], vec![face("msyh.ttc")], vec![face("msyhbd.ttc")]],
-        [vec![face("malgun.ttf")], vec![face("malgun.ttf")], vec![face("malgunbd.ttf")]],
+        [
+            vec![face("msyh.ttc")],
+            vec![face("msyh.ttc")],
+            vec![face("msyhbd.ttc")],
+        ],
+        [
+            vec![face("malgun.ttf")],
+            vec![face("malgun.ttf")],
+            vec![face("malgunbd.ttf")],
+        ],
         same(fonts.join("seguisym.ttf"), [0; 3]),
     ]
 }
@@ -184,7 +172,10 @@ fn font_slots() -> Vec<Slot> {
 #[cfg(not(any(target_os = "macos", windows)))]
 fn font_slots() -> Vec<Slot> {
     vec![
-        same("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", [0; 3]),
+        same(
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            [0; 3],
+        ),
         same("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", [0; 3]),
     ]
 }
@@ -237,7 +228,10 @@ fn install_fonts(ctx: &egui::Context) {
     for (family, chain) in [
         (egui::FontFamily::Proportional, regular),
         (egui::FontFamily::Name(pill::MEDIUM_FAMILY.into()), medium),
-        (egui::FontFamily::Name(pill::SEMIBOLD_FAMILY.into()), semibold),
+        (
+            egui::FontFamily::Name(pill::SEMIBOLD_FAMILY.into()),
+            semibold,
+        ),
     ] {
         // egui's bundled faces stay behind the system ones as a last resort.
         let names = chain.into_iter().chain(bundled.iter().cloned()).collect();
@@ -250,7 +244,9 @@ fn install_fonts(ctx: &egui::Context) {
 /// of ascent + descent − line gap (descent is negative). Faces without
 /// supported outlines are rejected before entering the fallback chain.
 fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
-    use skrifa::{instance::LocationRef, instance::Size, raw::TableProvider, MetadataProvider, Tag};
+    use skrifa::{
+        instance::LocationRef, instance::Size, raw::TableProvider, MetadataProvider, Tag,
+    };
     let font = skrifa::FontRef::from_index(bytes, face).ok()?;
     [*b"glyf", *b"CFF ", *b"CFF2"]
         .into_iter()
@@ -326,6 +322,7 @@ fn main() -> eframe::Result<()> {
                 shown: false,
                 window,
                 capsule: DefaultCapsule::default(),
+                borderless: borderless::BorderlessCapsule::default(),
                 reduce_motion: platform::reduce_motion(),
             }))
         }),

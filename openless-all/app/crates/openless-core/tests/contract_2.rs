@@ -297,6 +297,10 @@ async fn core_streams_polish_deltas_through_one_insertion_session() {
     backend.start_dictation().await.unwrap();
     backend.stop_dictation().await.unwrap();
 
+    if cfg!(target_os = "macos") {
+        assert!(!inserter.actions().iter().any(|action| matches!(action, FixtureInsertionAction::Write { .. })));
+        assert_eq!(inserter.actions().iter().filter(|action| matches!(action, FixtureInsertionAction::Insert { text, .. } if text == "你好")).count(), 1);
+    } else {
     assert!(inserter.actions().iter().any(|action| matches!(
         action,
         FixtureInsertionAction::Write { text, .. } if text == "你好"
@@ -305,5 +309,6 @@ async fn core_streams_polish_deltas_through_one_insertion_session() {
         action,
         FixtureInsertionAction::Insert { text, .. } if text.is_empty()
     )));
+    }
     let _ = std::fs::remove_dir_all(data_dir);
 }

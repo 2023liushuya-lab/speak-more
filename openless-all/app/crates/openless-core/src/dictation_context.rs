@@ -246,6 +246,25 @@ impl DictationContext {
         recent_history: Vec<DictationSession>,
         options: &DictationStartOptions,
     ) -> Self {
+        Self::capture_with_product_contract(
+            preferences, style_pack, providers, hotwords, recent_history, options,
+            cfg!(target_os = "macos")
+                && options.output_target == DictationOutputTarget::ForegroundApp
+                && crate::shared_types::effective_pipeline_mode(preferences.multimodal_pipeline_enabled, preferences.pipeline_mode) == PipelineMode::Traditional,
+        )
+    }
+
+    /// The API knows whether a foreground capture is ordinary dictation or an
+    /// auxiliary voice tool. Only ordinary dictation adopts the product policy.
+    pub(crate) fn capture_with_product_contract(
+        preferences: &UserPreferences,
+        style_pack: &StylePack,
+        providers: DictationProviderInvocations,
+        hotwords: Vec<String>,
+        recent_history: Vec<DictationSession>,
+        options: &DictationStartOptions,
+        single_prompt: bool,
+    ) -> Self {
         let DictationProviderInvocations {
             mut asr,
             mut llm,
@@ -298,30 +317,37 @@ impl DictationContext {
                 .clone()
                 .and_then(non_blank_owned);
         }
-        let prior_turns =
-            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active);
-        let asr_fallback = local_asr_fallback(
+        let prior_turns = if single_prompt {
+            Vec::new()
+        } else {
+            eligible_polish_context_turns(recent_history, &style_pack.id, translation_active)
+        };
+        let asr_fallback = local_asr_fallback_for_output(
             preferences,
             &asr,
             crate::shared_types::PlatformCapabilities::current().supports_local_asr,
+            options.output_target,
         );
         Self {
             audio_source: options.audio_source,
             output_target: options.output_target,
-            normal_archive_successful_recording: preferences.record_audio_for_debug,
+            normal_archive_successful_recording: !single_prompt && preferences.record_audio_for_debug,
             recording: RecordingPlan {
                 microphone_device_name: non_blank(&preferences.microphone_device_name),
                 capture_generation: None,
                 mute_during_recording: preferences.mute_during_recording,
                 // TextStream is explicitly a live ASR module; do not let an old
                 // batch-mode preference silently buffer its entire recording.
-                transcribe_after_stop: preferences.stable_transcription_enabled
+                transcribe_after_stop: !single_prompt && preferences.stable_transcription_enabled
                     && asr.provider_type != "experimental-textstream",
-                archive_enabled: true,
+                archive_enabled: matches!(
+                    options.output_target,
+                    DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
+                ) || (!single_prompt && preferences.record_audio_for_debug),
                 archive_successful_recording: matches!(
                     options.output_target,
                     DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
-                ) || preferences.record_audio_for_debug,
+                ) || (!single_prompt && preferences.record_audio_for_debug),
                 archive_required: matches!(
                     options.output_target,
                     DictationOutputTarget::QuickNote | DictationOutputTarget::Undecided
@@ -351,20 +377,32 @@ impl DictationContext {
             unconfigured_llm_raw: None,
             omni,
             polish: DictationPolishContext {
-                mode: style_pack.base_mode,
+                mode: if single_prompt {
+                    PolishMode::Structured
+                } else {
+                    style_pack.base_mode
+                },
                 style_pack_id: style_pack.id.clone(),
                 style_system_prompt: style_pack.prompt.clone(),
                 hotwords,
-                working_languages: preferences.working_languages.clone(),
+                working_languages: if single_prompt { Vec::new() } else { preferences.working_languages.clone() },
                 translation_target_language,
                 translation_active,
                 edit_plan_input: false,
                 selection_input: false,
-                chinese_script_preference: preferences.chinese_script_preference,
-                output_language_preference: preferences.output_language_preference,
+                chinese_script_preference: if single_prompt { ChineseScriptPreference::Auto } else { preferences.chinese_script_preference },
+                output_language_preference: if single_prompt { OutputLanguagePreference::Auto } else { preferences.output_language_preference },
                 llm_thinking_enabled: preferences.llm_thinking_enabled,
-                context_window_minutes: preferences.polish_context_window_minutes,
-                polish_skip_max_chars: preferences.polish_skip_max_chars,
+                context_window_minutes: if single_prompt {
+                    0
+                } else {
+                    preferences.polish_context_window_minutes
+                },
+                polish_skip_max_chars: if single_prompt {
+                    0
+                } else {
+                    preferences.polish_skip_max_chars
+                },
                 front_app: options.front_app.clone().and_then(non_blank_owned),
                 cursor_context: options.cursor_context.clone().and_then(non_blank_owned),
                 prior_turns,
@@ -380,13 +418,15 @@ impl DictationContext {
                 observe_edits: preferences.vocabulary_learning_enabled,
                 // An undecided Android capture must not stream text into the
                 // foreground app before the terminal gesture classifies it.
-                streaming: !matches!(
-                    options.output_target,
-                    DictationOutputTarget::Undecided
-                        | DictationOutputTarget::QuickNote
-                        | DictationOutputTarget::Qa
-                        | DictationOutputTarget::VoiceEdit
-                ) && preferences.streaming_insert,
+                streaming: !single_prompt
+                    && !matches!(
+                        options.output_target,
+                        DictationOutputTarget::Undecided
+                            | DictationOutputTarget::QuickNote
+                            | DictationOutputTarget::Qa
+                            | DictationOutputTarget::VoiceEdit
+                    )
+                    && preferences.streaming_insert,
                 save_streamed_text_to_clipboard: preferences.streaming_insert_save_clipboard,
                 // Composition display is a TSF text-service feature; other insertion
                 // modes have no underlined preedit channel.
@@ -460,6 +500,8 @@ impl DictationContext {
                 next.recording.archive_required = true;
             }
         }
+        next.recording.archive_enabled =
+            next.recording.archive_successful_recording || next.recording.archive_required;
         next.restore_or_apply_unconfigured_llm_raw();
         next
     }
@@ -499,7 +541,7 @@ impl DictationContext {
             &self.polish.working_languages,
             self.polish.chinese_script_preference,
             self.polish.output_language_preference,
-            self.polish.front_app.as_deref(),
+            self.polish_request_front_app(),
             self.polish.cursor_context.as_deref(),
             !self.polish.prior_turns.is_empty(),
             self.polish.edit_plan_input,
@@ -512,9 +554,44 @@ impl DictationContext {
         (system, user)
     }
 
-    /// Build the exact system prompt captured for this session.
+    /// Audio providers have no ASR text to match against. This explicit audio
+    /// assembly retains their dictionary; text LLM requests use the raw-input
+    /// method above and never fall back to the full table for empty input.
     pub fn effective_polish_system_prompt(&self) -> String {
-        self.effective_polish_prompts("").0
+        let p = &self.polish;
+        let style = if p.translation_active {
+            crate::prompt_compose::build_polish_translate_system_prompt(
+                &p.style_system_prompt,
+                &p.translation_target_language,
+            )
+        } else {
+            p.style_system_prompt.clone()
+        };
+        crate::prompt_compose::assemble_polish_system_prompt(
+            &style,
+            &p.hotwords,
+            &p.working_languages,
+            p.chinese_script_preference,
+            p.output_language_preference,
+            self.polish_request_front_app(),
+            p.cursor_context.as_deref(),
+            !p.prior_turns.is_empty(),
+        )
+        .effective_system_prompt
+    }
+
+    /// Keep the captured app for local history and target checks, but do not
+    /// turn it into an implicit tone instruction in the product's one Prompt.
+    pub(crate) fn polish_request_front_app(&self) -> Option<&str> {
+        if self.uses_single_prompt_contract() { None } else { self.polish.front_app.as_deref() }
+    }
+
+    pub(crate) fn uses_single_prompt_contract(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.pipeline_mode == PipelineMode::Traditional
+            && self.output_target == DictationOutputTarget::ForegroundApp
+            && !self.polish.edit_plan_input
+            && !self.polish.selection_input
     }
 
     /// Match the legacy dictation rule: the untouched built-in Raw style is a
@@ -697,6 +774,18 @@ pub(crate) fn is_local_asr_provider(provider: &str) -> bool {
 /// model is selected. Built from the same preferences a manual switch to the
 /// local model would use; whether the model is actually installed is left to
 /// the native engine, which refuses to start without it.
+fn local_asr_fallback_for_output(
+    preferences: &UserPreferences,
+    asr: &ProviderInvocation,
+    supported: bool,
+    target: DictationOutputTarget,
+) -> Option<ProviderInvocation> {
+    if cfg!(target_os = "macos") && target == DictationOutputTarget::ForegroundApp {
+        return None;
+    }
+    local_asr_fallback(preferences, asr, supported)
+}
+
 pub(crate) fn local_asr_fallback(
     preferences: &UserPreferences,
     asr: &ProviderInvocation,
@@ -783,6 +872,164 @@ mod tests {
         asr
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_product_request_ignores_legacy_language_and_app_tone_but_keeps_metadata() {
+        let prefs = UserPreferences {
+            working_languages: vec!["旧工作语言".into()],
+            output_language_preference: OutputLanguagePreference::En,
+            chinese_script_preference: ChineseScriptPreference::Traditional,
+            stable_transcription_enabled: true,
+            record_audio_for_debug: true,
+            ..UserPreferences::default()
+        };
+        let mut pack = builtin_style_pack_for_mode(PolishMode::Raw);
+        pack.prompt = "保持原话，不翻译，不改变语气。{{HOTWORDS}} {{OTHER}}".into();
+        let capture = |target| DictationContext::capture(
+            &prefs, &pack,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("volcengine"),
+                ProviderInvocation::for_provider("local-codex"),
+                ProviderInvocation::for_provider("omni"),
+            ),
+            vec!["Codex".into()], vec![],
+            &DictationStartOptions { front_app: Some("Mail".into()), output_target: target, ..DictationStartOptions::default() },
+        );
+        let normal = capture(DictationOutputTarget::ForegroundApp);
+        assert_eq!(normal.polish.front_app.as_deref(), Some("Mail"));
+        let (system, user) = normal.effective_polish_prompts("测试 Codex");
+        assert!(system.contains("保持原话，不翻译，不改变语气。- Codex {{OTHER}}"));
+        for hidden_rule in ["旧工作语言", "English", "繁體", "繁体中文", "Mail", "沟通风格"] {
+            assert!(!system.contains(hidden_rule), "hidden rule: {hidden_rule}");
+        }
+        assert!(user.contains("测试 Codex"));
+        assert!(normal.polish.working_languages.is_empty());
+        assert_eq!(normal.polish.output_language_preference, OutputLanguagePreference::Auto);
+        assert_eq!(normal.polish.chinese_script_preference, ChineseScriptPreference::Auto);
+        assert!(!normal.recording.transcribe_after_stop);
+        assert!(!normal.normal_archive_successful_recording);
+        assert!(!normal.recording.archive_enabled);
+        assert!(!normal.recording.archive_successful_recording);
+        let auxiliary = capture(DictationOutputTarget::QuickNote);
+        assert!(auxiliary.recording.transcribe_after_stop);
+        let auxiliary_prompt = auxiliary.effective_polish_prompts("测试 Codex").0;
+        assert!(auxiliary_prompt.contains("English"));
+        assert!(auxiliary_prompt.contains("Mail"));
+        assert!(auxiliary_prompt.contains("沟通风格"));
+        let mut omni_preferences = prefs.clone();
+        omni_preferences.multimodal_pipeline_enabled = true;
+        omni_preferences.pipeline_mode = PipelineMode::Multimodal;
+        let omni = DictationContext::capture(
+            &omni_preferences, &pack,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("volcengine"),
+                ProviderInvocation::for_provider("openai"),
+                ProviderInvocation::for_provider("omni"),
+            ), vec![], vec![],
+            &DictationStartOptions { front_app: Some("Mail".into()), ..DictationStartOptions::default() },
+        );
+        assert!(omni.recording.transcribe_after_stop);
+        assert_eq!(omni.polish.output_language_preference, OutputLanguagePreference::En);
+        assert_eq!(omni.polish_request_front_app(), Some("Mail"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_product_capture_uses_one_prompt_no_stream_insert_no_history_or_short_skip() {
+        let prefs = UserPreferences {
+            streaming_insert: true,
+            local_asr_fallback_enabled: true,
+            sherpa_onnx_model: "sense-voice-small-zh".into(),
+            polish_skip_max_chars: 999,
+            polish_context_window_minutes: 30,
+            ..UserPreferences::default()
+        };
+        let mut pack = builtin_style_pack_for_mode(PolishMode::Raw);
+        pack.prompt = "唯一用户Prompt {{HOTWORDS}}".into();
+        let previous: DictationSession = serde_json::from_value(serde_json::json!({ "id":"previous", "createdAt":"2026-10-26T00:00:00Z", "rawTranscript":"PRIVATE PREVIOUS", "finalText":"PRIVATE PREVIOUS FINAL", "mode":"structured", "stylePackId":pack.id, "insertStatus":"inserted" })).unwrap();
+        let context = DictationContext::capture(
+            &prefs,
+            &pack,
+            DictationProviderInvocations::new(
+                ProviderInvocation::for_provider("volcengine"),
+                ProviderInvocation::for_provider("openai"),
+                ProviderInvocation::for_provider("omni"),
+            ),
+            vec![],
+            vec![previous],
+            &DictationStartOptions {
+                cursor_context: Some("explicit cursor context".into()),
+                ..DictationStartOptions::default()
+            },
+        );
+        assert!(!context.insertion.streaming);
+        assert!(context.asr_fallback.is_none());
+        assert!(local_asr_fallback(&prefs, &context.asr, true).is_some());
+        assert!(local_asr_fallback_for_output(
+            &prefs,
+            &context.asr,
+            true,
+            DictationOutputTarget::ForegroundApp
+        )
+        .is_none());
+        assert!(local_asr_fallback_for_output(
+            &prefs,
+            &context.asr,
+            true,
+            DictationOutputTarget::QuickNote
+        )
+        .is_some());
+        assert_eq!(context.polish.mode, PolishMode::Structured);
+        assert_eq!(context.polish.style_system_prompt, pack.prompt);
+        assert_eq!(context.polish.polish_skip_max_chars, 0);
+        assert_eq!(context.polish.context_window_minutes, 0);
+        assert!(context.polish.prior_turns.is_empty());
+        assert_eq!(
+            context.polish.cursor_context.as_deref(),
+            Some("explicit cursor context")
+        );
+        assert!(!context
+            .effective_polish_system_prompt()
+            .contains("PRIVATE PREVIOUS"));
+    }
+
+    #[test]
+    fn audio_system_prompt_keeps_its_dictionary_but_text_polish_requires_asr_relevance() {
+        let mut context = DictationContext::default();
+        context.polish.style_system_prompt = "RULES {{HOTWORDS}} {{OTHER}}".into();
+        context.polish.hotwords = vec!["Codex".into(), "未出现".into()];
+        let audio_prompt = context.effective_polish_system_prompt();
+        assert!(audio_prompt.contains("RULES - Codex\n- 未出现 {{OTHER}}"));
+        let text_prompt = context.effective_polish_prompts("use CODEX").0;
+        assert!(text_prompt.contains("RULES - Codex {{OTHER}}"));
+        assert!(!text_prompt.contains("未出现"));
+        let empty_text_prompt = context.effective_polish_prompts("").0;
+        assert!(!empty_text_prompt.contains("Codex"));
+        assert!(!empty_text_prompt.contains("未出现"));
+        assert_eq!(context.polish.hotwords, ["Codex", "未出现"]);
+    }
+
+    #[test]
+    fn normal_dictation_has_no_disk_archive_by_default() {
+        let context = DictationContext::default();
+        assert!(!context.recording.archive_enabled);
+        assert!(!context.recording.archive_required);
+        assert!(!context.recording.archive_successful_recording);
+        assert!(
+            context
+                .with_output_target(DictationOutputTarget::QuickNote)
+                .recording
+                .archive_enabled
+        );
+        assert!(
+            !context
+                .with_output_target(DictationOutputTarget::QuickNote)
+                .with_output_target(DictationOutputTarget::ForegroundApp)
+                .recording
+                .archive_enabled
+        );
+    }
+
     #[test]
     fn local_fallback_uses_the_selected_sherpa_model_and_its_settings() {
         let fallback = local_asr_fallback(&fallback_preferences(), &cloud_asr(), true).unwrap();
@@ -823,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn textstream_stays_live_without_changing_the_users_batch_preference() {
+    fn auxiliary_textstream_stays_live_without_changing_the_users_batch_preference() {
         let preferences = UserPreferences {
             stable_transcription_enabled: true,
             ..UserPreferences::default()
@@ -840,7 +1087,10 @@ mod tests {
                 ),
                 Vec::new(),
                 Vec::new(),
-                &DictationStartOptions::default(),
+                &DictationStartOptions {
+                    output_target: DictationOutputTarget::QuickNote,
+                    ..DictationStartOptions::default()
+                },
             );
             assert_eq!(context.recording.transcribe_after_stop, buffered);
         }
@@ -880,6 +1130,7 @@ mod tests {
             Vec::new(),
             &DictationStartOptions {
                 translation_requested: true,
+                output_target: DictationOutputTarget::QuickNote,
                 style_pack_id: None,
                 ..DictationStartOptions::default()
             },

@@ -2,6 +2,15 @@ use super::*;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 #[tauri::command]
+pub fn list_temporary_results(core: CoreState<'_>) -> Vec<DictationSession> {
+    core.temporary_results()
+}
+#[tauri::command]
+pub fn dismiss_temporary_result(core: CoreState<'_>, id: String) {
+    core.dismiss_temporary_result(&id);
+}
+
+#[tauri::command]
 pub fn list_history(core: CoreState<'_>) -> Result<Vec<DictationSession>, String> {
     core.list_history().map_err(|e| e.to_string())
 }

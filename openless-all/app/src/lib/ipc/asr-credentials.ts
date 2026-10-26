@@ -77,6 +77,13 @@ export function readCredential(account: string, provider?: string): Promise<stri
   );
 }
 
+/** Presence only: saved secrets never enter the settings WebView. */
+export function getCredentialPresence(accounts: string[], channelId: string): Promise<Record<string, boolean>> {
+  return invokeOrMock('get_credential_presence', { accounts, channelId }, () =>
+    Object.fromEntries(accounts.map(account => [account, mockCredentialValues.has(`${channelId}:${account}`)])),
+  );
+}
+
 /** When `channelId` is omitted, tests the currently active channel; the card's "test
     connection" button passes that card's id. */
 export function validateProviderCredentials(

@@ -383,6 +383,38 @@
   ],
   "llm": [
     {
+      "authRequirement": "none",
+      "defaultEndpoint": null,
+      "defaultModel": null,
+      "defaultRequestFormat": "chat_completions",
+      "kind": "llm",
+      "labelKey": "localCodex",
+      "providerType": "local-codex",
+      "staticModels": [],
+      "supportedRequestFormats": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "validationProbe": "unsupported"
+    },
+    {
+      "authRequirement": "none",
+      "defaultEndpoint": null,
+      "defaultModel": null,
+      "defaultRequestFormat": "chat_completions",
+      "kind": "llm",
+      "labelKey": "localClaudeCode",
+      "providerType": "local-claude-code",
+      "staticModels": [],
+      "supportedRequestFormats": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "validationProbe": "unsupported"
+    },
+    {
       "authRequirement": "api_key_unless_custom_endpoint",
       "defaultEndpoint": "https://ark.cn-beijing.volces.com/api/v3",
       "defaultModel": "deepseek-v3-2",
@@ -500,6 +532,18 @@
         "gpt-5.4",
         "gpt-5.5"
       ],
+      "supportedRequestFormats": [],
+      "validationProbe": "llm_text"
+    },
+    {
+      "authRequirement": "siwc",
+      "defaultEndpoint": "https://api.openai.com/v1",
+      "defaultModel": null,
+      "defaultRequestFormat": null,
+      "kind": "llm",
+      "labelKey": "chatgptSiwc",
+      "providerType": "chatgpt_siwc",
+      "staticModels": [],
       "supportedRequestFormats": [],
       "validationProbe": "llm_text"
     },

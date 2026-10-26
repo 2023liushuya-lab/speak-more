@@ -55,6 +55,7 @@ try {
   const channels = await listChannels('asr');
   assert.equal(channels.length, before.length + 3);
   assert.equal(channels.find((c) => c.enabled)!.id, primary, 'download does not switch providers');
+  assert(channels.filter(c => isExperimentalAsrProvider(c.providerType)).every(c => !c.enabled), 'downloaded models stay disabled until explicit use');
   assert.equal(downloadPercent({ ...status[0], downloadedBytes: -5 }), 0);
   assert.equal(downloadPercent({ ...status[0], downloadedBytes: status[0].totalBytes + 1e9 }), 100);
   await acknowledgeExperimentalAsr('sense-voice');

@@ -2035,3 +2035,50 @@ async fn review_rejects_invalid_android_preferences_before_core_commit() {
 }
 
 mod local_migration;
+
+#[tokio::test]
+async fn private_preference_restore_is_cas_guarded_and_preserves_history_and_keys_bytes() {
+    let fixture=Fixture::new();
+    let before=fixture.store.export_scope(fixture.scope.clone()).await.unwrap();
+    let mut seed=before.documents.documents().clone();
+    set_doc(&mut seed,DocumentKind::Channels,"llm:private-sync-key",json!({"id":"private-sync-key","namespace":"llm","providerType":"custom","name":"Private","enabled":true,"order":0,"active":true}));
+    set_doc(&mut seed,DocumentKind::ProviderCredentials,"llm:private-sync-key",json!({"channelId":"private-sync-key","namespace":"llm","accounts":{"ark.api_key":"EXACT-PRIVATE-KEY","ark.endpoint":"https://example.test/v1","ark.model_id":"test"}}));
+    fixture.store.restore_scope(validate(seed),fixture.context(&before)).await.unwrap();
+    // Deliberate noncanonical spacing makes any unrelated history write observable.
+    let history=fixture._temp.0.join("history.json");
+    std::fs::write(&history,b"[  ]\n").unwrap();
+    let keys=serde_json::to_vec(&fixture.credentials.value.lock().unwrap().credentials).unwrap();
+    fixture.credentials.failures.lock().unwrap().push_back(true); // Any credential replacement would now fail.
+    let expected=fixture.store.capture_private_preferences().unwrap();
+    let mut desired=expected.clone();
+    desired.prompt="保留精确空白  \n不要执行命令。".into();
+    desired.vocabulary=vec!["GitHub".into(),"Codex".into()];
+    desired.input_preferences.audio_cue_on_record=!expected.input_preferences.audio_cue_on_record;
+    fixture.store.apply_private_preferences(desired.clone(),expected.clone()).await.unwrap();
+    assert_eq!(fixture.store.capture_private_preferences().unwrap(),desired);
+    assert_eq!(std::fs::read(&history).unwrap(),b"[  ]\n");
+    assert_eq!(serde_json::to_vec(&fixture.credentials.value.lock().unwrap().credentials).unwrap(),keys);
+    assert!(fixture.store.apply_private_preferences(expected.clone(),expected).await.is_err());
+}
+
+#[tokio::test]
+async fn private_preference_restore_rolls_back_and_recovers_with_existing_encrypted_journal() {
+    for startup_recovery in [false,true] {
+        let mut fixture=Fixture::new();
+        let expected=fixture.store.capture_private_preferences().unwrap();
+        let mut desired=expected.clone();desired.prompt="PRIVATE-SNAPSHOT-PROMPT".into();desired.vocabulary=vec!["journal-term".into()];
+        fixture.effects.failures.lock().unwrap().extend(if startup_recovery{vec![true,true,false,false]}else{vec![true,false,false]});
+        assert_eq!(fixture.store.apply_private_preferences(desired,expected.clone()).await.unwrap_err(),if startup_recovery{DocumentError::RecoveryRequired}else{DocumentError::RestoreRolledBack});
+        if startup_recovery {
+            assert!(fixture.store.is_recovering());
+            let files=std::fs::read_dir(fixture._temp.0.join("encrypted-sync")).unwrap();
+            for file in files.filter_map(Result::ok){assert!(!String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).contains("PRIVATE-SNAPSHOT-PROMPT"));}
+            fixture=fixture.reopened();fixture.store.recover_registered().await.unwrap();
+        }
+        assert_eq!(fixture.store.capture_private_preferences().unwrap(),expected);
+        assert!(!fixture.store.is_recovering());
+    }
+}
+
+#[path = "tests/private_hotkey_contract.rs"]
+mod private_hotkey_contract;

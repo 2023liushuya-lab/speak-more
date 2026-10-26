@@ -112,7 +112,9 @@ fn scoped_retirement(store: &ModelStore, root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<()> {
+pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool, sensevoice_only: bool) -> Result<()> {
+    let selected = if sensevoice_only { vec![Model::SenseVoice] } else { Model::ALL.to_vec() };
+    let selected_channel = if sensevoice_only {Model::SenseVoice} else {Model::TextStream};
     // Never accept the installed application's data directory or follow a supplied symlink.
     ensure!(
         root.is_absolute()
@@ -159,7 +161,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     let initial = credentials
         .active_provider(openless_core::ProviderSlot::Asr)
         .await?;
-    for model in Model::ALL {
+    for model in selected.iter().copied() {
         if !download {
             ensure!(
                 store.is_installed(&model.target())?
@@ -169,7 +171,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         }
         models.set_enabled(model, true)?;
     }
-    for model in Model::ALL {
+    for model in selected.iter().copied() {
         phase(&models, model, Phase::Ready).await?;
     }
     unloaded(&runtime)?;
@@ -180,8 +182,8 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
             == initial,
         "downloading/registration changed channel selection"
     );
-    scoped_retirement(&store, &store.models_root_dir())?;
-    println!("PASS three installed packages, no inference after download/enable");
+    if !sensevoice_only { scoped_retirement(&store, &store.models_root_dir())?; }
+    println!("PASS selected installed packages, no inference after download/enable");
 
     let mut deps = openless_core::BackendDependencies::unsupported();
     deps.credential_store = credentials.clone();
@@ -198,14 +200,14 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
     backend
         .set_channel_enabled(
             ChannelKind::Asr,
-            Model::TextStream.channel_id().into(),
+            selected_channel.channel_id().into(),
             true,
         )
         .await?;
     backend
         .set_active_provider(
             openless_core::ProviderSlot::Asr,
-            Model::TextStream.channel_id().into(),
+            selected_channel.channel_id().into(),
         )
         .await?;
     unloaded(&runtime)?;
@@ -217,7 +219,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         state.clone(),
     )?;
     resumed.resume();
-    for model in Model::ALL {
+    for model in selected.iter().copied() {
         phase(&resumed, model, Phase::Ready).await?;
     }
     for _ in 0..3 {
@@ -228,7 +230,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         credentials
             .active_provider(openless_core::ProviderSlot::Asr)
             .await?
-            == Model::TextStream.channel_id(),
+            == selected_channel.channel_id(),
         "restart changed the explicitly selected channel"
     );
     println!(
@@ -249,7 +251,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         models: models.clone(),
         runtime: runtime.clone(),
     };
-    for model in [Model::SenseVoice, Model::EmbeddingGemma, Model::TextStream] {
+    for model in selected.iter().copied() {
         backend
             .set_channel_enabled(ChannelKind::Asr, model.channel_id().into(), true)
             .await?;
@@ -298,7 +300,7 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         );
         let text = output.text.to_lowercase();
         ensure!(
-            text.contains("hello") && text.contains("test") && text.contains("system"),
+            !text.trim().is_empty() && (sensevoice_only || (text.contains("hello") && text.contains("test") && text.contains("system"))),
             "unexpected fixture transcript: {}",
             output.text
         );
@@ -403,14 +405,14 @@ pub(crate) async fn run(root: PathBuf, wav: PathBuf, download: bool) -> Result<(
         "disabled state did not persist"
     );
     unloaded(&runtime)?;
-    for model in Model::ALL {
+    for model in selected.iter().copied() {
         ensure!(restored.lease(model).is_err(), "restart re-enabled a model");
     }
     println!("PASS disabled-model restart without inference or downloads");
     std::fs::write(
         root.join("passed.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
-            "status": "passed", "models": ["sense-voice", "embedding-gemma", "text-stream"],
+            "status": "passed", "models": selected.iter().map(|model| model.provider_type()).collect::<Vec<_>>(),
             "fixture": wav, "microphoneUsed": false, "keychainUsed": false
         }))?,
     )?;

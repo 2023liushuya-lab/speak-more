@@ -1,7 +1,7 @@
 //! Opt-in model packages. Separate IDs/directories/channels deliberately protect
 //! the existing local-ASR catalog and user-created channels from switch-off cleanup.
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -73,27 +73,15 @@ impl ExperimentalAsrModel {
                     .expect("bundled Gemma file manifest")
             }
             Self::SenseVoice => {
-                let base = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07";
-                [
-                    (
-                        "model.int8.onnx",
-                        239_233_841,
-                        "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
-                    ),
-                    (
-                        "tokens.txt",
-                        315_894,
-                        "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
-                    ),
-                ]
-                .into_iter()
-                .map(|(path, size_bytes, hash)| ModelFile {
-                    path: path.into(),
-                    url: format!("{base}/{path}"),
-                    size_bytes,
-                    sha256: Some(hash.into()),
-                })
-                .collect()
+                #[derive(Deserialize)]
+                struct Package {
+                    files: Vec<ModelFile>,
+                }
+                serde_json::from_str::<Package>(include_str!(
+                    "../../../src/assets/sensevoice-model.json"
+                ))
+                .expect("bundled SenseVoice artifact manifest")
+                .files
             }
         }
     }
@@ -205,6 +193,7 @@ pub struct ExperimentalAsrService {
     slots: Mutex<Vec<Slot>>,
     workers: Vec<AsyncMutex<()>>,
     channel_change: Mutex<Option<ChannelChangeHandler>>,
+    configuration_gate: OnceLock<Arc<crate::voice_session::VoiceSessionGate>>,
 }
 impl ExperimentalAsrService {
     pub fn new(
@@ -248,7 +237,12 @@ impl ExperimentalAsrService {
                 .map(|_| AsyncMutex::new(()))
                 .collect(),
             channel_change: Mutex::new(None),
+            configuration_gate: OnceLock::new(),
         }))
+    }
+    pub(crate) fn bind_configuration_gate(&self, gate: Arc<crate::voice_session::VoiceSessionGate>) { let _ = self.configuration_gate.set(gate); }
+    fn claim_configuration(&self) -> Result<Option<crate::ConfigurationMutationLease>, BackendError> {
+        self.configuration_gate.get().map(|gate| gate.claim_configuration()).transpose()
     }
     pub fn set_channel_change_handler(&self, handler: ChannelChangeHandler) {
         *self.channel_change.lock().unwrap() = Some(handler);
@@ -301,6 +295,8 @@ impl ExperimentalAsrService {
         model: ExperimentalAsrModel,
         enabled: bool,
     ) -> Result<(), BackendError> {
+        // An absent package may download independently; it cannot be the runtime of a live session.
+        let configuration = if enabled && !self.store.is_installed(&model.target())? { None } else { self.claim_configuration()? };
         if enabled {
             if let Some(reason) = self.runtime.unavailable_reason(model) {
                 return Err(BackendError::new(BackendErrorCode::Unsupported, reason));
@@ -325,10 +321,11 @@ impl ExperimentalAsrService {
                 return Err(e);
             }
         }
-        self.launch(model);
+        self.launch_guarded(model, configuration);
         Ok(())
     }
     pub fn delete_model(self: &Arc<Self>, model: ExperimentalAsrModel) -> Result<(), BackendError> {
+        let configuration = self.claim_configuration()?;
         {
             let mut slots = self.slots.lock().unwrap();
             let slot = &mut slots[model.index()];
@@ -346,11 +343,12 @@ impl ExperimentalAsrService {
                 return Err(error);
             }
         }
-        self.launch(model);
+        self.launch_guarded(model, configuration);
         Ok(())
     }
 
-    fn launch(self: &Arc<Self>, model: ExperimentalAsrModel) {
+    fn launch(self: &Arc<Self>, model: ExperimentalAsrModel) { self.launch_guarded(model, None); }
+    fn launch_guarded(self: &Arc<Self>, model: ExperimentalAsrModel, configuration: Option<crate::ConfigurationMutationLease>) {
         let (generation, enabled, rx) = {
             let mut slots = self.slots.lock().unwrap();
             let slot = &mut slots[model.index()];
@@ -370,6 +368,7 @@ impl ExperimentalAsrService {
         };
         let service = Arc::clone(self);
         self.spawner.spawn(Box::pin(async move {
+            let _configuration = configuration;
             let _worker = service.workers[model.index()].lock().await;
             if !service.current(model, generation) {
                 return;

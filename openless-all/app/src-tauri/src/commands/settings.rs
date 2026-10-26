@@ -237,7 +237,9 @@ pub(crate) fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn sync_low_latency_capture_preferences(_prefs: &UserPreferences) {}
+pub(crate) fn sync_low_latency_capture_preferences(prefs: &UserPreferences) {
+    crate::product_logging::configure(prefs.diagnostic_logs_enabled);
+}
 
 fn voice_activation_preferences_changed(previous: &UserPreferences, next: &UserPreferences) -> bool {
     previous.voice_activation_enabled != next.voice_activation_enabled
@@ -897,6 +899,7 @@ fn settings_snapshot(backend: &openless_core::OpenLessBackend) -> Result<Setting
     for _ in 0..3 {
         let revision = backend.snapshot().preferences_revision;
         let preferences = backend.get_preferences();
+        crate::product_logging::configure(preferences.diagnostic_logs_enabled);
         if backend.snapshot().preferences_revision == revision {
             return Ok(SettingsSnapshot {
                 preferences,

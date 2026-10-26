@@ -896,9 +896,27 @@ pub async fn set_active_omni_provider(core: CoreState<'_>, provider: String) -> 
         .map_err(|error| error.to_string())
 }
 
-/// Read an account's actual value (used to pre-fill settings forms).
-/// Credentials come from the system keychain; only the main settings window may read raw secrets,
-/// keeping auxiliary windows (capsule / QA etc.) from exposing them by default.
+/// Presence-only metadata for settings. Saved secret values never enter the WebView.
+#[tauri::command]
+pub async fn get_credential_presence(
+    core: CoreState<'_>,
+    window: Window,
+    accounts: Vec<String>,
+    channel_id: String,
+) -> Result<std::collections::BTreeMap<String, bool>, String> {
+    ensure_main_window(&window)?;
+    if accounts.len() > 32 || channel_id.len() > 256 {
+        return Err("invalid credential presence request".into());
+    }
+    let mut present = std::collections::BTreeMap::new();
+    for account in accounts {
+        let value = core.read_credential(credential_key(&account, Some(channel_id.clone()))?)
+            .await.map_err(|_| "Unable to check saved credential".to_string())?;
+        present.insert(account, value.is_some());
+    }
+    Ok(present)
+}
+
 #[tauri::command]
 pub async fn read_credential(
     core: CoreState<'_>,

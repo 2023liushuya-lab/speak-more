@@ -1,5 +1,7 @@
 //! Framework-independent polish, translation, and QA prompt composition.
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::prompts;
 use crate::shared_types::{ChineseScriptPreference, OutputLanguagePreference};
 use crate::types::PolishMode;
@@ -273,6 +275,36 @@ pub(crate) fn compose_polish_prompts_for_input(
     has_prior_turns: bool,
     edit_plan_input: bool,
 ) -> (String, String) {
+    let relevant = select_relevant_hotwords(raw_text, hotwords);
+    compose_polish_prompts_with_hotwords(
+        raw_text,
+        _mode,
+        &relevant,
+        style_system_prompt,
+        working_languages,
+        chinese_script_preference,
+        output_language_preference,
+        front_app,
+        cursor_context,
+        has_prior_turns,
+        edit_plan_input,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compose_polish_prompts_with_hotwords(
+    raw_text: &str,
+    _mode: PolishMode,
+    hotwords: &[String],
+    style_system_prompt: &str,
+    working_languages: &[String],
+    chinese_script_preference: ChineseScriptPreference,
+    output_language_preference: OutputLanguagePreference,
+    front_app: Option<&str>,
+    cursor_context: Option<&str>,
+    has_prior_turns: bool,
+    edit_plan_input: bool,
+) -> (String, String) {
     let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
     if let Some(premise) = context_premise(
         working_languages,
@@ -345,7 +377,8 @@ pub fn assemble_polish_system_prompt(
     cursor_context: Option<&str>,
     has_prior_turns: bool,
 ) -> PolishSystemPromptAssembly {
-    let (effective_system_prompt, _) = compose_polish_prompts(
+    // Preview has no ASR candidate; retain the explicitly supplied dictionary.
+    let (effective_system_prompt, _) = compose_polish_prompts_with_hotwords(
         "",
         PolishMode::Light,
         hotwords,
@@ -356,6 +389,7 @@ pub fn assemble_polish_system_prompt(
         front_app,
         cursor_context,
         has_prior_turns,
+        false,
     );
     let context_premise = context_premise(
         working_languages,
@@ -422,80 +456,88 @@ pub fn compose_qa_system_prompt(
     system_prompt
 }
 
-/// Builds the "hotwords + typo correction" block: agent-style wording that
-/// treats the model as a writing assistant receiving an ASR transcript and
-/// tells it explicitly "the input may contain typos; fix them against this
-/// list plus context".
-///
-/// Replaces the `{{HOTWORDS}}` placeholder in built-in default prompts; when
-/// a user-custom prompt has no placeholder, compose_system_prompt appends
-/// this block at the end as a fallback.
-///
-/// Stays 100% aligned with compose_hotword_block_preview so the Style Pack
-/// settings preview matches the prompt actually sent to the LLM.
-pub fn build_hotword_block(hotwords: &[String]) -> String {
-    let cleaned: Vec<String> = hotwords
-        .iter()
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty())
-        .collect();
-
-    if cleaned.is_empty() {
-        return "# 热词与纠错（系统内置）\n\
-            你接到的转写来自 ASR，可能含错别字 / 同音误识别 / 形近词。\
-            按上下文自动纠回正确字面：常见模式如「跟目录 / 根木鹿」→「根目录」、\
-            「代码厂」→「代码仓」、「编一编」→「编译」、英文短词同音（如 VIP / ZIP）按上下文判断、\
-            带次版本号产品名（GPT-5.6 不省略成 GPT-5）。\
-            人名 / 品牌名 / 含义会变化的词原样保留，不强行改字。"
-            .to_string();
+/// Deterministic LLM-only vocabulary projection. ASR keeps its separate word list.
+/// Count the exact rendered list, including "- " and inter-entry newlines.
+pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> Vec<String> {
+    let raw = raw_text.nfc().collect::<String>().to_ascii_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut selected = Vec::new();
+    let mut chars = 0;
+    for word in hotwords {
+        if selected.len() == 200 {
+            break;
+        }
+        let word: String = word.trim().nfc().collect();
+        if word.is_empty() || word.chars().any(char::is_control) || !seen.insert(word.clone()) {
+            continue;
+        }
+        let needle = word.to_ascii_lowercase();
+        let starts_han = needle.chars().next().is_some_and(is_han);
+        let ends_han = needle.chars().next_back().is_some_and(is_han);
+        let related = raw.match_indices(&needle).any(|(offset, _)| {
+            (starts_han || left_term_boundary(&raw[..offset]))
+                && (ends_han || right_term_boundary(&raw[offset + needle.len()..]))
+        });
+        let cost = word.chars().count() + 2 + usize::from(!selected.is_empty());
+        if related && chars + cost <= 4000 {
+            chars += cost;
+            selected.push(word);
+        }
     }
-
-    let bullets = cleaned
-        .iter()
-        .map(|h| format!("- {}", h))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "# 热词与纠错（系统内置）\n\
-         你接到的转写来自 ASR，可能含错别字。用户希望以下写法在输出中保持准确；\
-         当转写中出现这些词的同音或形近误识别时，优先按上述写法输出，不做无关词的机械替换：\n\
-         {bullets}\n\
-         \n\
-         上面热词的纠偏指令优先于通用规则 2 的「原样保留」——当转写词是热词的同音 / 形近误识别\
-         （例：转写出「VIP」而热词里有「ZIP」），就按热词写法输出，不要因为它看起来像英文专有名词\
-         或中英混输而保留误识别结果。\n\
-         \n\
-         转写中其它 ASR 错别字按上下文自动纠回正确字面：常见模式如「跟目录 / 根木鹿」→「根目录」、\
-         英文短词同音（如 VIP / ZIP）按上下文判断、带次版本号产品名（GPT-5.6 不省略成 GPT-5）。\
-         人名 / 品牌名 / 含义会变化的词原样保留。",
-        bullets = bullets
-    )
+    selected
 }
 
-/// System prompt composition: first replaces the `{{HOTWORDS}}` placeholder
-/// in built-in default prompts with the actual hotword block. Fallback for
-/// user-custom prompts without the placeholder:
-/// - hotwords non-empty -> append the hotword block at the end (historical
-///   prompts still get hotwords)
-/// - hotwords empty -> append nothing (the user owns their prompt; no forced
-///   injection)
+fn is_han(ch: char) -> bool {
+    matches!(ch as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF)
+}
+fn technical_word_char(ch: char) -> bool {
+    !is_han(ch) && (ch.is_alphanumeric() || matches!(ch, '_' | '+' | '#'))
+}
+fn left_term_boundary(before: &str) -> bool {
+    let mut chars = before.chars().rev();
+    match chars.next() {
+        Some(ch) if technical_word_char(ch) => false,
+        Some('.' | '@') => false,
+        Some('-' | '/') => !chars.next().is_some_and(technical_word_char),
+        _ => true,
+    }
+}
+fn right_term_boundary(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        Some(ch) if technical_word_char(ch) => false,
+        // A sentence-ending dot is a delimiter; a dot within React.js is not.
+        Some('.' | '-' | '/' | '@') => !chars.next().is_some_and(technical_word_char),
+        _ => true,
+    }
+}
+
+/// Dictionary data for the user's explicit placeholder. The editable Prompt
+/// owns correction rules; an empty relevant dictionary contributes no examples
+/// or hidden instructions. Preview and requests use this same representation.
+pub fn build_hotword_block(hotwords: &[String]) -> String {
+    hotwords
+        .iter()
+        .map(|word| word.trim())
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("- {word}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Replace only the exact user-authorized placeholder. No placeholder means
+/// no implicit dictionary injection; every other byte of the prompt is retained.
 pub fn compose_system_prompt(style_system_prompt: &str, hotwords: &[String]) -> String {
-    let base = style_system_prompt.trim_end();
-    if base.contains(crate::style_packs::HOTWORDS_PLACEHOLDER) {
-        let block = build_hotword_block(hotwords);
-        return base.replace(crate::style_packs::HOTWORDS_PLACEHOLDER, &block);
-    }
-    let has_hotwords = hotwords.iter().any(|h| !h.trim().is_empty());
-    if !has_hotwords {
-        return base.to_string();
-    }
-    format!("{}\n\n{}", base, build_hotword_block(hotwords))
+    style_system_prompt.replace(
+        crate::style_packs::HOTWORDS_PLACEHOLDER,
+        &build_hotword_block(hotwords),
+    )
 }
 
 pub fn compose_hotword_block_preview(hotwords: &[String]) -> String {
     // The Style Pack settings preview uses the exact same text as the system
     // prompt, avoiding "one thing in settings, another sent to the LLM".
-    // Returns a plain typo-correction guide when hotwords are empty.
+    // An empty dictionary contributes an empty block.
     build_hotword_block(hotwords)
 }
 
@@ -557,5 +599,156 @@ mod translation_stream_tests {
         assert!(user.contains("<draft>"));
         assert!(user.contains("<instruction>"));
         assert!(user.contains(prompts::voice_edit_injection_defense()));
+    }
+}
+
+#[cfg(test)]
+mod literal_placeholder_tests {
+    use super::*;
+    #[test]
+    fn hotword_placeholder_is_only_the_dictionary_data_not_hidden_rules() {
+        assert_eq!(build_hotword_block(&[]), "");
+        assert_eq!(
+            build_hotword_block(&[" Codex ".into(), "Open AI".into()]),
+            "- Codex\n- Open AI"
+        );
+    }
+    #[test]
+    fn missing_hotwords_placeholder_preserves_user_prompt_exactly() {
+        let source = "用户规则 {{OTHER}}\n  ";
+        assert_eq!(compose_system_prompt(source, &["Codex".into()]), source);
+    }
+    #[test]
+    fn only_exact_hotwords_placeholders_are_replaced() {
+        let source = "{{HOTWORDS}} / {{ HOTWORDS }} / {{OTHER}} / {{HOTWORDS}}\n";
+        let block = build_hotword_block(&["Codex".into()]);
+        assert_eq!(
+            compose_system_prompt(source, &["Codex".into()]),
+            format!("{block} / {{{{ HOTWORDS }}}} / {{{{OTHER}}}} / {block}\n")
+        );
+    }
+}
+
+#[cfg(test)]
+mod relevant_hotword_tests {
+    use super::*;
+
+    fn request_block(raw: &str, words: &[String]) -> String {
+        let (system, _) = compose_polish_prompts(
+            raw,
+            PolishMode::Structured,
+            words,
+            "{{HOTWORDS}}",
+            &[],
+            ChineseScriptPreference::Auto,
+            OutputLanguagePreference::Auto,
+            None,
+            None,
+            false,
+        );
+        system
+            .strip_suffix(&format!("\n\n{}", prompts::polish_injection_defense()))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn ten_thousand_dictionary_terms_send_only_related_terms_in_stable_order() {
+        let words: Vec<_> = (0..10_000).map(|i| format!("term{i:05}")).collect();
+        assert_eq!(
+            request_block("TERM09999 and term00007", &words),
+            "- term00007\n- term09999"
+        );
+        assert_eq!(request_block("unrelated spoken words", &words), "");
+        assert_eq!(request_block("", &words), "");
+    }
+
+    #[test]
+    fn relevance_uses_nfc_ascii_case_and_complete_technical_terms_or_chinese_substrings() {
+        let words = [
+            " GitHub ",
+            "github",
+            "git",
+            "C",
+            "C++",
+            ".NET",
+            "NET",
+            "React",
+            "React.js",
+            "Cafe\u{301}",
+            "Café",
+            "火山引擎",
+            "山引",
+            "没说过",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            request_block(
+                "用github、C++、.net、React.js 和 Café，连接火山引擎。",
+                &words
+            ),
+            "- GitHub\n- github\n- C++\n- .NET\n- React.js\n- Café\n- 火山引擎\n- 山引"
+        );
+        assert_eq!(
+            request_block("GitHubber C++17 NETwork foo.NET React.jsExtra", &words),
+            ""
+        );
+        assert_eq!(
+            request_block("GitHub. C++.", &words),
+            "- GitHub\n- github\n- C++"
+        );
+    }
+
+    #[test]
+    fn request_hotword_block_caps_entries_and_counts_separators_in_character_budget() {
+        let words: Vec<_> = (0..210).map(|i| format!("term{i:05}")).collect();
+        let block = request_block(&words.join(" "), &words);
+        assert_eq!(block.lines().count(), 200);
+        assert!(block.ends_with("term00199"));
+        let mut long: Vec<_> = (0..39)
+            .map(|i| format!("z{i:03}{}", "x".repeat(94)))
+            .collect();
+        long.push(format!("last{}", "y".repeat(55)));
+        long.push("extra".into());
+        let block = request_block(&long.join(" "), &long);
+        assert_eq!(block.chars().count(), 4000);
+        assert_eq!(block.lines().count(), 40);
+        assert!(block.ends_with(&long[39]));
+        assert!(!block.contains("extra"));
+        // Skip a term that cannot fit whole; a later short related term still fits.
+        let mut overlong = vec!["a".repeat(4000)];
+        overlong.push("short".into());
+        assert_eq!(request_block(&overlong.join(" "), &overlong), "- short");
+    }
+
+    #[test]
+    fn preview_and_literal_placeholder_contract_remain_independent_of_an_asr_input() {
+        let words = vec!["Codex".into(), "未出现".into()];
+        let preview = assemble_polish_system_prompt(
+            "A{{HOTWORDS}} {{OTHER}}",
+            &words,
+            &[],
+            ChineseScriptPreference::Auto,
+            OutputLanguagePreference::Auto,
+            None,
+            None,
+            false,
+        );
+        assert!(preview
+            .effective_system_prompt
+            .starts_with("A- Codex\n- 未出现 {{OTHER}}"));
+        let (system, _) = compose_polish_prompts(
+            "Codex",
+            PolishMode::Structured,
+            &words,
+            "unchanged {{OTHER}}",
+            &[],
+            ChineseScriptPreference::Auto,
+            OutputLanguagePreference::Auto,
+            None,
+            None,
+            false,
+        );
+        assert!(system.starts_with("unchanged {{OTHER}}\n\n"));
     }
 }

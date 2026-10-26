@@ -14,18 +14,16 @@ use openless_core::{
     HostAction, HostActions, InsertOutcome, InsertWriteResult, PendingAudioCapture,
     RecordingArchive, RecordingProgressSink, SessionId, TextInserter as CoreTextInserter,
     TextInsertionSession, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptOutput,
-    TranscriptionEngine, TranscriptionSession,
-    VoiceActivationCommand, VoiceActivationConfig, VoiceActivationError, VoiceActivationPhase,
-    VoiceActivationSignal, VoiceActivationStopReason, VoiceCommandRecognizer,
-    VoiceDictationHandoff, VoiceDictationHandoffRequest,
+    TranscriptionEngine, TranscriptionSession, VoiceActivationCommand, VoiceActivationConfig,
+    VoiceActivationError, VoiceActivationPhase, VoiceActivationSignal, VoiceActivationStopReason,
+    VoiceCommandRecognizer, VoiceDictationHandoff, VoiceDictationHandoffRequest,
 };
 use parking_lot::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::recorder::{
     warm_capture_hub, AudioConsumer as LegacyAudioConsumer, AudioConsumerFanout, Recorder,
-    RecorderError,
-    StagedRecorder, WarmActiveCapture, WarmCaptureHub, WarmStagedRecorder,
+    RecorderError, StagedRecorder, WarmActiveCapture, WarmCaptureHub, WarmStagedRecorder,
     STAGED_CAPTURE_MAX_BYTES,
 };
 
@@ -111,7 +109,9 @@ pub(crate) fn backend_dependencies(
         // File-only, idempotent retirement. Do this before Core migrates old roots.
         if let Some(store) = &model_store {
             let mut roots = vec![store.models_root_dir()];
-            if let Ok(root) = crate::persistence::default_models_root() { roots.push(root); }
+            if let Ok(root) = crate::persistence::default_models_root() {
+                roots.push(root);
+            }
             roots.sort();
             roots.dedup();
             for root in roots {
@@ -120,9 +120,8 @@ pub(crate) fn backend_dependencies(
                 }
             }
         }
-        if let Err(error) = crate::persistence::CredentialsVault::retire_macos_local_asr() {
-            log::error!("[local-asr-retirement] credential migration will retry: {error}");
-        }
+        // Credential retirement runs after Core has bound the sync gate and the Host
+        // has created its window; starting it here can race bind_sync_gate's lock.
     }
     let credential_store: Arc<dyn openless_core::CredentialStore> = Arc::new(
         crate::commands::SystemCredentialStore::new(model_store.clone()),
@@ -154,54 +153,61 @@ pub(crate) fn backend_dependencies(
             },
         );
     }
-    let local_asr_runtime = Arc::new(TauriLocalAsrRuntimeAdapter::new(native_asr_dependencies.clone()));
+    let local_asr_runtime = Arc::new(TauriLocalAsrRuntimeAdapter::new(
+        native_asr_dependencies.clone(),
+    ));
     let transcription = Arc::new(openless_core::TranscriptionRouter::default());
-    let experimental_asr = model_store.as_ref().filter(|_| cfg!(target_os = "macos")).and_then(|store| {
-        let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new();
-        let path = crate::persistence::data_dir()
-            .ok()?
-            .join("experimental-asr.json");
-        let service = match openless_core::experimental_asr::ExperimentalAsrService::new(
-            Arc::clone(store),
-            Arc::clone(&credential_store),
-            runtime.clone(),
-            Arc::clone(&task_spawner),
-            path,
-        ) {
-            Ok(service) => service,
-            Err(error) => {
-                log::error!("[experimental-asr] cannot load settings: {error}");
-                return None;
-            }
-        };
-        let engine: Arc<dyn TranscriptionEngine> = Arc::new(
-            crate::asr::local::experimental::ExperimentalTranscriptionEngine {
-                models: Arc::clone(&service),
-                runtime,
-            },
-        );
-        for model in openless_core::experimental_asr::ExperimentalAsrModel::ALL {
-            transcription
-                .register(model.provider_type(), Arc::clone(&engine))
-                .expect("experimental provider ID");
-        }
-        let channel_backend = Arc::clone(&backend);
-        service.set_channel_change_handler(Arc::new(move || {
-            let backend = channel_backend
-                .lock()
-                .as_ref()
-                .and_then(std::sync::Weak::upgrade);
-            Box::pin(async move {
-                if let Some(backend) = backend {
-                    if let Err(error) = backend.refresh_and_publish_credentials().await {
-                        log::warn!("[experimental-asr] credential status refresh failed: {error}");
-                    }
+    let experimental_asr = model_store
+        .as_ref()
+        .filter(|_| cfg!(target_os = "macos"))
+        .and_then(|store| {
+            let runtime = crate::asr::local::experimental::ExperimentalNativeRuntime::new();
+            let path = crate::persistence::data_dir()
+                .ok()?
+                .join("experimental-asr.json");
+            let service = match openless_core::experimental_asr::ExperimentalAsrService::new(
+                Arc::clone(store),
+                Arc::clone(&credential_store),
+                runtime.clone(),
+                Arc::clone(&task_spawner),
+                path,
+            ) {
+                Ok(service) => service,
+                Err(error) => {
+                    log::error!("[experimental-asr] cannot load settings: {error}");
+                    return None;
                 }
-            })
-        }));
-        service.resume();
-        Some(service)
-    });
+            };
+            let engine: Arc<dyn TranscriptionEngine> = Arc::new(
+                crate::asr::local::experimental::ExperimentalTranscriptionEngine {
+                    models: Arc::clone(&service),
+                    runtime,
+                },
+            );
+            for model in openless_core::experimental_asr::ExperimentalAsrModel::ALL {
+                transcription
+                    .register(model.provider_type(), Arc::clone(&engine))
+                    .expect("experimental provider ID");
+            }
+            let channel_backend = Arc::clone(&backend);
+            service.set_channel_change_handler(Arc::new(move || {
+                let backend = channel_backend
+                    .lock()
+                    .as_ref()
+                    .and_then(std::sync::Weak::upgrade);
+                Box::pin(async move {
+                    if let Some(backend) = backend {
+                        if let Err(error) = backend.refresh_and_publish_credentials().await {
+                            log::warn!(
+                                "[experimental-asr] credential status refresh failed: {error}"
+                            );
+                        }
+                    }
+                })
+            }));
+            service.resume();
+            Some(service)
+        });
     let production_asr: Arc<dyn TranscriptionEngine> = Arc::new(
         openless_core::SharedCloudTranscriptionEngine::with_task_spawner(
             Arc::clone(&credential_store),
@@ -254,6 +260,13 @@ pub(crate) fn backend_dependencies(
         polisher
             .register(*provider_type, Arc::clone(&production_polisher))
             .expect("built-in LLM provider ids are non-empty");
+    }
+    let local_cli: Arc<dyn TextPolisher> =
+        Arc::new(openless_core::local_cli::LocalCliTextPolisher::default());
+    for provider_type in openless_core::local_cli::LOCAL_CLI_PROVIDER_TYPES {
+        polisher
+            .register(*provider_type, Arc::clone(&local_cli))
+            .expect("local CLI provider ids are non-empty");
     }
     let polisher: Arc<dyn TextPolisher> = polisher;
     let auxiliary_transcription: Arc<dyn TranscriptionEngine> = transcription.clone();
@@ -749,9 +762,12 @@ impl openless_core::ModelRuntimeAdapter for TauriLocalAsrRuntimeAdapter {
                             )
                         })
                 }
-                openless_core::LocalAsrRuntime::Generic => return Err(BackendError::new(
-                    BackendErrorCode::Unsupported, "Legacy local ASR has been retired",
-                )),
+                openless_core::LocalAsrRuntime::Generic => {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Unsupported,
+                        "Legacy local ASR has been retired",
+                    ))
+                }
             }?;
             let _ = model_dir;
             Ok(loaded)
@@ -922,9 +938,7 @@ async fn test_foundry_model(
     let audio_ms = samples.len() as u64 * 1_000 / 16_000;
     let pcm = samples
         .iter()
-        .flat_map(|sample| {
-            ((*sample * 32_768.0).clamp(-32_768.0, 32_767.0) as i16).to_le_bytes()
-        })
+        .flat_map(|sample| ((*sample * 32_768.0).clamp(-32_768.0, 32_767.0) as i16).to_le_bytes())
         .collect::<Vec<_>>();
     let model_id = target.model_id().to_string();
 
@@ -984,9 +998,7 @@ async fn test_sherpa_model(
     let audio_ms = samples.len() as u64 * 1_000 / 16_000;
     let pcm = samples
         .iter()
-        .flat_map(|sample| {
-            ((*sample * 32_768.0).clamp(-32_768.0, 32_767.0) as i16).to_le_bytes()
-        })
+        .flat_map(|sample| ((*sample * 32_768.0).clamp(-32_768.0, 32_767.0) as i16).to_le_bytes())
         .collect::<Vec<_>>();
     let model_id = target.model_id().to_string();
 
@@ -1718,8 +1730,9 @@ fn map_voice_activation_recorder_error(error: RecorderError) -> VoiceActivationE
         RecorderError::NoInputDevice => {
             VoiceActivationError::Runtime("no microphone input device detected".into())
         }
-        RecorderError::EngineFailed(message)
-            if message.to_ascii_lowercase().contains("busy") => VoiceActivationError::MicBusy,
+        RecorderError::EngineFailed(message) if message.to_ascii_lowercase().contains("busy") => {
+            VoiceActivationError::MicBusy
+        }
         RecorderError::EngineFailed(message) => VoiceActivationError::Runtime(message),
     }
 }
@@ -1817,10 +1830,15 @@ impl VoiceActivationEmitter {
             let text = state.text.clone();
             let matched = state.recognizer.observe(&text, self.command);
             // [DEBUG-VOICE-1003] P4 / H2,H3: no transcript content or phrases.
-            crate::recorder::voice_diagnostic("P4", &["H2", "H3"], "command_match", "observed",
+            crate::recorder::voice_diagnostic(
+                "P4",
+                &["H2", "H3"],
+                "command_match",
+                "observed",
                 serde_json::json!({"matched": matched.is_some(), "bound": bound_session_id.is_some(),
                     "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" },
-                    "count": text.chars().count(), "new_segment": is_new_segment, "delta": is_delta}));
+                    "count": text.chars().count(), "new_segment": is_new_segment, "delta": is_delta}),
+            );
             if self.command == VoiceActivationCommand::Finish && bound_session_id.is_none() {
                 state.pending_finish = true;
                 state.pending_finish_match |= matched.is_some();
@@ -1833,11 +1851,9 @@ impl VoiceActivationEmitter {
             state.pending_finish = false;
             state.pending_finish_match = false;
             match self.command {
-                VoiceActivationCommand::Wake => {
-                    VoiceActivationSignal::WakeDetected {
-                        activation_generation: self.generation,
-                    }
-                }
+                VoiceActivationCommand::Wake => VoiceActivationSignal::WakeDetected {
+                    activation_generation: self.generation,
+                },
                 VoiceActivationCommand::Finish => VoiceActivationSignal::FinishDetected {
                     activation_generation: self.generation,
                     session_id: bound_session_id.expect("finish session was checked above"),
@@ -1845,14 +1861,30 @@ impl VoiceActivationEmitter {
             }
         };
         let _ = self.sink.publish(signal.clone());
-        if let Some(backend) = self.backend.lock().as_ref().and_then(std::sync::Weak::upgrade) {
+        if let Some(backend) = self
+            .backend
+            .lock()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        {
             // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-            crate::recorder::voice_diagnostic("P6", &["H3"], "command_dispatch", "entered",
+            crate::recorder::voice_diagnostic(
+                "P6",
+                &["H3"],
+                "command_dispatch",
+                "entered",
                 serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
                     "present": backend.snapshot().dictation.session_id.is_some(),
-                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}));
+                    "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
+            );
             backend.handle_voice_activation_signal(signal);
-            crate::recorder::voice_diagnostic("P6", &["H3"], "command_dispatch", "returned", serde_json::json!({}));
+            crate::recorder::voice_diagnostic(
+                "P6",
+                &["H3"],
+                "command_dispatch",
+                "returned",
+                serde_json::json!({}),
+            );
         }
     }
 
@@ -1885,14 +1917,30 @@ impl VoiceActivationEmitter {
                 session_id,
             };
             let _ = self.sink.publish(signal.clone());
-            if let Some(backend) = self.backend.lock().as_ref().and_then(std::sync::Weak::upgrade) {
+            if let Some(backend) = self
+                .backend
+                .lock()
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            {
                 // [DEBUG-VOICE-1003] P6 / H3: dispatch guard facts, without identifiers.
-                crate::recorder::voice_diagnostic("P6", &["H3"], "command_dispatch", "entered",
+                crate::recorder::voice_diagnostic(
+                    "P6",
+                    &["H3"],
+                    "command_dispatch",
+                    "entered",
                     serde_json::json!({"current": backend.voice_activation_generation_is_current(self.generation),
                         "present": backend.snapshot().dictation.session_id.is_some(),
-                        "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}));
+                        "mode": if self.command == VoiceActivationCommand::Wake { "wake" } else { "finish" }}),
+                );
                 backend.handle_voice_activation_signal(signal);
-                crate::recorder::voice_diagnostic("P6", &["H3"], "command_dispatch", "returned", serde_json::json!({}));
+                crate::recorder::voice_diagnostic(
+                    "P6",
+                    &["H3"],
+                    "command_dispatch",
+                    "returned",
+                    serde_json::json!({}),
+                );
             }
         } else if !text.is_empty() {
             self.observe(text, false, false);
@@ -1937,7 +1985,10 @@ impl openless_core::VoiceActivationRuntime for TauriVoiceActivationRuntime {
         &self,
         config: VoiceActivationConfig,
         sink: Arc<dyn openless_core::VoiceActivationSink>,
-    ) -> BoxFuture<'static, Result<Box<dyn openless_core::VoiceActivationHandle>, VoiceActivationError>> {
+    ) -> BoxFuture<
+        'static,
+        Result<Box<dyn openless_core::VoiceActivationHandle>, VoiceActivationError>,
+    > {
         let app = Arc::clone(&self.app);
         let backend = Arc::clone(&self.backend);
         let sherpa = Arc::clone(&self.sherpa);
@@ -2163,11 +2214,7 @@ impl openless_core::VoiceActivationHandle for TauriVoiceActivationHandle {
                     "voice activation generation is stale".into(),
                 ));
             }
-            if !warm_hub.set_activation_consumer_for_generation(
-                requested_generation,
-                None,
-                false,
-            ) {
+            if !warm_hub.set_activation_consumer_for_generation(requested_generation, None, false) {
                 drop(staged);
                 return Err(VoiceActivationError::Runtime(
                     "voice activation generation is stale".into(),
@@ -2430,13 +2477,12 @@ impl TranscriptionEngine for TauriNativeTranscriptionEngine {
         Box::pin(async move {
             let provider_type = context.asr.provider_type.as_str();
             let generation = current_generation.fetch_add(1, Ordering::AcqRel) + 1;
-            let release_runtime = if provider_type
-                == openless_core::LocalAsrRuntime::Foundry.provider_id()
-            {
-                NativeStartReleaseRuntime::Foundry(Arc::clone(&foundry))
-            } else {
-                NativeStartReleaseRuntime::Sherpa(Arc::clone(&sherpa))
-            };
+            let release_runtime =
+                if provider_type == openless_core::LocalAsrRuntime::Foundry.provider_id() {
+                    NativeStartReleaseRuntime::Foundry(Arc::clone(&foundry))
+                } else {
+                    NativeStartReleaseRuntime::Sherpa(Arc::clone(&sherpa))
+                };
             let mut start_release_guard = NativeStartReleaseGuard::new(
                 release_runtime,
                 keep_loaded_secs,
@@ -2444,132 +2490,131 @@ impl TranscriptionEngine for TauriNativeTranscriptionEngine {
                 Arc::clone(&current_generation),
             );
             #[cfg(local_asr_sherpa)]
-            let (kind, label_model) = if provider_type
-                == openless_core::LocalAsrRuntime::Foundry.provider_id()
-            {
-                let model = context
-                    .asr
-                    .model
-                    .clone()
-                    .filter(|model| {
-                        openless_core::LocalAsrTarget::parse(
-                            openless_core::LocalAsrRuntime::Foundry,
-                            model,
-                        )
-                        .is_ok()
-                    })
-                    .unwrap_or_else(|| {
-                        openless_core::LocalAsrRuntime::Foundry
-                            .default_model()
-                            .to_string()
-                    });
-                (
-                    TauriNativeTranscriptionSessionKind::Foundry {
-                        // Foundry is never registered off Windows (see backend_dependencies);
-                        // the non-Windows constructor only keeps this branch compiling there.
-                        #[cfg(target_os = "windows")]
-                        provider: Arc::new(crate::asr::local::FoundryLocalWhisperAsr::new(
-                            Arc::clone(&foundry),
-                            model.clone(),
-                            context
-                                .asr
-                                .runtime
-                                .clone()
-                                .unwrap_or_else(|| "auto".to_string()),
-                            context.asr.language.clone(),
-                        )),
-                        #[cfg(not(target_os = "windows"))]
-                        provider: Arc::new(crate::asr::local::FoundryLocalWhisperAsr::new(
-                            model.clone(),
-                            context.asr.language.clone(),
-                        )),
-                        runtime: foundry,
-                    },
-                    Some(model),
-                )
-            } else if matches!(provider_type, "sherpa-onnx-local" | "sherpa-onnx") {
-                let model = context
-                    .asr
-                    .model
-                    .clone()
-                    .filter(|model| {
-                        openless_core::LocalAsrTarget::parse(
-                            openless_core::LocalAsrRuntime::SherpaOnnx,
-                            model,
-                        )
-                        .is_ok()
-                    })
-                    .unwrap_or_else(|| {
-                        openless_core::LocalAsrRuntime::SherpaOnnx
-                            .default_model()
-                            .to_string()
-                    });
-                let token_sink = Arc::clone(&partials);
-                let token_offset = Arc::new(AtomicU64::new(0));
-                let segment_start = Arc::new(AtomicU64::new(0));
-                let handler_offset = Arc::clone(&token_offset);
-                let handler_segment_start = Arc::clone(&segment_start);
-                let token_handler = Arc::new(
-                    move |emission: crate::asr::local::sherpa_runtime::SherpaTokenEmission| {
-                        let text_len = emission.text.chars().count() as u64;
-                        let offset = if emission.is_new_segment {
-                            let offset = handler_offset.load(Ordering::Acquire);
-                            handler_segment_start.store(offset, Ordering::Release);
-                            handler_offset.fetch_add(text_len, Ordering::AcqRel)
-                        } else if emission.is_delta {
-                            handler_offset.fetch_add(text_len, Ordering::AcqRel)
-                        } else {
-                            let offset = handler_segment_start.load(Ordering::Acquire);
-                            handler_offset.store(offset + text_len, Ordering::Release);
-                            offset
-                        };
-                        if let Err(error) = token_sink.publish(TextStreamChunk {
-                            text: emission.text,
-                            offset,
-                        }) {
-                            log::warn!("[core-adapter] publish sherpa partial failed: {error}");
-                        }
-                    },
-                );
-                let target = openless_core::LocalAsrTarget::parse(
-                    openless_core::LocalAsrRuntime::SherpaOnnx,
-                    model.clone(),
-                )?;
-                let store = model_store.as_ref().ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::Unsupported,
-                        "Core model store is unavailable",
+            let (kind, label_model) =
+                if provider_type == openless_core::LocalAsrRuntime::Foundry.provider_id() {
+                    let model = context
+                        .asr
+                        .model
+                        .clone()
+                        .filter(|model| {
+                            openless_core::LocalAsrTarget::parse(
+                                openless_core::LocalAsrRuntime::Foundry,
+                                model,
+                            )
+                            .is_ok()
+                        })
+                        .unwrap_or_else(|| {
+                            openless_core::LocalAsrRuntime::Foundry
+                                .default_model()
+                                .to_string()
+                        });
+                    (
+                        TauriNativeTranscriptionSessionKind::Foundry {
+                            // Foundry is never registered off Windows (see backend_dependencies);
+                            // the non-Windows constructor only keeps this branch compiling there.
+                            #[cfg(target_os = "windows")]
+                            provider: Arc::new(crate::asr::local::FoundryLocalWhisperAsr::new(
+                                Arc::clone(&foundry),
+                                model.clone(),
+                                context
+                                    .asr
+                                    .runtime
+                                    .clone()
+                                    .unwrap_or_else(|| "auto".to_string()),
+                                context.asr.language.clone(),
+                            )),
+                            #[cfg(not(target_os = "windows"))]
+                            provider: Arc::new(crate::asr::local::FoundryLocalWhisperAsr::new(
+                                model.clone(),
+                                context.asr.language.clone(),
+                            )),
+                            runtime: foundry,
+                        },
+                        Some(model),
                     )
-                })?;
-                if !store.is_installed(&target)? {
+                } else if matches!(provider_type, "sherpa-onnx-local" | "sherpa-onnx") {
+                    let model = context
+                        .asr
+                        .model
+                        .clone()
+                        .filter(|model| {
+                            openless_core::LocalAsrTarget::parse(
+                                openless_core::LocalAsrRuntime::SherpaOnnx,
+                                model,
+                            )
+                            .is_ok()
+                        })
+                        .unwrap_or_else(|| {
+                            openless_core::LocalAsrRuntime::SherpaOnnx
+                                .default_model()
+                                .to_string()
+                        });
+                    let token_sink = Arc::clone(&partials);
+                    let token_offset = Arc::new(AtomicU64::new(0));
+                    let segment_start = Arc::new(AtomicU64::new(0));
+                    let handler_offset = Arc::clone(&token_offset);
+                    let handler_segment_start = Arc::clone(&segment_start);
+                    let token_handler = Arc::new(
+                        move |emission: crate::asr::local::sherpa_runtime::SherpaTokenEmission| {
+                            let text_len = emission.text.chars().count() as u64;
+                            let offset = if emission.is_new_segment {
+                                let offset = handler_offset.load(Ordering::Acquire);
+                                handler_segment_start.store(offset, Ordering::Release);
+                                handler_offset.fetch_add(text_len, Ordering::AcqRel)
+                            } else if emission.is_delta {
+                                handler_offset.fetch_add(text_len, Ordering::AcqRel)
+                            } else {
+                                let offset = handler_segment_start.load(Ordering::Acquire);
+                                handler_offset.store(offset + text_len, Ordering::Release);
+                                offset
+                            };
+                            if let Err(error) = token_sink.publish(TextStreamChunk {
+                                text: emission.text,
+                                offset,
+                            }) {
+                                log::warn!("[core-adapter] publish sherpa partial failed: {error}");
+                            }
+                        },
+                    );
+                    let target = openless_core::LocalAsrTarget::parse(
+                        openless_core::LocalAsrRuntime::SherpaOnnx,
+                        model.clone(),
+                    )?;
+                    let store = model_store.as_ref().ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorCode::Unsupported,
+                            "Core model store is unavailable",
+                        )
+                    })?;
+                    if !store.is_installed(&target)? {
+                        return Err(BackendError::new(
+                            BackendErrorCode::InvalidState,
+                            "Sherpa model is not downloaded",
+                        ));
+                    }
+                    let model_dir = store.runtime_model_dir(&target)?;
+                    let provider = crate::asr::local::SherpaOnnxAsr::new_for_model(
+                        Arc::clone(&sherpa),
+                        model.clone(),
+                        model_dir,
+                        context.asr.language.clone(),
+                        Some(token_handler),
+                    )
+                    .await
+                    .map_err(map_native_asr_error)?;
+                    (
+                        TauriNativeTranscriptionSessionKind::Sherpa {
+                            provider: Arc::new(provider),
+                            runtime: sherpa,
+                        },
+                        Some(model),
+                    )
+                } else {
                     return Err(BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Sherpa model is not downloaded",
+                        BackendErrorCode::Unsupported,
+                        format!("native ASR provider is unavailable: {provider_type}"),
                     ));
-                }
-                let model_dir = store.runtime_model_dir(&target)?;
-                let provider = crate::asr::local::SherpaOnnxAsr::new_for_model(
-                    Arc::clone(&sherpa),
-                    model.clone(),
-                    model_dir,
-                    context.asr.language.clone(),
-                    Some(token_handler),
-                )
-                .await
-                .map_err(map_native_asr_error)?;
-                (
-                    TauriNativeTranscriptionSessionKind::Sherpa {
-                        provider: Arc::new(provider),
-                        runtime: sherpa,
-                    },
-                    Some(model),
-                )
-            } else {
-                return Err(BackendError::new(
-                    BackendErrorCode::Unsupported,
-                    format!("native ASR provider is unavailable: {provider_type}"),
-                ));
-            };
+                };
 
             #[cfg(local_asr_sherpa)]
             let _ = partials;
@@ -2801,7 +2846,13 @@ fn schedule_foundry_release(
 ) {
     // Foundry only runs on Windows; elsewhere there is never a loaded Foundry model to release.
     #[cfg(not(target_os = "windows"))]
-    let _ = (runtime, recovery, keep_loaded_secs, generation, current_generation);
+    let _ = (
+        runtime,
+        recovery,
+        keep_loaded_secs,
+        generation,
+        current_generation,
+    );
     #[cfg(target_os = "windows")]
     tauri::async_runtime::spawn(async move {
         if current_generation.load(Ordering::Acquire) != generation {
@@ -3018,7 +3069,8 @@ impl TauriStagedCapture {
                                     AudioConsumerFanout::new(vec![
                                         Arc::clone(&fallback_consumer),
                                         finish,
-                                    ]) as Arc<dyn LegacyAudioConsumer>
+                                    ])
+                                        as Arc<dyn LegacyAudioConsumer>
                                 })
                                 .unwrap_or(fallback_consumer),
                             fallback_level_handler,
@@ -3842,6 +3894,8 @@ pub(crate) struct TauriTextInserter {
     app: AppHandleSlot,
     backend: BackendSlot,
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
+    #[cfg(target_os = "macos")]
+    macos_target: Option<crate::host_document::NativeDictationTarget>,
     #[cfg(target_os = "windows")]
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     #[cfg(target_os = "windows")]
@@ -3878,6 +3932,8 @@ impl TauriTextInserter {
             app,
             backend,
             insertion_target: None,
+            #[cfg(target_os = "macos")]
+            macos_target: None,
             #[cfg(target_os = "windows")]
             ime_target: None,
             #[cfg(target_os = "windows")]
@@ -4043,6 +4099,11 @@ impl CoreTextInserter for TauriTextInserter {
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
+                #[cfg(target_os = "macos")]
+                macos_target: crate::host_document::capture_dictation_target(
+                    insertion_target.clone(),
+                )
+                .ok(),
                 #[cfg(target_os = "windows")]
                 ime_target,
                 ..self.clone()
@@ -4059,6 +4120,8 @@ impl CoreTextInserter for TauriTextInserter {
         let app = Arc::clone(&self.app);
         let backend = Arc::clone(&self.backend);
         let insertion_target = self.insertion_target.clone();
+        #[cfg(target_os = "macos")]
+        let macos_target = self.macos_target.clone();
         #[cfg(target_os = "windows")]
         let ime_target = self
             .ime_target
@@ -4073,60 +4136,22 @@ impl CoreTextInserter for TauriTextInserter {
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
             #[cfg(target_os = "macos")]
-            let (app_handle, mut previous_input_source, streaming_ready) = {
-                let app_handle = app.lock().clone().ok_or_else(|| {
-                    BackendError::new(
-                        BackendErrorCode::InvalidState,
-                        "Tauri AppHandle is not bound yet",
-                    )
-                })?;
-                let (previous, streaming_ready) = prepare_streaming_input_source(
-                    context.uses_llm_polisher()
-                        && openless_core::streaming_insert::streaming_insert_eligible(
-                        context.insertion.streaming,
-                        context.polish.translation_active,
-                        context.polish.chinese_script_preference
-                            == openless_core::shared_types::ChineseScriptPreference::Traditional,
-                        false,
-                    ),
-                    || crate::unicode_keystroke::switch_to_ascii(&app_handle),
+            let app_handle = app.lock().clone().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "Tauri AppHandle is not bound yet",
                 )
-                .await;
-                (app_handle, previous, streaming_ready)
-            };
+            })?;
+            // Product dictation commits once after processing. Never stream into a
+            // control while the user can still edit it or switch focus.
+            #[cfg(target_os = "macos")]
+            let previous_input_source = None;
+            #[cfg(target_os = "macos")]
+            let streaming_ready = false;
+            #[cfg(target_os = "macos")]
+            let streaming_worker = None;
             #[cfg(target_os = "macos")]
             let cancel_requested = Arc::new(AtomicBool::new(false));
-            #[cfg(target_os = "macos")]
-            let streaming_worker = if streaming_ready {
-                let (previous, worker) = start_worker_restoring_on_error(
-                    previous_input_source,
-                    || {
-                        crate::macos_streaming_input::MacStreamingInput::spawn(
-                            insertion_target.clone(),
-                            context.insertion.macos_newline_mode,
-                            Arc::clone(&cancel_requested),
-                        )
-                    },
-                    |previous| {
-                        let app_handle = &app_handle;
-                        async move {
-                            crate::unicode_keystroke::restore_input_source(app_handle, previous)
-                                .await
-                                .map_err(|error| {
-                                    BackendError::new(BackendErrorCode::Platform, error.to_string())
-                                })
-                        }
-                    },
-                )
-                .await?;
-                previous_input_source = previous;
-                // Keep ABC asserted for every batch: reactivating the target
-                // can make macOS re-apply the document's CJK input source.
-                crate::unicode_keystroke::set_streaming_ascii_guard(Some(app_handle.clone()));
-                Some(worker)
-            } else {
-                None
-            };
             #[cfg(not(target_os = "macos"))]
             let _ = app;
             let session = Arc::new(TauriTextInsertionSession {
@@ -4134,6 +4159,8 @@ impl CoreTextInserter for TauriTextInserter {
                 backend,
                 context,
                 insertion_target,
+                #[cfg(target_os = "macos")]
+                macos_target,
                 finished: Arc::new(AtomicBool::new(false)),
                 #[cfg(target_os = "windows")]
                 windows_ime,
@@ -4164,7 +4191,9 @@ impl CoreTextInserter for TauriTextInserter {
                 // DLL also validates the captured focus handle at dispatch time, so a focus change
                 // during the IPC round-trip cannot prime a different document.
                 if let Err(error) = session.restore_insertion_target() {
-                    log::warn!("[core-adapter] could not reactivate TSF composition target: {error}");
+                    log::warn!(
+                        "[core-adapter] could not reactivate TSF composition target: {error}"
+                    );
                 } else if let Err(error) = session.update_composition_text(String::new()).await {
                     log::warn!("[core-adapter] could not prime TSF composition context: {error}");
                 } else {
@@ -4188,6 +4217,8 @@ struct TauriTextInsertionSession {
     backend: BackendSlot,
     context: Arc<DictationContext>,
     insertion_target: crate::selection::SelectionInsertionTarget,
+    #[cfg(target_os = "macos")]
+    macos_target: Option<crate::host_document::NativeDictationTarget>,
     finished: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
@@ -4363,11 +4394,9 @@ impl TauriTextInsertionSession {
                         .target_unavailable(),
                 ))
             }
-            Err(error) => {
-                Ok(WindowsCompositionSubmitResult::DefiniteFailure(
-                    BackendError::new(BackendErrorCode::Platform, error.to_string()),
-                ))
-            }
+            Err(error) => Ok(WindowsCompositionSubmitResult::DefiniteFailure(
+                BackendError::new(BackendErrorCode::Platform, error.to_string()),
+            )),
         }
     }
 
@@ -4377,10 +4406,7 @@ impl TauriTextInsertionSession {
         op: crate::windows_ime_protocol::ImeSubmitOp,
         text: String,
     ) -> Result<crate::types::InsertStatus, BackendError> {
-        match self
-            .submit_composition_outcome(op, text, false)
-            .await?
-        {
+        match self.submit_composition_outcome(op, text, false).await? {
             WindowsCompositionSubmitResult::Status(status) => Ok(status),
             WindowsCompositionSubmitResult::NotDispatched => Ok(crate::types::InsertStatus::Failed),
             WindowsCompositionSubmitResult::CompositionConflict(error) => Err(error),
@@ -4417,7 +4443,9 @@ impl TauriTextInsertionSession {
                     self.composition.succeeded.store(false, Ordering::Release);
                     self.composition.broken.store(false, Ordering::Release);
                     self.composition.conflicted.store(false, Ordering::Release);
-                    self.composition.cleanup_required.store(false, Ordering::Release);
+                    self.composition
+                        .cleanup_required
+                        .store(false, Ordering::Release);
                     return Ok(());
                 }
                 Ok(WindowsCompositionSubmitResult::Status(_)) => {
@@ -4557,14 +4585,18 @@ impl TauriTextInsertionSession {
     }
 
     fn restore_insertion_target(&self) -> Result<(), BackendError> {
-        crate::selection::reactivate_selection_insertion_target(&self.insertion_target)
-            .then_some(())
-            .ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorCode::Platform,
-                    "original text insertion target is unavailable",
-                )
-            })
+        #[cfg(target_os = "macos")]
+        let current =
+            crate::selection::selection_insertion_target_is_current(&self.insertion_target);
+        #[cfg(not(target_os = "macos"))]
+        let current =
+            crate::selection::reactivate_selection_insertion_target(&self.insertion_target);
+        current.then_some(()).ok_or_else(|| {
+            BackendError::new(
+                BackendErrorCode::Platform,
+                "original text insertion target is unavailable",
+            )
+        })
     }
 
     async fn write_chunk(&self, text: String) -> Result<InsertWriteResult, BackendError> {
@@ -4716,7 +4748,7 @@ impl TauriTextInsertionSession {
                             op: crate::windows_ime_protocol::ImeSubmitOp::Commit,
                             composition_owner: 0,
                             composition_process_id: composition_process_instance_id(),
-            allow_same_process_fallback: false,
+                            allow_same_process_fallback: false,
                         };
                         match self.windows_ime.submit(request).await {
                             Ok(status) => break status,
@@ -4739,7 +4771,9 @@ impl TauriTextInsertionSession {
                             }
                             Err(error) if error.is_composition_recovery_required() => {
                                 if recovered {
-                                    self.composition.cleanup_required.store(true, Ordering::Release);
+                                    self.composition
+                                        .cleanup_required
+                                        .store(true, Ordering::Release);
                                     self.composition.conflicted.store(true, Ordering::Release);
                                     return Err(BackendError::new(
                                         BackendErrorCode::Platform,
@@ -4748,7 +4782,9 @@ impl TauriTextInsertionSession {
                                 }
                                 // Cancel the prior process's context, reactivate the captured
                                 // target, and retry this same plain commit exactly once.
-                                self.composition.cleanup_required.store(true, Ordering::Release);
+                                self.composition
+                                    .cleanup_required
+                                    .store(true, Ordering::Release);
                                 self.clear_composition(true).await?;
                                 if let Err(error) = self.restore_insertion_target() {
                                     if self.context.insertion.allow_non_tsf_fallback {
@@ -4816,7 +4852,38 @@ impl TauriTextInsertionSession {
                 self.context.insertion.android_insert_strategy,
             ));
         }
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        #[cfg(target_os = "macos")]
+        {
+            let target = self.macos_target.clone().ok_or_else(|| {
+                BackendError::new(BackendErrorCode::Platform, "无法确认原输入位置，已保留结果，请手动复制。")
+            })?;
+            let restore = self.context.insertion.restore_clipboard_after_paste;
+            let shortcut = self.context.insertion.paste_shortcut;
+            let cancelled = Arc::clone(&self.cancel_requested);
+            return tauri::async_runtime::spawn_blocking(move || {
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "dictation insertion cancelled",
+                    ));
+                }
+                crate::host_document::apply_dictation_target(&target, &text, |still_current| {
+                    crate::insertion::TextInserter::new().insert_guarded(
+                        &text,
+                        restore,
+                        shortcut,
+                        || !cancelled.load(Ordering::Acquire) && still_current(),
+                    )
+                })
+                .map_err(|_| BackendError::new(BackendErrorCode::Platform, "输入位置已变化或无法确认，已保留结果，请手动复制。"))
+                .and_then(map_insert_status)
+            })
+            .await
+            .map_err(|error| {
+                BackendError::new(BackendErrorCode::OutcomeUnknown, error.to_string())
+            })?;
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
         {
             let restore = self.context.insertion.restore_clipboard_after_paste;
             let shortcut = self.context.insertion.paste_shortcut;
@@ -4836,6 +4903,15 @@ impl TauriTextInsertionSession {
     }
 
     async fn copy_fallback(&self, text: String) -> Result<InsertOutcome, BackendError> {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = text;
+            return Err(BackendError::new(
+                BackendErrorCode::Platform,
+                "未自动填入，已保留结果，请在菜单栏或历史页手动复制。",
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
         tauri::async_runtime::spawn_blocking(move || {
             map_insert_status(crate::insertion::TextInserter::new().copy_fallback(&text))
         })
@@ -5633,12 +5709,10 @@ mod tests {
     async fn windows_preload_requires_the_requested_model_to_be_prepared() {
         use openless_core::{LocalAsrRuntime, LocalAsrTarget, ModelRuntimeAdapter};
 
-        let adapter = TauriLocalAsrRuntimeAdapter::new(
-            TauriNativeAsrDependencies::new(
-                Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
-                Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
-            ),
-        );
+        let adapter = TauriLocalAsrRuntimeAdapter::new(TauriNativeAsrDependencies::new(
+            Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
+            Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
+        ));
         // This is the production adapter's real unprepared state; a standalone preload call must
         // not fake success nor claim the whole Windows runtime Unsupported. The test does not
         // download/load device models.
@@ -5657,12 +5731,10 @@ mod tests {
     async fn windows_scheduled_release_invalidation_is_runtime_scoped() {
         use openless_core::{LocalAsrRuntime, ModelRuntimeAdapter};
 
-        let adapter = TauriLocalAsrRuntimeAdapter::new(
-            TauriNativeAsrDependencies::new(
-                Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
-                Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
-            ),
-        );
+        let adapter = TauriLocalAsrRuntimeAdapter::new(TauriNativeAsrDependencies::new(
+            Arc::new(crate::asr::local::FoundryLocalRuntime::new()),
+            Arc::new(crate::asr::local::SherpaOnnxRuntime::new()),
+        ));
         let stale_foundry_generation = adapter.native.foundry_generation.load(Ordering::Acquire);
         adapter.invalidate_scheduled_release(LocalAsrRuntime::Foundry);
         assert_eq!(adapter.native.foundry_generation.load(Ordering::Acquire), 1);
@@ -5709,10 +5781,20 @@ mod tests {
         use openless_core::{LocalAsrRuntime, LocalAsrTarget, ModelRuntimeAdapter};
         let adapter = TauriLocalAsrRuntimeAdapter::new(TauriNativeAsrDependencies::new());
         let target = LocalAsrTarget::parse(LocalAsrRuntime::Generic, "qwen3-asr-0.6b").unwrap();
-        let error = adapter.prepare(target.clone(), openless_core::FoundryRuntimeSource::Auto,
-            PathBuf::new(), Arc::new(|_| {})).await.unwrap_err();
+        let error = adapter
+            .prepare(
+                target.clone(),
+                openless_core::FoundryRuntimeSource::Auto,
+                PathBuf::new(),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Unsupported);
-        let error = adapter.preload(target, PathBuf::new(), "local-qwen3-c".into()).await.unwrap_err();
+        let error = adapter
+            .preload(target, PathBuf::new(), "local-qwen3-c".into())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, BackendErrorCode::Unsupported);
     }
 

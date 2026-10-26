@@ -131,8 +131,8 @@ assertEqual(
     volcengineConfigured: false,
     arkConfigured: false,
   }),
-  true,
-  'multimodal mode only requires the omni model',
+  false,
+  'retired omni-only configuration is not a usable product setup',
 );
 
 assertEqual(
@@ -146,6 +146,6 @@ assertEqual(
     volcengineConfigured: true,
     arkConfigured: true,
   }),
-  false,
-  'multimodal mode ignores traditional ASR/LLM readiness',
+  true,
+  'product setup always checks the ASR and LLM pair',
 );

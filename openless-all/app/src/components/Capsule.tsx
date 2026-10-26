@@ -1,18 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { detectOS, type OS } from './WindowChrome';
-import { warmUpSiriShaders } from './SiriGL';
 import { useReducedMotion } from '../lib/motion';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { DEFAULT_CAPSULE_EXIT_MS, OpenLessPill } from './OpenLessCapsule';
-import { CapsuleTranscriptRail, CapsuleTranslationBadge } from './LiveTranscriptPill';
+import { CapsuleTranscriptRail } from './LiveTranscriptPill';
 import { capsuleTranscriptFontSize, visibleCapsuleTranscript } from '../lib/capsuleTranscript';
 import { getSettings } from '../lib/ipc/settings';
 import { cancelDictation, setCapsuleTranscriptVisible, stopDictation } from '../lib/ipc/dictation';
 import {
   getCapsuleHostMetrics,
   getCapsulePillMetrics,
-  getClassicCapsuleGeometry,
   getCapsuleTranscriptRailHeight,
   parseCapsuleStyle,
 } from '../lib/capsuleLayout';
@@ -181,6 +179,7 @@ function SelectionPolishNotice({ state, message }: SelectionPolishNoticeProps) {
 interface ClassicCapsuleProps {
   os: OS;
   state: CapsuleState;
+  committing: boolean;
   level: number;
   insertedChars: number;
   message?: string;
@@ -195,93 +194,50 @@ interface ClassicCapsuleProps {
 }
 
 /**
- * Classic pill + "translating" badge (matching 1.3.14). Cancel/confirm call the
- * dictation commands directly (the capsule window never takes focus, so button
- * interaction only appears while recording).
+ * Borderless product recorder. Call native dictation commands without activating
+ * the overlay, leaving keyboard focus with the original input target.
  */
 function ClassicCapsule({
   os,
   state,
+  committing,
   level,
   insertedChars,
   message,
-  transcript,
-  transcriptFontSize = 14,
-  transcriptVisible = false,
-  transcriptInSameWindow = true,
   operating,
   translation,
   leaving,
   warming,
 }: ClassicCapsuleProps) {
-  const hostMetrics = getCapsuleHostMetrics(os, false, 'classic');
   const onCancel = useCallback(() => {
     void cancelDictation();
   }, []);
   const onConfirm = useCallback(() => {
     void stopDictation();
   }, []);
-  const liveText = transcript?.trim() ?? '';
-  const classicGeometry = getClassicCapsuleGeometry(
-    os,
-    transcriptVisible || Boolean(liveText),
-    translation,
-    transcriptInSameWindow,
-  );
-
   return (
-    <>
-      {/* "Translating" badge — two nested layers:
-          the outer layer only does absolute positioning + horizontal centering
-          (translateX(-50%)) with no animation; the inner layer only does vertical
-          shift + fade. This avoids conflicting with translateX(-50%) and avoids
-          keyframe vs inline transform overrides causing visual jumps. */}
-      {/* The language picker belongs to the interactive capsule, even when
-          Windows puts the transcript in a separate click-through rail. */}
-      <div
-        style={{
-          position: 'absolute',
-          left: '50%',
-          bottom: classicGeometry.badgeBottomOffset,
-          transform: 'translateX(-50%)',
-          pointerEvents: 'none',
-        }}
-      >
-        <CapsuleTranslationBadge visible={translation && state === 'recording' && !leaving} />
-      </div>
-      <div className="ol-classic-capsule-stack">
-        {liveText && (
-          <CapsuleTranscriptRail
-            text={liveText}
-            fontSize={transcriptFontSize}
-            tone="frost"
-            stageWidth={hostMetrics.width}
-            maxWidth={hostMetrics.width - 16}
-            height={getCapsuleTranscriptRailHeight('classic')}
-          />
-        )}
-        <OpenLessPill
-          os={os}
-          state={state}
-          level={level}
-          insertedChars={insertedChars}
-          message={message}
-          operating={operating}
-          translation={translation}
-          leaving={leaving}
-          warming={warming}
-          onCancel={onCancel}
-          onConfirm={onConfirm}
-        />
-      </div>
-    </>
+    <div className="ol-classic-capsule-stack">
+      <OpenLessPill
+        os={os}
+        state={state}
+        committing={committing}
+        level={level}
+        insertedChars={insertedChars}
+        message={message}
+        operating={operating}
+        translation={translation}
+        leaving={leaving}
+        warming={warming}
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+      />
+    </div>
   );
 }
 
 // Must stay in sync with the @keyframes capsule-out duration — otherwise the timer
 // unmounts before the animation ends and the user sees it cut off mid-flight. Both
 // The spectral renderer exits in 520ms; the default capsule contracts in 180ms.
-const EXIT_ANIM_MS_SIRI = 520;
 const EXIT_ANIM_MS_CLASSIC = DEFAULT_CAPSULE_EXIT_MS;
 
 // Average capsule warm→ready duration (ms), driving the predicted pace of the entry
@@ -362,6 +318,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const reducedMotion = useReducedMotion();
   const metrics = getCapsulePillMetrics(os);
   const [state, setState] = useState<CapsuleState>(preview.state);
+  const [committing, setCommitting] = useState(false);
   const [level, setLevel] = useState<number>(preview.level);
   const [message, setMessage] = useState<string | undefined>(preview.message);
   const [localAsrText, setLocalAsrText] = useState('');
@@ -383,7 +340,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   // first show also renders correctly.
   const [capsuleStyle, setCapsuleStyle] = useState<CapsuleStyle>(preview.style);
   const stylePreferenceReadyRef = useRef(false);
-  const isClassic = capsuleStyle === 'classic';
+  // All product dictation uses the PRD borderless recorder, including legacy style preferences.
+  const isClassic = true;
   // Windows keeps the transcript in the dedicated capsule-rail HWND. The browser
   // preview and other platforms continue rendering the sibling rail in this tree.
   const splitTranscriptRail = isTauri && os === 'win';
@@ -414,8 +372,8 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const [lastVisibleMessage, setLastVisibleMessage] = useState<string | undefined>(preview.message);
   // Exit duration follows the style; the leaving effect deliberately depends only on
   // state, so read the latest value through the ref.
-  const exitMsRef = useRef(capsuleStyle === 'siri' ? EXIT_ANIM_MS_SIRI : EXIT_ANIM_MS_CLASSIC);
-  exitMsRef.current = capsuleStyle === 'siri' ? EXIT_ANIM_MS_SIRI : EXIT_ANIM_MS_CLASSIC;
+  const exitMsRef = useRef(EXIT_ANIM_MS_CLASSIC);
+  exitMsRef.current = EXIT_ANIM_MS_CLASSIC;
   const exitMs = exitMsRef.current;
   // Vocab suggestion card. Uses its own event channel, not the session state machine —
   // that machine carries Esc capture, Space attachment, multi-monitor positioning, and
@@ -426,19 +384,6 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   const [insertFallback, setInsertFallback] = useState<InsertFallbackCardPayload | null>(null);
   const hostMetrics = getCapsuleHostMetrics(os, translation, capsuleStyle);
   const badgeBottom = Math.round(metrics.height * 0.73);
-
-  // Warm up the shader compile cache while idle so the first hotkey press doesn't
-  // compile on the spot (perceived response latency).
-  useEffect(() => {
-    const idle = (window as Window & { requestIdleCallback?: (cb: () => void) => number })
-      .requestIdleCallback;
-    if (idle) {
-      idle(() => warmUpSiriShaders());
-      return;
-    }
-    const timer = setTimeout(() => warmUpSiriShaders(), 1200);
-    return () => clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -473,6 +418,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           console.info('[capsule] first capsule:state received in webview, state=', p.state);
         }
         setState(p.state);
+        setCommitting(p.committing === true);
         setLevel(p.level ?? 0);
         setMessage(p.message ?? undefined);
         const previous = capsuleStateRef.current;
@@ -801,6 +747,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           <ClassicCapsule
             os={os}
             state={renderedState}
+            committing={committing}
             level={leaving ? 0 : level}
             insertedChars={insertedCharsRef.current}
             message={renderedMessage}

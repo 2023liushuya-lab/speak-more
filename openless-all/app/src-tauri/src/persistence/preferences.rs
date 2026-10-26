@@ -16,17 +16,18 @@ impl PreferencesStore {
         ensure_dir(&directory)?;
         let inner = openless_core::PreferencesStore::open(directory.join(PREFERENCES_FILE))
             .context("open preferences store")?;
+        inner.bind_host_projection(crate::product_isolation::project_preferences)
+            .context("bind product preferences policy")?;
         Ok(Self {
             inner: Arc::new(inner),
         })
     }
 
     pub(crate) fn new_fallback() -> Self {
-        Self {
-            inner: Arc::new(openless_core::PreferencesStore::fallback(
-                fallback_store_path("openless_prefs_fallback.json"),
-            )),
-        }
+        let inner = openless_core::PreferencesStore::fallback(fallback_store_path("openless_prefs_fallback.json"));
+        inner.bind_host_projection(crate::product_isolation::project_preferences)
+            .expect("fresh fallback store accepts Host policy");
+        Self { inner: Arc::new(inner) }
     }
 
     pub(crate) fn core(&self) -> Arc<openless_core::PreferencesStore> {

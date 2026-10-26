@@ -180,6 +180,16 @@ impl Fixture {
     async fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("openless-target-{}", SessionId::new()));
         let credentials = Arc::new(DelayedCredentials::default());
+        // The product requires a configured polish service even when a fixture
+        // engine supplies its output; keep this target-order test past that gate.
+        credentials.write(
+            CredentialKey::new(
+                openless_core::credentials::CredentialNamespace::Llm,
+                Some("ark".into()),
+                openless_core::credentials::LLM_API_KEY_ACCOUNT,
+            ).unwrap(),
+            SecretValue::new("fixture-key"),
+        ).await.unwrap();
         let focus = Arc::new(Mutex::new(Focus {
             current: "A",
             captured: Vec::new(),

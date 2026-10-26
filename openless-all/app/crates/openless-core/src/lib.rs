@@ -39,6 +39,8 @@ pub mod events;
 pub mod experimental_asr;
 pub mod external_audio;
 pub mod history;
+pub mod temporary_results;
+pub mod github_private_sync;
 pub mod host_document;
 mod hotkey_interpreter;
 pub mod language_catalog;
@@ -46,6 +48,7 @@ mod less_computer;
 pub mod llm_gemini;
 pub mod llm_protocol;
 pub mod local_migration_bundle;
+pub mod local_cli;
 mod marketplace;
 pub mod model_store;
 pub mod net;
@@ -401,3 +404,5 @@ pub use voice_edit_session::{
 pub mod ime_cloud;
 pub mod ime_dictionary;
 pub mod preference_patch;
+
+pub use voice_session::ConfigurationMutationLease;

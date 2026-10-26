@@ -8,6 +8,7 @@ use openless_core::{
 #[derive(Clone, Debug, Default)]
 pub(super) struct CapsuleSnapshotState {
     pub(super) payload: Option<CapsulePayload>,
+    pub(super) committing_session_id: Option<String>,
     pub(super) payload_revision: u64,
     pub(super) pending_payload_revision: Option<u64>,
     // QA and Less Computer claim the transcript only after their existing
@@ -68,6 +69,18 @@ fn payload_matches_backend_event(payload: &CapsulePayload, event: &BackendEventK
 }
 
 impl CapsuleSnapshotState {
+    pub(super) fn committing_for(&self, payload: &CapsulePayload) -> bool {
+        !payload.selection_polish
+            && matches!(
+                payload.state,
+                CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
+            )
+            && self
+                .committing_session_id
+                .as_ref()
+                .is_some_and(|id| payload.session_id.as_ref() == Some(id))
+    }
+
     pub(super) fn commit_capsule_payload(
         &mut self,
         payload: &CapsulePayload,
@@ -119,6 +132,16 @@ impl CapsuleSnapshotState {
             return;
         }
         let event_session = event.session_id.map(|session| session.to_string());
+        if let BackendEventKind::DictationStateChanged(state) = &event.kind {
+            snapshot.committing_session_id = if state.phase == DictationPhase::Inserting {
+                state
+                    .session_id
+                    .map(|id| id.to_string())
+                    .or(event_session.clone())
+            } else {
+                None
+            };
+        }
         let pending_session_id = match &event.kind {
             BackendEventKind::QaLevel(_)
             | BackendEventKind::QaState(_)
@@ -248,6 +271,35 @@ mod tests {
         CapsuleStyle, DictationStateSnapshot, LessComputerEvent, LessComputerEventKind,
         LessComputerVoicePhase, QaRecordingLevel, QaStateEvent, QaStateKind, SessionId,
     };
+
+    #[test]
+    fn commit_flag_tracks_backend_inserting_and_cannot_disable_a_successor() {
+        let mut snapshot = CapsuleSnapshotState::default();
+        let first = SessionId::new();
+        let second = SessionId::new();
+        for (sequence, phase, id, expected) in [
+            (1, DictationPhase::Polishing, first, false),
+            (2, DictationPhase::Inserting, first, true),
+            (3, DictationPhase::Starting, second, false),
+        ] {
+            snapshot.record_backend_event(&BackendEvent {
+                sequence,
+                session_id: Some(id),
+                kind: BackendEventKind::DictationStateChanged(DictationStateSnapshot {
+                    phase,
+                    session_id: Some(id),
+                    ..Default::default()
+                }),
+            });
+            assert_eq!(
+                snapshot.committing_for(&payload(id, CapsuleState::Polishing)),
+                expected
+            );
+            assert!(!snapshot.committing_for(&payload(SessionId::new(), CapsuleState::Polishing)));
+            assert!(!snapshot.committing_for(&payload(id, CapsuleState::Done)));
+            assert!(!snapshot.committing_for(&payload(id, CapsuleState::Error)));
+        }
+    }
 
     fn payload(session_id: SessionId, state: CapsuleState) -> CapsulePayload {
         CapsulePayload {

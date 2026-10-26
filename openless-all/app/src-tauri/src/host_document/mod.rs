@@ -31,6 +31,8 @@
 //! reuses the same focus/permission gates and reads only the selection range, never the
 //! host document body.
 
+#[cfg(any(target_os = "macos", test))]
+mod dictation_guard;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
@@ -60,6 +62,23 @@ pub const DEFAULT_BUDGET_CHARS: usize = 600;
 /// Hard upper bound for all cursor-context reads, including the debug command. Keeping this
 /// bounded also makes conversions to UIA's signed `maxLength`/move-count parameters safe.
 pub const MAX_BUDGET_CHARS: usize = 4_000;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::DictationTarget as NativeDictationTarget;
+#[cfg(target_os = "macos")]
+pub(crate) fn capture_dictation_target(
+    target: crate::selection::SelectionInsertionTarget,
+) -> Result<NativeDictationTarget, String> {
+    macos::capture_dictation_target(target)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_dictation_target(
+    target: &NativeDictationTarget,
+    text: &str,
+    insert: impl FnOnce(&dyn Fn() -> bool) -> crate::types::InsertStatus,
+) -> Result<crate::types::InsertStatus, String> {
+    macos::apply_dictation_target(target, text, insert)
+}
 
 /// The original control and its complete text, captured before the edit panel takes focus.
 #[derive(Debug, Clone)]

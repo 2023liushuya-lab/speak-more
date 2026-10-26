@@ -662,11 +662,34 @@ pub struct ModelCard {
     pub description: String,
 }
 
+fn model_available_space(path: &Path) -> Result<u64, BackendError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| invalid("model path contains a null byte"))?;
+        let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        // statvfs only fills the supplied buffer; the CString lives through the call.
+        if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+            return Err(platform_error(std::io::Error::last_os_error()));
+        }
+        let stats = unsafe { stats.assume_init() };
+        Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    }
+    #[cfg(not(unix))]
+    {
+        // This product targets macOS. Preserve other hosts' existing download behavior.
+        let _ = path;
+        Ok(u64::MAX)
+    }
+}
+
 pub struct ModelStore {
     config: ModelStoreConfig,
     models_root_dir: Arc<std::sync::RwLock<PathBuf>>,
     catalog: ModelCatalog,
     transport: Arc<dyn ModelTransport>,
+    available_space: Arc<dyn Fn(&Path) -> Result<u64, BackendError> + Send + Sync>,
     progress: Arc<std::sync::RwLock<Option<Arc<dyn DownloadProgressSink>>>>,
     progress_clock: Arc<Mutex<HashMap<LocalAsrTarget, u64>>>,
     active_downloads: Arc<Mutex<HashMap<LocalAsrTarget, Arc<AtomicBool>>>>,
@@ -688,6 +711,7 @@ impl ModelStore {
             models_root_dir,
             catalog: ModelCatalog::standard(),
             transport,
+            available_space: Arc::new(model_available_space),
             progress: Arc::new(std::sync::RwLock::new(None)),
             progress_clock: Arc::new(Mutex::new(HashMap::new())),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
@@ -1476,6 +1500,26 @@ impl ModelStore {
         }
         let root = self.models_root_dir();
         std::fs::create_dir_all(&root).map_err(platform_error)?;
+        // Reserve the complete payload plus an equally sized staging allowance
+        // and filesystem/metadata headroom before making any network request.
+        // This is conservative for resumed partials and is not a disk reservation:
+        // later writes still propagate ENOSPC if another process fills the disk.
+        let required = manifest
+            .total_bytes
+            .checked_mul(2)
+            .and_then(|bytes| bytes.checked_add(64 * 1024 * 1024))
+            .ok_or_else(|| invalid("model disk budget overflowed"))?;
+        let available = (self.available_space)(&root)?;
+        if available < required {
+            return Err(BackendError::new(
+                BackendErrorCode::Platform,
+                format!(
+                    "磁盘空间不足：下载与校验至少需要 {} MB，可用 {} MB。请清理空间后重试。",
+                    required.div_ceil(1024 * 1024),
+                    available / (1024 * 1024),
+                ),
+            ));
+        }
         let staging = root.join(staging_dir_name(&manifest.target));
         std::fs::create_dir_all(&staging).map_err(platform_error)?;
         let mut partial = restore_partial_index(&staging, &manifest)?;
@@ -3446,6 +3490,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_rejects_insufficient_disk_before_network_or_staging() {
+        // Full model plus an equally sized staging allowance and 64MiB headroom.
+        let required = 2 * 4 + 64 * 1024 * 1024;
+        for free in [0, required - 1, required] {
+            let root =
+                std::env::temp_dir().join(format!("openless-model-space-{}", uuid::Uuid::new_v4()));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut store = ModelStore::with_transport(
+                ModelStoreConfig::new(root.clone()).unwrap(),
+                Arc::new(FakeTransport {
+                    calls: calls.clone(),
+                    body: b"test".to_vec(),
+                    ignore_range: false,
+                }),
+            );
+            store.available_space = Arc::new(move |_| Ok(free));
+            let target = LocalAsrTarget::parse(LocalAsrRuntime::Generic, "qwen3-asr-0.6b").unwrap();
+            let manifest = ModelManifest::new(
+                target.clone(),
+                "org/demo",
+                vec![ModelFile {
+                    path: "weights.bin".into(),
+                    url: "https://example.test/weights.bin".into(),
+                    size_bytes: 4,
+                    sha256: Some(hex::encode(Sha256::digest(b"test"))),
+                }],
+            )
+            .unwrap();
+            let result = store.download(manifest).await;
+            if free < required {
+                let error = result.unwrap_err();
+                assert!(error.message.contains("磁盘空间不足"));
+                assert_eq!(calls.load(Ordering::Relaxed), 0);
+                assert!(!root.join(staging_dir_name(&target)).exists());
+                assert!(!store.is_installed(&target).unwrap());
+            } else {
+                assert!(result.unwrap().ready);
+                assert_eq!(calls.load(Ordering::Relaxed), 1);
+            }
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    #[tokio::test]
     async fn download_resumes_ranges_and_writes_ready_sentinel() {
         let root =
             std::env::temp_dir().join(format!("openless-model-store-{}", uuid::Uuid::new_v4()));
@@ -3491,8 +3579,10 @@ mod tests {
 
     #[tokio::test]
     async fn sherpa_download_creates_runtime_parent_before_commit() {
-        let root =
-            std::env::temp_dir().join(format!("openless-sherpa-model-store-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "openless-sherpa-model-store-{}",
+            uuid::Uuid::new_v4()
+        ));
         let body = b"0123456789".to_vec();
         let transport = Arc::new(FakeTransport {
             calls: Arc::new(AtomicUsize::new(0)),

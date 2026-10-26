@@ -1,5 +1,9 @@
 import { PRODUCT_NAME } from '../lib/brand';
 import { MouthMark } from './MouthMark';
+import type { PromptEditorHandle } from '../pages/PromptEditor';
+import { GitHubSync } from '../pages/product/GitHubSync';
+import { getCapsuleSnapshot } from '../lib/ipc/dictation';
+import { isTauriNow } from '../lib/ipc/shared';
 // Main window shell: sidebar navigation, page switching, mobile panels, and the
 // settings modal. Pages share preference state; business reads/writes go to Core via typed IPC.
 
@@ -23,7 +27,6 @@ import { AudioCueListener } from './AudioCue';
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((m) => ({ default: m.SettingsModal })),
 );
-import { CloudSyncSetupPrompt } from './CloudSyncSetupPrompt';
 import { Overview } from '../pages/Overview';
 const History = lazy(() => import('../pages/History').then((m) => ({ default: m.History })));
 const Vocab = lazy(() => import('../pages/Vocab').then((m) => ({ default: m.Vocab })));
@@ -132,33 +135,76 @@ function FloatingShellBody({
     settingsOpen,
     setSettingsOpen,
   } = useAppState(normalizeProductTab(initialTab), initialSettings);
-  const [settingsInitialSection, setSettingsInitialSection] = useState<
-    SettingsSectionId | undefined
-  >();
   const [providerPromptOpen, setProviderPromptOpen] = useState(false);
   const [hotkeyModePromptOpen, setHotkeyModePromptOpen] = useState(false);
-  const settingsMount = useExitMount(settingsOpen);
   const providerPromptMount = useExitMount(providerPromptOpen);
   const hotkeyPromptMount = useExitMount(hotkeyModePromptOpen);
   const [moreOpen, setMoreOpen] = useState(false);
   const [styleOpen, setStyleOpen] = useState(false);
   const shellRef = useRef<HTMLDivElement>(null);
 
-  // The dialog records and moves focus before its background becomes inert.
-  useEffect(() => {
-    if (shellRef.current) shellRef.current.inert = settingsMount.mounted;
-  }, [settingsMount.mounted]);
-
   const pageRef = useRef<HTMLDivElement>(null);
+  const promptEditor = useRef<PromptEditorHandle>(null);
   const [promptDirty, setPromptDirty] = useState(false);
   const [promptSaving, setPromptSaving] = useState(false);
-  const setCurrentTab = (tab: AppTab) => {
+  const [modelBusy, setModelBusy] = useState(false);
+  const setCurrentTab = async (tab: AppTab) => {
     const next = normalizeProductTab(tab);
-    if (next === currentTab || promptSaving) return;
-    if (promptDirty && !window.confirm('Prompt 尚未保存，确定放弃编辑并离开？')) return;
+    if ((next === currentTab && !settingsOpen) || promptSaving) return;
+    if (promptDirty && !(await promptEditor.current?.requestLeave())) return;
     setPromptDirty(false);
+    setSettingsOpen(false);
     setCurrentTabRaw(next);
   };
+  useEffect(() => {
+    if (!isTauriNow()) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(async ({listen}) => {
+      const update = (state: string) => { if (!cancelled) setModelBusy(!['idle','hidden','done','cancelled','error','success'].includes(state)); };
+      unlisten = await listen<{state:string}>('capsule:state', event => update(event.payload.state));
+      if (cancelled) { unlisten(); return; }
+      const frame = await getCapsuleSnapshot();
+      if (frame) update(frame.state);
+    });
+    return () => { cancelled = true; unlisten?.(); };
+  }, []);
+  useEffect(() => {
+    if (!isTauriNow()) return;
+    void import('@tauri-apps/api/core').then(({invoke}) => invoke('set_prompt_close_guard', {dirty:(currentTab === 'style' && !settingsOpen) || promptDirty || promptSaving}));
+  }, [currentTab, settingsOpen, promptDirty, promptSaving]);
+  useEffect(() => {
+    if (!isTauriNow()) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(async ({listen}) => {
+      off = await listen('product:close-requested', async () => {
+        if (disposed) return;
+        if (await promptEditor.current?.requestLeave()) {
+          const {invoke} = await import('@tauri-apps/api/core');
+          await invoke('complete_product_window_close');
+        }
+      });
+      if (disposed) off();
+    });
+    return () => { disposed = true; off?.(); };
+  }, []);
+  useEffect(() => {
+    if (!isTauriNow()) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void import('@tauri-apps/api/event').then(async ({listen}) => {
+      off = await listen<number>('product:exit-requested', async ({payload:count}) => {
+        if (disposed) return;
+        if (promptEditor.current && !(await promptEditor.current.requestLeave())) return;
+        if (count > 0 && !window.confirm(`还有 ${count} 条仅保存在内存中的待处理结果。退出后会丢失，仍要退出吗？`)) return;
+        const {invoke} = await import('@tauri-apps/api/core');
+        await invoke('confirm_product_exit');
+      });
+      if (disposed) off();
+    });
+    return () => { disposed = true; off?.(); };
+  }, []);
   const displayTab = usePageTransition(currentTab, pageRef, mobile);
 
   // Already applied before React mounts; no first-frame scale jump.
@@ -202,7 +248,7 @@ function FloatingShellBody({
           PROVIDER_SETUP_PROMPT_DEFERRED_KEY,
         );
         if (!cancelled && shouldShowProviderSetupPrompt(credentials, promptDeferredValue)) {
-          setProviderPromptOpen(true);
+          setSettingsOpen(true);
         }
       } catch (error) {
         // A locked/unavailable credential store is not an unconfigured provider.
@@ -218,7 +264,7 @@ function FloatingShellBody({
     const acknowledgedValue = window.localStorage.getItem(HOTKEY_MODE_MIGRATION_ACK_KEY);
     const deferredValue = window.sessionStorage.getItem(HOTKEY_MODE_MIGRATION_DEFERRED_KEY);
     if (shouldShowHotkeyModeMigrationPrompt(acknowledgedValue, deferredValue)) {
-      setHotkeyModePromptOpen(true);
+      window.localStorage.setItem(HOTKEY_MODE_MIGRATION_ACK_KEY, '1');
     }
   }, []);
 
@@ -237,14 +283,16 @@ function FloatingShellBody({
   };
 
   const openSettings = useCallback(
-    (section?: SettingsSectionId) => {
+    async (section?: SettingsSectionId) => {
       if (promptSaving) return;
-      setSettingsInitialSection(section);
+      if (promptDirty && !(await promptEditor.current?.requestLeave())) return;
+      setPromptDirty(false);
+      void section;
       setSettingsOpen(true);
       setMoreOpen(false);
       setStyleOpen(false);
     },
-    [promptSaving, setSettingsOpen],
+    [promptDirty, promptSaving, setSettingsOpen],
   );
 
   // Platform-appropriate settings shortcut.
@@ -288,6 +336,7 @@ function FloatingShellBody({
         background: 'var(--ol-app-shell-bg)',
       }}
     >
+      {!isTauriNow() && <div role="note" style={{padding:'6px 16px',fontSize:12,color:'var(--ol-ink-3)',borderBottom:'1px solid var(--ol-border)'}}>浏览器预览：服务、权限和历史使用模拟数据，请在桌面应用中配置和录音。</div>}
       {mobile && (
         <div
           ref={(element) => {
@@ -533,7 +582,7 @@ function FloatingShellBody({
                     when the page content overflows
                   - height:100% pages (History's two columns): 100% resolves against the
                     wrapper's fixed height so each column's own overflow:auto can scroll */}
-            <div
+            {settingsOpen ? <Suspense fallback={<PageSkeleton rows={5}/>}><SettingsModal os={os} modelBusy={modelBusy} accountSync={<GitHubSync/>} onEditPrompt={() => { void setCurrentTab('style'); }} onClose={() => setSettingsOpen(false)}/></Suspense> : <div
               ref={pageRef}
               key={displayTab}
               data-ol-page={displayTab}
@@ -586,7 +635,7 @@ function FloatingShellBody({
                     }}
                   >
                     {displayTab === 'style' ? (
-                      <PromptEditor onDirtyChange={setPromptDirty} onBusyChange={setPromptSaving} />
+                      <PromptEditor ref={promptEditor} onDirtyChange={setPromptDirty} onBusyChange={setPromptSaving} />
                     ) : displayTab === 'selectionAsk' ? (
                       <SelectionAsk onOpenShortcuts={() => openSettings('shortcuts')} />
                     ) : (
@@ -595,7 +644,7 @@ function FloatingShellBody({
                   </div>
                 )}
               </Suspense>
-            </div>
+            </div>}
           </main>
         </div>
       </div>
@@ -644,25 +693,6 @@ function FloatingShellBody({
         </>
       )}
 
-      {/* Settings modal — rendered inside this window; settingsMount gates the exit animation */}
-      {settingsMount.mounted && (
-        <Suspense
-          fallback={
-            <div className="ol-settings-placeholder">
-              <PageSkeleton rows={5} />
-            </div>
-          }
-        >
-          <SettingsModal
-            key={settingsInitialSection ?? 'default'}
-            os={os}
-            closing={settingsMount.closing}
-            initialSettingsSection={settingsInitialSection}
-            onClose={() => setSettingsOpen(false)}
-          />
-        </Suspense>
-      )}
-
       {providerPromptMount.mounted ? (
         <ProviderSetupPrompt
           closing={providerPromptMount.closing}
@@ -680,10 +710,6 @@ function FloatingShellBody({
           onOpenSettings={openHotkeyRecordingSettings}
         />
       ) : null}
-      <CloudSyncSetupPrompt
-        blocked={settingsMount.mounted || providerPromptMount.mounted || hotkeyPromptMount.mounted}
-        onSetup={() => openSettings('privacy')}
-      />
       <AudioCueListener />
 
       {/* Enter keyframes shared by tab switching, the provider prompt, and the footer popover */}

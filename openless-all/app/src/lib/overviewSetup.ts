@@ -67,7 +67,12 @@ export function getOverviewSetup({
           },
         ];
 
-  if (!areProvidersConfigured(credentials))
+  // Legacy hosts retain Omni readiness; Speak More's separate startup gate
+  // requires the supported ASR + LLM pair and never exposes this page.
+  const legacyProvidersReady = credentials.pipelineMode === 'multimodal'
+    ? credentials.omniConfigured === true
+    : areProvidersConfigured(credentials);
+  if (!legacyProvidersReady)
     return { step: 'services', action: 'services', providers };
   if (!desktop) return { step: 'recording', action: 'general', providers };
   if (hotkeyAvailable === false) return { step: 'permissions', action: 'privacy', providers };

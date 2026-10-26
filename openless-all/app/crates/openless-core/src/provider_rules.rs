@@ -57,6 +57,8 @@ const ASR_PROVIDER_TYPES: &[(&str, &str)] = &[
 ];
 
 const LLM_PROVIDER_TYPES: &[(&str, &str)] = &[
+    ("local-codex", "localCodex"),
+    ("local-claude-code", "localClaudeCode"),
     ("ark", "ark"),
     ("deepseek", "deepseek"),
     ("siliconflow", "siliconflow"),
@@ -267,6 +269,9 @@ fn provider_descriptor_with_label(
                 DASHSCOPE_MULTIMODAL_PROVIDER_ID => ValidationProbe::AsrNonSilent,
                 _ => ValidationProbe::AsrSilence,
             },
+        ),
+        ProviderKind::Llm if crate::local_cli::LOCAL_CLI_PROVIDER_TYPES.contains(&id.as_str()) => (
+            None, None, AuthRequirement::None, ValidationProbe::Unsupported,
         ),
         ProviderKind::Llm => (
             default_llm_endpoint(&id),

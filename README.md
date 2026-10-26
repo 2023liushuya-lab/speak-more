@@ -3,13 +3,15 @@
 多说话，少打字。基于 [OpenLess](https://github.com/Open-Less/openless) 的个人语音输入工具，沿用其录音、热键、ASR 和安全回填能力。
 
 - 首版 ASR：腾讯云、火山引擎、阿里云、本地 SenseVoice。
-- 文字整理：兼容 LLM API；本机 Codex / Claude Code 为待实现适配器。
+- 文字整理：兼容 LLM API、本机 Codex / Claude Code；版本和登录检测、无工具任务、总超时与取消。
 - 一次按键开始、再次完成；结果填入，不自动发送。
-- 词典、单一 Prompt、简单历史；三类偏好云同步为待开发功能。
+- 简单历史、词典 TXT 导入/下载、单一 Prompt；GitHub 私库加密同步词典、Prompt 与输入偏好。
 
 ## 开发状态
 
-当前处于首批改造阶段，不能视为完整应用或 Typeless 体验验收通过。任务与实际验证见 `docs/development-status.md`。
+核心功能已按 PRD 实现，正在做原生验收。Core 完整回归 1707 项通过，前端/macOS 85 个测试文件通过；真实本地 ASR 与合成数据 GitHub 往返已有证据。**五应用真人链路和 Typeless 体验尚未验收通过**；本地 Codex 的已测等待时间也未达到 PRD 目标。
+
+最新证据和限制见 [验收记录](docs/acceptance/PRD-20261027.md)，逐项跟踪见 [交付清单](docs/PRD-DELIVERY.md)。
 
 ## 需求与设计
 

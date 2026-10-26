@@ -162,6 +162,7 @@ function ReadyApp({
   // Windows startup must not block the first screen on permission probes.
   const [gate, setGate] = useState<Gate>(isTauri ? 'checking' : 'ready');
   const [startupError, setStartupError] = useState<string | null>(null);
+  const [initialSettingsNeeded, setInitialSettingsNeeded] = useState(false);
   const [platformCaps, setPlatformCaps] = useState<PlatformCapabilities | null>(null);
   const [mobileQaOpen, setMobileQaOpen] = useState(false);
   const [mobileVoiceEditOpen, setMobileVoiceEditOpen] = useState(false);
@@ -381,7 +382,10 @@ function ReadyApp({
       // onboarding; let them in and show the clear "no microphone detected" notice on
       // the permissions page. See issue #779.
       const mOk = m === 'granted' || m === 'notApplicable' || m === 'noDevice';
-      setGate(aOk && mOk ? 'ready' : 'onboarding');
+      if (os === 'mac') {
+        setInitialSettingsNeeded(!aOk || !mOk);
+        setGate('ready');
+      } else setGate(aOk && mOk ? 'ready' : 'onboarding');
     })().catch((error) => {
       console.warn('[startup] permission gate failed', error);
       if (!cancelled) {
@@ -473,7 +477,7 @@ function ReadyApp({
           (gate === 'onboarding' ? (
             <Onboarding onComplete={completeOnboarding} />
           ) : (
-            <FloatingShell os={os} />
+            <FloatingShell os={os} initialSettings={initialSettingsNeeded} />
           ))}
         {gate === 'ready' && platformCaps?.supportsAutoUpdate === true && <AutoUpdateGate />}
       </HotkeySettingsProvider>

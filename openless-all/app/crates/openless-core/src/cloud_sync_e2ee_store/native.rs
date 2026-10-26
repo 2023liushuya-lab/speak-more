@@ -495,6 +495,13 @@ impl CoreSyncStore {
     ) -> DocumentResult<()> {
         let prepared = self.preflight_native(scope, desired, permit).await?;
         let repositories = &self.inner.repositories;
+        if scope.service_origin == super::private_preferences::PRIVATE_PREFERENCE_ORIGIN {
+            // Narrow GitHub restore: unrelated history, credentials, OS settings and files are never rewritten.
+            repositories.vocabulary.sync_replace_all(&prepared.dictionary, permit).map_err(|_| DocumentError::CaptureFailed)?;
+            repositories.style_packs.sync_replace_prompt_texts(&prepared.styles, permit).map_err(|_| DocumentError::CaptureFailed)?;
+            repositories.preferences.sync_replace_raw(prepared.preferences, permit).map_err(|_| DocumentError::CaptureFailed)?;
+            return self.inner.extensions.write_scope(scope.clone(), prepared.state.secret_json()?).await;
+        }
         // The durable before/after journal and recovery marker already exist here.
         repositories
             .vocabulary

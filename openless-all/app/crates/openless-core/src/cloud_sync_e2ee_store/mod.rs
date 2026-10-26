@@ -6,6 +6,7 @@ pub mod extensions;
 pub mod gate;
 mod journal;
 mod native;
+mod private_preferences;
 mod state;
 
 use std::path::PathBuf;

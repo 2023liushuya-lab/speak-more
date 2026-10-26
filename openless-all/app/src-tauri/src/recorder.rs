@@ -2603,6 +2603,10 @@ impl StreamState {
             .compare_exchange(0, elapsed, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
+            crate::product_metrics::record(
+                if processed {crate::product_metrics::Stage::FirstOutputPcm} else {crate::product_metrics::Stage::FirstRawPcm},
+                None, Some(self.capture_id), Some(elapsed),
+            );
             log::info!(
                 "[audio-startup] capture={} phase={} since_open_us={}",
                 self.capture_id,

@@ -1,6 +1,38 @@
 [
   {
     "kind": "llm",
+    "providerType": "local-codex",
+    "labelKey": "localCodex",
+    "defaultEndpoint": null,
+    "defaultModel": null,
+    "authRequirement": "none",
+    "validationProbe": "unsupported",
+    "staticModels": [],
+    "defaultRequestFormat": "chat_completions",
+    "supportedRequestFormats": [
+      "chat_completions",
+      "responses",
+      "messages"
+    ]
+  },
+  {
+    "kind": "llm",
+    "providerType": "local-claude-code",
+    "labelKey": "localClaudeCode",
+    "defaultEndpoint": null,
+    "defaultModel": null,
+    "authRequirement": "none",
+    "validationProbe": "unsupported",
+    "staticModels": [],
+    "defaultRequestFormat": "chat_completions",
+    "supportedRequestFormats": [
+      "chat_completions",
+      "responses",
+      "messages"
+    ]
+  },
+  {
+    "kind": "llm",
     "providerType": "ark",
     "labelKey": "ark",
     "defaultEndpoint": "https://ark.cn-beijing.volces.com/api/v3",

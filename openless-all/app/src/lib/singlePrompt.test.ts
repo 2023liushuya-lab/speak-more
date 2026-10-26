@@ -74,3 +74,29 @@ const savedWithUnknownStatus = await persistSinglePrompt(current, 'last', {
 equal(savedWithUnknownStatus.active, null);
 equal(savedWithUnknownStatus.pack.prompt, 'last');
 console.log('single Prompt CAS boundary tests passed');
+
+// Conflict recovery reads the same pack and saves only against the compared revision.
+const recovery = await import('./singlePrompt');
+current = { ...original, prompt: 'remote version', updatedAt: 'remote-1' };
+const comparison = await recovery.compareCurrentPrompt(original, 'my draft', store);
+equal(comparison.saved.prompt, 'remote version');
+equal(comparison.draft, 'my draft');
+equal(current.prompt, 'remote version');
+current = { ...current, prompt: 'newer remote version', updatedAt: 'remote-2' };
+const beforeSecondConflict = writes;
+await rejects(recovery.persistComparedPrompt(comparison, store), /conflict/);
+equal(writes, beforeSecondConflict);
+equal(comparison.draft, 'my draft');
+const freshComparison = await recovery.compareCurrentPrompt(original, comparison.draft, store);
+const resolved = await recovery.persistComparedPrompt(freshComparison, store);
+equal(resolved.pack.prompt, 'my draft');
+equal(args, ['existing', 'my draft', 'newer remote version', 'remote-2']);
+await rejects(
+  recovery.compareCurrentPrompt(original, 'keep draft', {
+    ...store,
+    list: async () => [{ ...original, id: 'other' }],
+  }),
+  /不存在/,
+);
+equal(recovery.isVoicePromptConflict({ details: { reason: 'voice_prompt_conflict' } }), true);
+equal(recovery.isVoicePromptConflict({ details: { reason: 'voice_prompt_validation' } }), false);

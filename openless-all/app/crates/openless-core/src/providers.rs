@@ -952,6 +952,9 @@ mod tests {
         .unwrap();
         let mut context = DictationContext::default();
         context.polish.style_system_prompt = "STYLE-CONTRACT".to_string();
+        // History/app-aware formatting remains an auxiliary contract; ordinary
+        // macOS dictation intentionally has neither implicit app tone nor turns.
+        context.output_target = crate::dictation_context::DictationOutputTarget::QuickNote;
         context.polish.front_app = Some("Visual Studio Code".to_string());
         context.polish.cursor_context = Some("before <OPENLESS_CURSOR> after".to_string());
         context.polish.prior_turns = vec![

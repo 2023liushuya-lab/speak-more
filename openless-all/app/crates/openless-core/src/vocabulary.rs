@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Utc;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::persistence::{atomic_write, persistence_error};
@@ -62,6 +63,50 @@ pub(crate) fn prioritize_vocabulary_for_asr(entries: Vec<DictionaryEntry>) -> Ve
     picked.into_iter().map(|(_, phrase)| phrase).collect()
 }
 
+pub const VOCABULARY_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const VOCABULARY_MAX_ENTRIES: usize = 10_000;
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabularyImportResult {
+    pub added: usize,
+    pub duplicate: usize,
+    pub invalid: usize,
+}
+
+fn invalid_phrase(message: &str) -> BackendError {
+    BackendError::new(BackendErrorCode::InvalidArgument, message)
+}
+
+fn normalized_phrase(value: &str) -> Result<String, BackendError> {
+    let phrase: String = value.trim().nfc().collect();
+    if phrase.is_empty()
+        || phrase.chars().count() > 100
+        || phrase
+            .chars()
+            .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return Err(invalid_phrase(
+            "词条须为 1–100 个 Unicode 字符，且不含控制字符",
+        ));
+    }
+    Ok(phrase)
+}
+
+pub fn encode_vocabulary_txt(entries: &[DictionaryEntry]) -> String {
+    let mut known = std::collections::HashSet::new();
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.phrase.trim().nfc().collect::<String>())
+        .filter(|phrase| !phrase.is_empty() && known.insert(phrase.clone()))
+        .collect();
+    if lines.is_empty() {
+        String::new()
+    } else {
+        lines.join("\n") + "\n"
+    }
+}
+
 pub struct DictionaryStore {
     path: PathBuf,
     lock: Mutex<()>,
@@ -112,6 +157,61 @@ impl DictionaryStore {
         Ok((self.lock_store()?, &self.path))
     }
 
+    /// Re-read and merge while holding the same mutation gate and store lock as CRUD.
+    /// Invalid rows or budget failures abort the entire transaction before disk changes.
+    pub fn merge_txt(&self, text: &str) -> Result<VocabularyImportResult, BackendError> {
+        if text.len() > VOCABULARY_MAX_BYTES {
+            return Err(invalid_phrase("文件超过 2 MB，未导入"));
+        }
+        crate::cloud_sync_e2ee_store::gate::with_registered_mutation(
+            &self.path,
+            crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
+            || {
+                let _guard = self.lock_store()?;
+                let mut entries = self.read_locked()?;
+                let mut known: std::collections::HashSet<String> = entries
+                    .iter()
+                    .map(|entry| entry.phrase.trim().nfc().collect())
+                    .collect();
+                let mut additions = Vec::new();
+                let mut result = VocabularyImportResult {
+                    added: 0,
+                    duplicate: 0,
+                    invalid: 0,
+                };
+                for line in text.trim_start_matches('\u{feff}').split(['\n', '\r']) {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let phrase = match normalized_phrase(line) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            result.invalid += 1;
+                            continue;
+                        }
+                    };
+                    if !known.insert(phrase.clone()) {
+                        result.duplicate += 1;
+                        continue;
+                    }
+                    additions.push(new_entry(phrase, None));
+                }
+                if result.invalid > 0 {
+                    return Err(invalid_phrase("存在无效词条，未导入任何内容"));
+                }
+                if entries.len() + additions.len() > VOCABULARY_MAX_ENTRIES {
+                    return Err(invalid_phrase("合并后超过 10,000 条，未导入"));
+                }
+                result.added = additions.len();
+                if !additions.is_empty() {
+                    additions.append(&mut entries);
+                    self.write_locked(&additions)?;
+                }
+                Ok(result)
+            },
+        )
+    }
+
     /// Manual entries are intentionally inserted at the front.
     pub fn add(
         &self,
@@ -124,6 +224,16 @@ impl DictionaryStore {
             || {
                 let _guard = self.lock_store()?;
                 let mut entries = self.read_locked()?;
+                let phrase = normalized_phrase(&phrase)?;
+                if entries.len() >= VOCABULARY_MAX_ENTRIES {
+                    return Err(invalid_phrase("词典已达 10,000 条"));
+                }
+                if entries
+                    .iter()
+                    .any(|entry| entry.phrase.trim().nfc().collect::<String>() == phrase)
+                {
+                    return Err(invalid_phrase("词条已存在"));
+                }
                 let entry = new_entry(phrase, note);
                 entries.insert(0, entry.clone());
                 self.write_locked(&entries)?;
@@ -142,14 +252,17 @@ impl DictionaryStore {
             &self.path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let phrase = phrase.trim().to_string();
-                if phrase.is_empty() {
-                    return Ok(None);
-                }
+                let phrase = normalized_phrase(&phrase)?;
                 let _guard = self.lock_store()?;
                 let mut entries = self.read_locked()?;
-                if entries.iter().any(|entry| entry.phrase == phrase) {
+                if entries
+                    .iter()
+                    .any(|entry| entry.phrase.trim().nfc().collect::<String>() == phrase)
+                {
                     return Ok(None);
+                }
+                if entries.len() >= VOCABULARY_MAX_ENTRIES {
+                    return Err(invalid_phrase("词典已达 10,000 条"));
                 }
                 let entry = new_entry(phrase, note);
                 entries.push(entry.clone());
@@ -208,19 +321,12 @@ impl DictionaryStore {
             &self.path,
             crate::cloud_sync_e2ee_store::gate::ChangeOrigin::User,
             || {
-                let phrase = phrase.trim().to_string();
-                if phrase.is_empty() {
-                    return Err(BackendError::new(
-                        BackendErrorCode::InvalidArgument,
-                        "dictionary phrase is empty",
-                    ));
-                }
+                let phrase = normalized_phrase(&phrase)?;
                 let _guard = self.lock_store()?;
                 let mut entries = self.read_locked()?;
-                if entries
-                    .iter()
-                    .any(|entry| entry.id != id && entry.phrase == phrase)
-                {
+                if entries.iter().any(|entry| {
+                    entry.id != id && entry.phrase.trim().nfc().collect::<String>() == phrase
+                }) {
                     return Err(BackendError::new(
                         BackendErrorCode::InvalidArgument,
                         "dictionary phrase already exists",
@@ -388,6 +494,99 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         (DictionaryStore::at_path(path.clone()), path)
+    }
+
+    #[test]
+    fn txt_export_is_utf8_nfc_and_does_not_fold_case() {
+        assert_eq!(encode_vocabulary_txt(&[]), "");
+        let entries = vec![
+            vocab_entry(" e\u{301} ", 0),
+            vocab_entry("é", 0),
+            vocab_entry("Codex", 0),
+            vocab_entry("codex", 0),
+        ];
+        assert_eq!(encode_vocabulary_txt(&entries), "é\nCodex\ncodex\n");
+    }
+
+    #[test]
+    fn txt_import_and_manual_mutation_do_not_lose_each_other() {
+        let (store, path) = temp_store();
+        let store = std::sync::Arc::new(store);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let import_store = store.clone();
+        let import_barrier = barrier.clone();
+        let importing = std::thread::spawn(move || {
+            import_barrier.wait();
+            import_store.merge_txt("imported\nshared").unwrap();
+        });
+        let manual_store = store.clone();
+        let manual_barrier = barrier.clone();
+        let adding = std::thread::spawn(move || {
+            manual_barrier.wait();
+            manual_store.add("manual".into(), None).unwrap();
+        });
+        barrier.wait();
+        importing.join().unwrap();
+        adding.join().unwrap();
+        let phrases: std::collections::HashSet<_> = store
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.phrase)
+            .collect();
+        assert_eq!(
+            phrases,
+            ["imported", "shared", "manual"]
+                .into_iter()
+                .map(String::from)
+                .collect::<std::collections::HashSet<_>>()
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn txt_import_is_nfc_exact_case_preserving_and_atomic() {
+        let (store, path) = temp_store();
+        store.add("Codex".into(), None).unwrap();
+        let result = store
+            .merge_txt(" Codex\r\ncodex\né\ne\u{301}\nOpen AI\n")
+            .unwrap();
+        assert_eq!((result.added, result.duplicate, result.invalid), (3, 2, 0));
+        assert_eq!(store.list().unwrap().len(), 4);
+        let before = std::fs::read(&path).unwrap();
+        assert!(store
+            .merge_txt(&format!("valid\n{}", "x".repeat(101)))
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(store.merge_txt(&"x".repeat(2 * 1024 * 1024 + 1)).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn txt_import_merges_current_store_and_rejects_budget_without_partial_write() {
+        let (store, path) = temp_store();
+        let text = (0..10_000)
+            .map(|i| format!("word{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        store.merge_txt(&text).unwrap();
+        assert!(store.merge_txt("word10000").is_err());
+        assert_eq!(store.list().unwrap().len(), 10_000);
+        assert_eq!(store.merge_txt("word0").unwrap().duplicate, 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn manual_words_share_import_normalization_and_budget() {
+        let (store, path) = temp_store();
+        let entry = store.add("  e\u{301}  ".into(), None).unwrap();
+        assert_eq!(entry.phrase, "é");
+        assert!(store.add("é".into(), None).is_err());
+        assert!(store.update_phrase(&entry.id, "x\ny".into()).is_err());
+        assert!(store.add("x".repeat(101), None).is_err());
+        assert!(store.add("😀".repeat(100), None).is_ok());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -170,7 +170,10 @@ impl NativeCapsule {
             self.stop_locked(&mut latest);
             return;
         }
-        latest.frame = latest.frame.take().map(|frame| frame.into_leaving(sequence));
+        latest.frame = latest
+            .frame
+            .take()
+            .map(|frame| frame.into_leaving(sequence));
         self.send_frames(&latest);
         let epoch = self.exit_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         drop(latest);
@@ -213,6 +216,7 @@ impl NativeCapsule {
         payload: &CapsulePayload,
         sequence: u64,
         transcript: String,
+        committing: bool,
     ) {
         let coordinator = self.app.state::<Arc<crate::coordinator::Coordinator>>();
         let preferences = coordinator.backend().get_preferences();
@@ -220,24 +224,30 @@ impl NativeCapsule {
             self.stop();
             return;
         }
-        let phase = match payload.state {
-            CapsuleState::Idle => "idle",
-            CapsuleState::Recording => "recording",
-            CapsuleState::Transcribing => "transcribing",
-            CapsuleState::Polishing => "polishing",
-            CapsuleState::Done => "completed",
-            CapsuleState::Cancelled => "cancelled",
-            CapsuleState::Error => "failed",
+        let phase = if committing {
+            "inserting"
+        } else {
+            match payload.state {
+                CapsuleState::Idle => "idle",
+                CapsuleState::Recording => "recording",
+                CapsuleState::Transcribing => "transcribing",
+                CapsuleState::Polishing => "polishing",
+                CapsuleState::Done => "completed",
+                CapsuleState::Cancelled => "cancelled",
+                CapsuleState::Error => "failed",
+            }
         };
-        let interactive = matches!(
-            payload.state,
-            CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
-        ) && coordinator
-            .backend()
-            .snapshot()
-            .dictation
-            .session_id
-            .is_some_and(|id| Some(id.to_string()) == payload.session_id);
+        let interactive = !committing
+            && matches!(
+                payload.state,
+                CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
+            )
+            && coordinator
+                .backend()
+                .snapshot()
+                .dictation
+                .session_id
+                .is_some_and(|id| Some(id.to_string()) == payload.session_id);
         let style = match preferences.capsule_style {
             CapsuleStyle::Siri => "siri",
             CapsuleStyle::Classic => "classic",

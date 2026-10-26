@@ -966,7 +966,7 @@ fn default_light_style_system_prompt() -> String {
 }
 
 fn default_structured_style_system_prompt() -> String {
-    default_style_system_prompt_for_mode(PolishMode::Structured)
+    include_str!("prompts/voice_default.md").to_owned()
 }
 
 fn default_formal_style_system_prompt() -> String {

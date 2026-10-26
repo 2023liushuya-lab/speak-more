@@ -222,6 +222,7 @@ pub async fn foundry_local_asr_delete_model(
     backend: CoreState<'_>,
     model_alias: String,
 ) -> Result<(), String> {
+    let _configuration = backend.claim_service_configuration().map_err(core_error)?;
     backend
         .services()
         .local_asr

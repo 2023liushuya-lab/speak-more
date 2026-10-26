@@ -405,6 +405,10 @@ pub struct UserPreferences {
     pub style_system_prompts: StyleSystemPrompts,
     #[serde(default)]
     pub custom_style_prompts: CustomStylePrompts,
+    #[serde(default = "default_true")]
+    pub save_dictation_history: bool,
+    #[serde(default)]
+    pub diagnostic_logs_enabled: bool,
     pub launch_at_login: bool,
     pub show_capsule: bool,
     /// Recording capsule appearance. Preference events sync it to all windows; recording state carries the current style.
@@ -825,16 +829,16 @@ pub struct UserPreferences {
     /// Whether to send original text near the cursor from the document the
     /// user is writing as LLM polish context.
     ///
-    /// **Default true.** When on, every dictation
+    /// **Default false.** When on, every dictation
     /// reads the front app's body and sends part of it to the LLM vendor —
     /// data the user never handed over voluntarily, so only they may opt in.
-    /// When off, `host_document` issues zero AX calls and prompts are
-    /// byte-identical to before this feature existed.
+    /// When off, no document context is uploaded. Local AX fingerprinting
+    /// remains necessary to verify the original insertion destination.
     ///
     /// macOS, Windows and Android support it today; Linux degrades gracefully to no context.
     /// Password boxes / Secure Input / password managers / terminals are
     /// hard-blocked regardless of this switch.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub cursor_context_enabled: bool,
     /// Observe corrections locally after insertion; independent of LLM context.
     #[serde(default)]
@@ -860,8 +864,8 @@ pub struct UserPreferences {
     /// only the Settings manual "check for updates" button works.
     #[serde(default = "default_true")]
     pub auto_update_check: bool,
-    /// History entry cap. `None` = the built-in 200-entry hard cap;
-    /// `Some(n)` = a user-defined cap from Settings (5..=200).
+    /// History entry cap. `None` = the built-in 1,000-entry hard cap;
+    /// `Some(n)` = a user-defined cap (5..=1,000).
     #[serde(default)]
     pub history_max_entries: Option<u32>,
     /// Whether to keep each session's raw microphone audio (wav) under
@@ -957,7 +961,7 @@ fn default_remote_input_mode() -> String {
 }
 
 fn default_history_retention_days() -> u32 {
-    7
+    0
 }
 
 fn default_polish_context_window_minutes() -> u32 {
@@ -1012,6 +1016,9 @@ struct UserPreferencesWire {
     style_system_prompts: StyleSystemPrompts,
     #[serde(default)]
     custom_style_prompts: CustomStylePrompts,
+    #[serde(default = "default_true")]
+    save_dictation_history: bool,
+    diagnostic_logs_enabled: bool,
     launch_at_login: bool,
     show_capsule: bool,
     #[serde(default)]
@@ -1207,7 +1214,7 @@ struct UserPreferencesWire {
     streaming_insert_save_clipboard: bool,
     #[serde(default)]
     windows_composition_input: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     cursor_context_enabled: bool,
     #[serde(default)]
     vocabulary_learning_enabled: bool,
@@ -1305,6 +1312,8 @@ impl Default for UserPreferencesWire {
             active_style_pack_id: Some(prefs.active_style_pack_id),
             style_system_prompts: prefs.style_system_prompts,
             custom_style_prompts: prefs.custom_style_prompts,
+            save_dictation_history: prefs.save_dictation_history,
+            diagnostic_logs_enabled: prefs.diagnostic_logs_enabled,
             launch_at_login: prefs.launch_at_login,
             show_capsule: prefs.show_capsule,
             capsule_style: prefs.capsule_style,
@@ -1522,6 +1531,8 @@ impl<'de> Deserialize<'de> for UserPreferences {
                 .style_system_prompts
                 .with_legacy_custom_prompts(&wire.custom_style_prompts),
             custom_style_prompts: wire.custom_style_prompts,
+            save_dictation_history: wire.save_dictation_history,
+            diagnostic_logs_enabled: wire.diagnostic_logs_enabled,
             launch_at_login: wire.launch_at_login,
             show_capsule: wire.show_capsule,
             capsule_style: wire.capsule_style,
@@ -1925,6 +1936,8 @@ impl Default for UserPreferences {
             active_style_pack_id: default_active_style_pack_id(),
             style_system_prompts: StyleSystemPrompts::default(),
             custom_style_prompts: CustomStylePrompts::default(),
+            save_dictation_history: true,
+            diagnostic_logs_enabled: false,
             launch_at_login: false,
             show_capsule: true,
             capsule_style: CapsuleStyle::Classic,
@@ -2025,7 +2038,7 @@ impl Default for UserPreferences {
             streaming_insert_default_migrated: true,
             streaming_insert_save_clipboard: true,
             windows_composition_input: false,
-            cursor_context_enabled: true,
+            cursor_context_enabled: false,
             vocabulary_learning_enabled: false,
             vocabulary_learning_settings: VocabularyLearningSettings::default(),
             show_overview_activity_heatmap: true,
@@ -3703,10 +3716,12 @@ mod tests {
     }
 
     #[test]
-    fn cursor_context_defaults_to_enabled_and_round_trips() {
-        assert!(UserPreferences::default().cursor_context_enabled);
+    fn cursor_context_is_opt_in_and_preserves_explicit_user_choice() {
+        assert!(!UserPreferences::default().cursor_context_enabled);
         let from_empty: UserPreferences = serde_json::from_str("{}").unwrap();
-        assert!(from_empty.cursor_context_enabled);
+        assert!(!from_empty.cursor_context_enabled);
+        let enabled: UserPreferences = serde_json::from_str(r#"{"cursorContextEnabled":true}"#).unwrap();
+        assert!(enabled.cursor_context_enabled);
 
         let disabled: UserPreferences =
             serde_json::from_str(r#"{"cursorContextEnabled":false}"#).unwrap();

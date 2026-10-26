@@ -88,3 +88,11 @@ mod tests {
         assert!(list_provider_descriptors("unknown".into()).is_err());
     }
 }
+
+/// Checks version, installation and the CLI-owned login status without running inference.
+#[tauri::command]
+pub async fn detect_local_cli_provider(provider_type: String) -> Result<openless_core::local_cli::LocalCliDetection, String> {
+    tauri::async_runtime::spawn_blocking(move || openless_core::local_cli::detect_local_cli_provider(&provider_type))
+        .await.map_err(|_| "客户端检测中断。".to_owned())?
+        .map_err(|e| e.message)
+}

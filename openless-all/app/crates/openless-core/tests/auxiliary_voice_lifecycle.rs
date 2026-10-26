@@ -479,7 +479,7 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
         }
         assert_eq!(
             plans.lock().unwrap()[0].archive_enabled,
-            matches!(entry, "dictation" | "less"),
+            entry == "less" || (entry == "dictation" && !cfg!(target_os = "macos")),
             "{entry}"
         );
         assert_eq!(recorder.stop_count(), 1, "{entry}");
@@ -488,7 +488,7 @@ async fn qa_and_selection_voice_never_request_disk_archives() {
 }
 
 #[tokio::test]
-async fn stable_mode_is_shared_by_dictation_qa_selection_and_less_computer() {
+async fn stable_mode_remains_auxiliary_only_for_macos_product_dictation() {
     for entry in ["dictation", "qa", "selection", "less"] {
         let starts = Arc::new(AtomicUsize::new(0));
         let (backend, path) = backend(
@@ -522,7 +522,7 @@ async fn stable_mode_is_shared_by_dictation_qa_selection_and_less_computer() {
                     })
                     .await
                     .unwrap();
-                assert_eq!(starts.load(Ordering::SeqCst), 0, "{entry}");
+                assert_eq!(starts.load(Ordering::SeqCst), usize::from(cfg!(target_os = "macos")), "{entry}");
                 backend.stop_dictation().await.unwrap();
             }
             "qa" => {

@@ -19,6 +19,8 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
         &self,
         target: crate::types::UserPreferences,
     ) -> BoxFuture<'static, Result<(), BackendError>> {
+        let mut target = target;
+        crate::product_isolation::project_preferences(&mut target);
         let weak = self.coordinator.clone();
         Box::pin(async move {
             let inner = weak
@@ -162,6 +164,7 @@ fn reconcile_hotkeys(
     coord: &Coordinator,
     target: openless_core::HotkeyRuntimeTarget,
 ) -> Result<(), BackendError> {
+    let target = crate::product_isolation::project_hotkey_target(target);
     *coord.inner.hotkey_runtime_target.lock() = target.clone();
     crate::recording_companion::configure(target.dictation.clone(), target.qa_companion_key.clone());
     let trigger = crate::shortcut_binding::legacy_modifier_trigger(&target.dictation);

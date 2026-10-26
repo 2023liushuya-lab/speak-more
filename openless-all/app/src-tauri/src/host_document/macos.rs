@@ -132,7 +132,13 @@ type AxObserverCallback = unsafe extern "C" fn(
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+    fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
     fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> AxError;
+    fn AXUIElementIsAttributeSettable(
+        element: AxUiElementRef,
+        attribute: CFStringRef,
+        settable: *mut u8,
+    ) -> AxError;
     fn AXObserverCreate(
         application: i32,
         callback: AxObserverCallback,
@@ -1651,5 +1657,260 @@ mod tests {
             "kCFNotFound：没有光标"
         );
         assert_eq!(caret_offset_from_location(isize::MIN), None);
+    }
+}
+
+/// Dictation owns a local, non-serialized fingerprint and a sticky edit epoch.
+/// Losing focus or changing text/selection invalidates it even if later reverted.
+#[derive(Clone)]
+pub(crate) struct DictationTarget {
+    original: VoiceEditTarget,
+    guard: Arc<super::dictation_guard::CommitGuard>,
+    watch: Arc<DictationTargetWatch>,
+}
+struct DictationTargetWatch {
+    stop: Arc<AtomicBool>,
+}
+impl Drop for DictationTargetWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+unsafe extern "C" fn dictation_target_changed(
+    _: AxObserverRef,
+    _: AxUiElementRef,
+    _: CFStringRef,
+    context: *mut c_void,
+) {
+    if let Some(guard) = (context as *const super::dictation_guard::CommitGuard).as_ref() {
+        guard.invalidate();
+    }
+}
+unsafe fn dictation_editable(element: AxUiElementRef) -> bool {
+    let role = copy_string_attr(element, b"AXRole\0");
+    if !matches!(
+        role.as_deref(),
+        Some("AXTextField" | "AXTextArea" | "AXComboBox")
+    ) {
+        return false;
+    }
+    for name in [&b"AXSelectedText\0"[..], &b"AXValue\0"[..]] {
+        if let Some(attribute) = cfstring_from_static(name) {
+            let mut settable = 0u8;
+            let ok = AXUIElementIsAttributeSettable(element, attribute, &mut settable)
+                == AX_ERROR_SUCCESS
+                && settable != 0;
+            CFRelease(attribute);
+            if ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+fn dictation_fingerprint(
+    target: &VoiceEditTarget,
+) -> Result<super::dictation_guard::Fingerprint, String> {
+    unsafe {
+        let mut pid = 0;
+        if AXUIElementGetPid(target.element.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
+            return Err("dictationTargetUnavailable".into());
+        }
+        Ok(super::dictation_guard::Fingerprint {
+            pid,
+            text: target.text.clone(),
+            selection: (
+                target.selection_utf16.location,
+                target.selection_utf16.length,
+            ),
+        })
+    }
+}
+fn current_dictation_fingerprint(
+    target: &VoiceEditTarget,
+) -> Result<(super::dictation_guard::Fingerprint, bool), String> {
+    unsafe {
+        let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
+        else {
+            return Err("dictationTargetUnavailable".into());
+        };
+        let current = SendableElement::retained(element);
+        CFRelease(element as CFTypeRef);
+        let same = CFEqual(
+            current.as_ref() as CFTypeRef,
+            target.element.as_ref() as CFTypeRef,
+        ) != 0;
+        if !dictation_editable(current.as_ref()) {
+            return Err("dictationTargetNotEditable".into());
+        }
+        let text = voice_edit_text(current.as_ref())
+            .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
+        let range = copy_selected_range(current.as_ref())
+            .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
+        let mut pid = 0;
+        if AXUIElementGetPid(current.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
+            return Err("dictationTargetUnavailable".into());
+        }
+        let GatedElement::Ready(after) = focused_element_passing_the_gate(voice_edit_gate()) else {
+            return Err("dictationTargetChanged".into());
+        };
+        let stable = CFEqual(after as CFTypeRef, current.as_ref() as CFTypeRef) != 0
+            && copy_selected_range(after) == Some(range);
+        CFRelease(after as CFTypeRef);
+        if !stable {
+            return Err("dictationTargetChanged".into());
+        }
+        Ok((
+            super::dictation_guard::Fingerprint {
+                pid,
+                text,
+                selection: (range.location, range.length),
+            },
+            same,
+        ))
+    }
+}
+pub(crate) fn capture_dictation_target(
+    selection_target: crate::selection::SelectionInsertionTarget,
+) -> Result<DictationTarget, String> {
+    let (_, _, original) = capture_voice_edit_target()?;
+    if !unsafe { dictation_editable(original.element.as_ref()) } {
+        return Err("dictationTargetNotEditable".into());
+    }
+    let baseline = dictation_fingerprint(&original)?;
+    let pid = baseline.pid;
+    let guard = Arc::new(super::dictation_guard::CommitGuard::new(baseline));
+    let stop = Arc::new(AtomicBool::new(false));
+    let watch = Arc::new(DictationTargetWatch {
+        stop: Arc::clone(&stop),
+    });
+    let thread_guard = Arc::clone(&guard);
+    let element = original.element.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("speak-more-target-guard".into())
+        .spawn(move || unsafe {
+            let mut observer: AxObserverRef = std::ptr::null_mut();
+            if AXObserverCreate(pid, dictation_target_changed, &mut observer) != AX_ERROR_SUCCESS
+                || observer.is_null()
+            {
+                let _ = ready_tx.send(false);
+                return;
+            }
+            let application = AXUIElementCreateApplication(pid);
+            let mut notifications = Vec::new();
+            for (watched, name) in [
+                (element.as_ref(), &b"AXValueChanged\0"[..]),
+                (element.as_ref(), &b"AXSelectedTextChanged\0"[..]),
+                (application, &b"AXFocusedUIElementChanged\0"[..]),
+                (application, &b"AXFocusedWindowChanged\0"[..]),
+            ] {
+                if watched.is_null() {
+                    continue;
+                }
+                if let Some(notification) = cfstring_from_static(name) {
+                    if AXObserverAddNotification(
+                        observer,
+                        watched,
+                        notification,
+                        Arc::as_ptr(&thread_guard) as *mut c_void,
+                    ) == AX_ERROR_SUCCESS
+                    {
+                        notifications.push((watched, notification));
+                    } else {
+                        CFRelease(notification);
+                    }
+                }
+            }
+            if notifications.len() != 4 {
+                for (watched, name) in notifications {
+                    let _ = AXObserverRemoveNotification(observer, watched, name);
+                    CFRelease(name);
+                }
+                if !application.is_null() {
+                    CFRelease(application as CFTypeRef);
+                }
+                CFRelease(observer as CFTypeRef);
+                let _ = ready_tx.send(false);
+                return;
+            }
+            let source = CFRunLoopSource::wrap_under_get_rule(AXObserverGetRunLoopSource(observer));
+            let runloop = CFRunLoop::get_current();
+            let mode = kCFRunLoopDefaultMode;
+            runloop.add_source(&source, mode);
+            let _ = ready_tx.send(true);
+            while !stop.load(Ordering::Acquire) {
+                if !crate::selection::selection_insertion_target_is_current(&selection_target) {
+                    thread_guard.invalidate();
+                    break;
+                }
+                if matches!(
+                    CFRunLoop::run_in_mode(mode, Duration::from_millis(20), true),
+                    CFRunLoopRunResult::Finished
+                ) {
+                    thread_guard.invalidate();
+                    break;
+                }
+            }
+            runloop.remove_source(&source, mode);
+            for (watched, name) in notifications {
+                let _ = AXObserverRemoveNotification(observer, watched, name);
+                CFRelease(name);
+            }
+            CFRelease(application as CFTypeRef);
+            CFRelease(observer as CFTypeRef);
+        })
+        .map_err(|_| "dictationTargetUnavailable".to_string())?;
+    if ready_rx.recv_timeout(Duration::from_millis(20)).ok() != Some(true) {
+        return Err("dictationTargetUnobservable".into());
+    }
+    let (current, same) = current_dictation_fingerprint(&original)?;
+    guard.validate(&current, same, true)?;
+    Ok(DictationTarget {
+        original,
+        guard,
+        watch,
+    })
+}
+pub(crate) fn apply_dictation_target(
+    target: &DictationTarget,
+    text: &str,
+    insert: impl FnOnce(&dyn Fn() -> bool) -> crate::types::InsertStatus,
+) -> Result<crate::types::InsertStatus, String> {
+    let expected = super::dictation_guard::expected_text(
+        &target.original.text,
+        (
+            target.original.selection_utf16.location,
+            target.original.selection_utf16.length,
+        ),
+        text,
+    )
+    .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
+    let (current, same) = current_dictation_fingerprint(&target.original)?;
+    target.guard.claim(&current, same, true)?;
+    // Fence the slow AX text read with a second live control/range/security check.
+    let (current, same) = current_dictation_fingerprint(&target.original)?;
+    target.guard.validate(&current, same, true)?;
+    let still_current = || {
+        current_dictation_fingerprint(&target.original)
+            .ok()
+            .is_some_and(|(current, same)| target.guard.validate(&current, same, true).is_ok())
+    };
+    let result = insert(&still_current);
+    target.watch.stop.store(true, Ordering::Release);
+    if result != crate::types::InsertStatus::PasteSent {
+        return Ok(result);
+    }
+    let started = Instant::now();
+    loop {
+        if let Ok((current, same)) = current_dictation_fingerprint(&target.original) {
+            if same && expected == current.text {
+                return Ok(crate::types::InsertStatus::Inserted);
+            }
+        }
+        if started.elapsed() >= Duration::from_millis(200) {
+            return Ok(crate::types::InsertStatus::PasteSent);
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
 }

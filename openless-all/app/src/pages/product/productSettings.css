@@ -1,0 +1,225 @@
+.sm-settings-page {
+  box-sizing: border-box;
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 22px 28px 48px;
+  color: var(--ol-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.sm-settings-page header {
+  margin-bottom: 18px;
+}
+.sm-settings-page h1 {
+  font-size: 25px;
+  line-height: 1.25;
+  font-weight: 650;
+  margin: 0 0 5px;
+}
+.sm-settings-page header p,
+.sm-note {
+  color: var(--ol-ink-3);
+  font-size: 12px;
+  margin: 6px 0;
+}
+.sm-settings-section {
+  border: 1px solid var(--ol-border, #e5e5e8);
+  border-radius: 10px;
+  background: var(--ol-surface, #fff);
+  padding: 16px 20px;
+  margin-bottom: 14px;
+}
+.sm-settings-section h2 {
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+.sm-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  margin: 4px 0;
+}
+.sm-row > select {
+  width: 100%;
+  max-width: none;
+}
+.sm-row > button,
+.sm-row > input[type='checkbox'] {
+  justify-self: end;
+}
+.sm-settings-page select,
+.sm-settings-page input:not([type='checkbox']) {
+  box-sizing: border-box;
+  height: 34px;
+  color: var(--ol-ink);
+  background: var(--ol-surface, #fff);
+  border: 1px solid var(--ol-border, #ddd);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font: inherit;
+  min-width: 0;
+}
+.sm-settings-page button {
+  border: 1px solid var(--ol-border, #ddd);
+  border-radius: 6px;
+  background: var(--ol-surface, #fff);
+  color: var(--ol-ink);
+  padding: 5px 10px;
+  min-height: 32px;
+  font: inherit;
+  cursor: pointer;
+}
+.sm-settings-page button:hover {
+  background: var(--ol-hover, #f4f4f4);
+}
+.sm-settings-page button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sm-settings-page input[type='checkbox'] {
+  appearance: auto;
+  accent-color: #4b6fd4;
+  width: 17px;
+  height: 17px;
+}
+.sm-service-fields {
+  margin-top: 8px;
+}
+.sm-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 6px;
+  position: relative;
+  margin: 6px 0;
+}
+.sm-field > label {
+  grid-column: 1/-1;
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.sm-field:has(.sm-field-actions) > label {
+  grid-column: 1;
+}
+.sm-field input {
+  width: 100%;
+}
+.sm-field small {
+  grid-column: 1/-1;
+  margin-left: 144px;
+  color: var(--ol-ink-3);
+  font-size: 11px;
+  line-height: 1.35;
+  padding-top: 3px;
+}
+.sm-field small:empty {
+  display: none;
+}
+.sm-field-actions {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  gap: 4px;
+  margin: 0;
+}
+.sm-field-actions button {
+  font-size: 11px;
+  padding: 4px 7px;
+  min-height: 30px;
+  white-space: nowrap;
+}
+.sm-status {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ol-ink-3);
+  margin: 7px 0 0;
+}
+.sm-status:empty {
+  display: none;
+}
+.sm-model-select {
+  border: 1px solid var(--ol-border, #ddd);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+.sm-model-select summary {
+  cursor: pointer;
+}
+.sm-model-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-top: 10px;
+}
+.sm-model-option p {
+  font-size: 12px;
+  color: var(--ol-ink-3);
+  margin: 4px 0;
+}
+.sm-model-select progress {
+  width: 100%;
+  accent-color: #4b6fd4;
+}
+.sm-input-controls {
+  display: flex;
+  gap: 7px;
+  justify-content: flex-end;
+}
+.sm-input-controls select {
+  flex: 1;
+  width: 185px;
+  max-width: 100%;
+}
+.sm-shortcut-capture {
+  width: 100%;
+}
+.sm-settings-page :focus-visible {
+  outline: 2px solid #4b6fd4;
+  outline-offset: 3px;
+}
+@media (max-width: 600px) {
+  .sm-settings-page {
+    padding: 18px 16px 40px;
+  }
+  .sm-settings-section {
+    padding: 14px 16px;
+  }
+  .sm-row,
+  .sm-field > label {
+    grid-template-columns: 104px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .sm-field small {
+    margin-left: 114px;
+  }
+  .sm-input-controls {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 420px) {
+  .sm-row {
+    grid-template-columns: 1fr auto;
+  }
+  .sm-field > label {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .sm-field small {
+    margin-left: 0;
+  }
+  .sm-field-actions {
+    align-self: end;
+    margin-bottom: 2px;
+  }
+  .sm-row > select {
+    max-width: 200px;
+  }
+}

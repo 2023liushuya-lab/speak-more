@@ -1814,6 +1814,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "jsonwebtoken",
+ "libc",
  "log",
  "md-5",
  "micyou-dsp",

@@ -53,6 +53,8 @@ mod cloud_sync_e2ee;
 mod credentials;
 mod dictation;
 mod dictionary;
+mod vocabulary_txt;
+mod github_private_sync;
 #[cfg(not(mobile))]
 mod experimental_asr;
 #[cfg(not(mobile))]
@@ -90,6 +92,8 @@ pub use cloud_sync_e2ee::*;
 pub use credentials::*;
 pub use dictation::*;
 pub use dictionary::*;
+pub use vocabulary_txt::*;
+pub use github_private_sync::*;
 #[cfg(not(mobile))]
 pub use experimental_asr::*;
 #[cfg(not(mobile))]
