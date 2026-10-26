@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { realpathSync, statSync } from 'node:fs';
+import { realpathSync, statSync, existsSync, lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const BUNDLE_ID = 'com.liushuya.voiceinput.dev';
@@ -22,14 +22,19 @@ export function signDevApp(input, { platform = process.platform, spawn = spawnSy
   if (actual !== BUNDLE_ID)
     throw Error(`Refusing to sign bundle ${actual}; only ${BUNDLE_ID} is allowed`);
   const entitlements = fileURLToPath(new URL('../src-tauri/Entitlements.plist', import.meta.url));
+  const helper = join(app, 'Contents/MacOS/openless-native-capsule');
+  if (existsSync(helper)) {
+    if (lstatSync(helper).isSymbolicLink()) throw Error('Refusing to sign a helper symlink');
+    run('/usr/bin/codesign', ['--force', '--sign', '-', '--identifier', `${BUNDLE_ID}.capsule`, '--timestamp=none', helper]);
+  }
   // Local ad-hoc signing seals resources; it neither uses an Apple identity nor notarizes.
   run('/usr/bin/codesign', [
     '--force',
     '--deep',
     '--sign',
     '-',
-    '--identifier',
-    BUNDLE_ID,
+    // Infer the parent identifier from Info.plist. A forced identifier here
+    // also propagates through --deep and overwrites the helper's identity.
     '--timestamp=none',
     '--entitlements',
     entitlements,
@@ -40,6 +45,6 @@ export function signDevApp(input, { platform = process.platform, spawn = spawnSy
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   if (!process.argv[2])
-    throw Error('Usage: node scripts/sign-macos-dev.mjs /path/to/Voice Input Dev.app');
+    throw Error('Usage: node scripts/sign-macos-dev.mjs /path/to/Speak More.app');
   console.log(JSON.stringify(signDevApp(process.argv[2]), null, 2));
 }
