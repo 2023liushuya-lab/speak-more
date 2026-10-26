@@ -18,12 +18,12 @@ Architecture: retain the pinned Tauri/Core native stack. Give this fork a unique
 
 - [x] Install exact toolchain meeting upstream MSRV (Cargo manifests currently require Rust 1.99) via official rustup into workspace-only directories; don't edit shell initialization.
 - [x] Set no incremental/debug symbols and limited jobs for the 16GB free-disk budget. Inspect space before long builds; no user file/cache deletion.
-- [ ] Run new Core CAS tests; report compile/runtime errors and fix only demonstrated blockers.
-- [ ] Build isolated macOS .app without installing or launching it. Inspect bundle identity, usage strings, code-signature status and own storage contracts.
-- [ ] If a gate is unavailable, preserve exact logs and truthful status; do not claim native validation passed. Development bundles must be sealed with scripts/sign-macos-dev.mjs and verified before delivery.
+- [x] Run new Core CAS tests; report compile/runtime errors and fix only demonstrated blockers.
+- [x] Build isolated macOS .app without installing or launching it. Inspect bundle identity, usage strings, code-signature status and own storage contracts.
+- [x] If a gate is unavailable, preserve exact logs and truthful status; do not claim native validation passed. Development bundles must be sealed with scripts/sign-macos-dev.mjs and verified before delivery.
 
 ## Task 3 — Review and acceptance handoff
 
-- [ ] Spec and quality review the isolation/build changes.
-- [ ] Prepare acceptance checklist: first launch with no recording, own data path; explicit subsequent permissions/microphone; toggle/cancel; known public audio to ASR; cleanup model; target insertion and Typeless comparison.
-- [ ] Update development-status, push feature branch and PR. Clearly separate installable test artifact, native tests, real microphone and target-app tests.
+- [x] Spec and quality review the isolation/build changes.
+- [x] Prepare acceptance checklist: first launch with no recording, own data path; explicit subsequent permissions/microphone; toggle/cancel; known public audio to ASR; cleanup model; target insertion and Typeless comparison.
+- [x] Update development-status, push feature branch and PR. Clearly separate installable test artifact, native tests, real microphone and target-app tests.

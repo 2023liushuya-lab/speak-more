@@ -15,7 +15,7 @@
 - 原始基线 npm build 已通过。
 - 改造后的 TypeScript + Vite production build、全部 src TypeScript 行为测试与选定 macOS/source contracts 由 npm test 运行。本轮 npm test 通过72个前端/macOS测试文件；另执行了新增CAS接线合同与mock行为检查。
 - 两阶段审查已完成：规范初审发现的3个P1已修复；复审和质量审查无剩余P0/P1。质量审查发现的快捷键闭包P2亦已修复。
-- Rust 1.99/rustfmt 已安装在父工作目录，未修改全局PATH。3个Core CAS真单测、1个原生隔离守卫真单测已通过；Tauri macOS首次编译及.app封装成功。最终固定源码包、开发签名、启动与真实IPC仍按验收报告逐项记录；编译不能替代录音/回填体验测试。
+- Rust 1.99/rustfmt 已安装在父工作目录，未修改全局PATH。3个Core CAS真单测、1个原生隔离守卫真单测已通过；固定源码的.app编译封装、开发签名、首次启动与真实Prompt IPC保存已通过，见 native-acceptance-report.md；这些不替代录音/回填体验测试。
 - npm run test:upstream 保留上游全量测试入口；原始上游发布/移动端工作流已移除，该入口不作为本项目本阶段通过声明。
 - GitHub frontend workflow 只运行前端检查；没有发布、签名、镜像、安装或上传模型的动作。
 
@@ -25,7 +25,7 @@
 
 ## 仍待实现/验证
 
-1. 最终测试包完整性/首次启动/真实IPC、关闭、退出与录音生命周期；Native隔离及首次编译已完成。
+1. 原生关闭/退出时的未保存保护与录音生命周期；测试包签名、首次启动与真实Prompt保存已验证。
 2. 单页五部分设置、简单历史、词典导入/下载、本地模型下拉下载状态。
 3. 真音量驱动的无边框录音条、toggle热键、目标校验与取消/去重全链路。
 4. 本机Codex/Claude Code受限适配器，未安装/未登录/取消/超时/无工具调用校验；当前没有把Codex OAuth伪装为CLI。
@@ -44,5 +44,4 @@
 - 本轮前端测试范围增至74个文件；安全/隔离source contracts 12项；新增开发签名脚本只允许自己的bundle并做strict verify，不使用Apple账号/公证。
 - 规范和质量审查无P0/P1；补齐首启contract、helper identity、临时fallback防御性隔离及签名负例测试。
 - 应用包为Apple Silicon调试测试版，尚未达到完整PRD：原生录音条、单页设置、简化历史、词典导入/导出、CLI整理和三类云同步仍待实现/验收。不把当前上游界面或已有代码称为最终体验。
-- 从未替换 /Applications/OpenLess.app。测试包及源SHA、签名/启动结果见后续原生验收报告。
-
+- 从未替换 /Applications/OpenLess.app。测试包、构建提交及签名/启动结果见 native-acceptance-report.md。用户接手配置后已停止UI操作，不读取或覆盖新凭据。
