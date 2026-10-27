@@ -1,5 +1,8 @@
-blank_issues_enabled: true
+blank_issues_enabled: false
 contact_links:
-  - name: OpenLess issue / PR 规范
-    url: https://github.com/Open-Less/openless
-    about: 提交前请确认中文正文、upstream 兼容标题、issue-first 和单一职责 PR 规则。
+  - name: 安装与配置 / Setup guide
+    url: https://github.com/2023liushuya-lab/voice-input-mac/blob/main/USAGE.md
+    about: 模型、服务连接、权限与常见错误说明。
+  - name: 隐私与安全 / Security
+    url: https://github.com/2023liushuya-lab/voice-input-mac/blob/main/SECURITY.md
+    about: 请勿在公开 Issue 提交凭据或私人录音。

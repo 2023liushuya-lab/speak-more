@@ -1,62 +1,45 @@
-name: 问题 / 缺陷
-description: 按 OpenLess 当前 issue 口径记录可复现或可审计的问题。
-title: "[area] "
+name: 报告问题 / Bug report
+description: 帮助我们复现 Speak More 的录音、识别、整理或回填问题。
+title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
-      value: |
-        所有人类可读内容必须使用中文。一个 issue 只描述一个可独立处理的问题。
-
-        标题硬约束：
-        - 使用中文短句，推荐格式：`[area] 现象或目标`
-        - `area` 使用仓库约定的范围名称，例如 `infra/devex`、`windows`、`macos`、`tauri`、`audio`、`asr`、`insertion`、`ui`
-        - 不使用 fork-only 状态前缀，例如 `status/ready`、`agent/*`、`scope/*`
-
-        Labels 硬约束：
-        - 必须恰好选择 1 个类型：`bug` / `enhancement` / `documentation`
-        - 如果仓库已配置优先级标签，必须恰好选择 1 个优先级：`critical` / `high` / `medium` / `low`
-        - 如果仓库已配置范围标签，必须至少选择 1 个范围：`area:*`
-        - 可选：`needs-split`
-        - 不要把 `status/*`、`kind/*`、`agent/*`、`scope/*` 用到 upstream 或 upstream-ready issue 上。
-  - type: textarea
-    id: symptom
+      value: "请勿提交 Key、登录令牌、个人录音或未脱敏的历史文字。English reports are welcome."
+  - type: input
+    id: version
     attributes:
-      label: 现象
-      description: 描述当前可观察到的问题、触发条件和证据。必要时列出日志、截图、layout、commit 或 PR。
-      placeholder: |
-        ## 现象
-
-        - 触发条件：
-        - 当前表现：
-        - 证据：
+      label: Speak More 版本 / Version
+      placeholder: "例如 0.1.0-beta.1"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: macOS 与芯片 / macOS and chip
+      placeholder: "例如 macOS 15 / Apple M3"
+    validations:
+      required: true
+  - type: input
+    id: services
+    attributes:
+      label: 识别、整理方式与目标应用 / Providers and target app
+      placeholder: "例如本地 SenseVoice + DeepSeek → 微信；不要填写 Key"
     validations:
       required: true
   - type: textarea
-    id: impact
+    id: steps
     attributes:
-      label: 影响
-      description: 说明对用户、开发、测试、视觉资产治理、构建或交付流程的影响。
-      placeholder: |
-        ## 影响
-
-        -
+      label: 重现步骤与实际结果 / Steps and actual result
     validations:
       required: true
   - type: textarea
-    id: acceptance
+    id: expected
     attributes:
-      label: 建议接受标准
-      description: 写成可验证的完成条件；不确定项写 TODO，不编造。
-      placeholder: |
-        ## 建议接受标准
-
-        - [ ]
-        - [ ]
+      label: 期望结果 / Expected result
     validations:
       required: true
   - type: textarea
-    id: todo
+    id: evidence
     attributes:
-      label: TODO / 不确定项
-      description: 只写尚未确认但必须保留的问题，不要补不存在的事实。
+      label: 脱敏截图或错误码 / Redacted evidence
