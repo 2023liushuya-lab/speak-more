@@ -223,3 +223,24 @@ fn processing_is_indeterminate_not_an_audio_meter_and_respects_reduce_motion() {
     let wave = wave_points(1.0, 0.0, 0, false);
     assert_eq!(wave.last().unwrap()[0] - wave.first().unwrap()[0], 128.0);
 }
+
+#[test]
+fn renderer_uses_graphics_without_recording_or_processing_labels() {
+    for phase in ["recording", "transcribing", "polishing", "inserting"] {
+        let ctx = egui::Context::default();
+        let mut capsule = BorderlessCapsule::default();
+        let mut frame = sample_frame();
+        frame.state.phase = phase.into();
+        let output = openless_capsule::run_pass(&ctx, egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0,158.0))),
+            ..Default::default()
+        }, |ui| { capsule.show(ui, &frame, false, true); });
+        assert!(!output.shapes.iter().any(|shape| matches!(shape.shape, Shape::Text(_))), "{phase} draws no redundant labels");
+        if phase != "recording" {
+            assert!(output.shapes.iter().any(|shape| match &shape.shape {
+                Shape::LineSegment { points, .. } => (points[1].x - points[0].x).abs() >= 124.0 && points[0].y == points[1].y,
+                _ => false,
+            }), "{phase} draws the compact progress rail");
+        }
+    }
+}

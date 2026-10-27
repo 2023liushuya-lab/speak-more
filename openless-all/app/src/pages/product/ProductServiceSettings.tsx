@@ -92,7 +92,10 @@ export function CredentialEditor({
     };
   }, [channelId, field.account, field.secret]);
   const persist = (next: string) => {
-    if (disabled) { setMessage('正在录音或处理，请结束后再保存配置。'); return; }
+    if (disabled) {
+      setMessage('正在录音或处理，请结束后再保存配置。');
+      return;
+    }
     const savedRevision = draftRevision.current;
     onPending?.(true);
     setMessage('正在保存…');
@@ -171,8 +174,10 @@ export function ProductServiceSettings({
   frozen = false,
   onEditPrompt,
   cliSlot,
+  onReady,
 }: {
   kind: ChannelKind;
+  onReady?: (ready: boolean) => void;
   frozen?: boolean;
   onEditPrompt?: () => void;
   cliSlot?: (provider: 'local-codex' | 'local-claude-code', channelId: string) => React.ReactNode;
@@ -188,11 +193,14 @@ export function ProductServiceSettings({
   const generation = useRef(0);
   const remembered = useRef(new Map<string, string>());
   const [pendingWrites, setPendingWrites] = useState(0);
-  const credentialPending = (pending: boolean) =>
+  const credentialPending = (pending: boolean) => {
+    if (pending) onReady?.(false);
     setPendingWrites((count) => Math.max(0, count + (pending ? 1 : -1)));
+  };
   const blocked = frozen || busy || pendingWrites > 0;
   useEffect(() => {
     let active = true;
+    onReady?.(false);
     void Promise.all([listProviderDescriptors(kind), listChannels(kind)])
       .then(([ds, cs]) => {
         if (!active) return;
@@ -202,7 +210,10 @@ export function ProductServiceSettings({
           remembered.current.set(current.providerType, current.id);
           setProvider(current.providerType);
           setChannelId(current.id);
-          setLocal(kind === 'asr' && current.providerType === 'experimental-sensevoice');
+          setLocal(
+            kind === 'asr' &&
+              ['experimental-sensevoice', 'experimental-textstream'].includes(current.providerType),
+          );
         }
       })
       .catch((e) => {
@@ -234,6 +245,7 @@ export function ProductServiceSettings({
     };
   }, [channelId, provider]);
   const choose = async (next: string, preferredId?: string) => {
+    onReady?.(false);
     const request = ++generation.current;
     setBusy(true);
     setMessage('正在保存…');
@@ -248,9 +260,12 @@ export function ProductServiceSettings({
       setProvider(next);
       setChannelId(id);
       setMessage('已保存 · 待验证');
-      if (kind === 'asr') setLocal(next === 'experimental-sensevoice');
+      if (kind === 'asr')
+        setLocal(['experimental-sensevoice', 'experimental-textstream'].includes(next));
+      return true;
     } catch (e) {
       if (request === generation.current) setMessage(`保存失败：${String(e)}`);
+      return false;
     } finally {
       if (request === generation.current) setBusy(false);
     }
@@ -262,9 +277,11 @@ export function ProductServiceSettings({
   const validate = async () => {
     setBusy(true);
     setMessage('正在验证…');
+    onReady?.(false);
     try {
       const result = await validateProviderCredentials(kind, channelId);
       setMessage(result.ok ? '连接可用；仍需实际语音测试' : '验证失败，请检查配置');
+      onReady?.(result.ok);
     } catch (e) {
       setMessage(`验证失败：${String(e)}`);
     } finally {
@@ -293,7 +310,10 @@ export function ProductServiceSettings({
           <select
             value={local ? 'local' : 'cloud'}
             disabled={blocked}
-            onChange={(e) => setLocal(e.target.value === 'local')}
+            onChange={(e) => {
+              setLocal(e.target.value === 'local');
+              onReady?.(false);
+            }}
           >
             <option value="cloud">云服务</option>
             <option value="local">本地模型</option>
@@ -304,7 +324,12 @@ export function ProductServiceSettings({
         <ProductModelSelect
           frozen={frozen}
           activeChannelId={channelId}
-          onUse={(id) => choose('experimental-sensevoice', id)}
+          onUse={async (id) => {
+            const channel = (await listChannels('asr')).find((c) => c.id === id);
+            if (!channel || !(await choose(channel.providerType, id)))
+              throw Error('模型启用失败，请重试');
+            onReady?.(true);
+          }}
         />
       ) : (
         <>
@@ -376,20 +401,26 @@ export function ProductServiceSettings({
                     <CredentialEditor
                       key={`${channelId}:${field.account}`}
                       channelId={channelId}
-                      disabled={frozen}
+                      disabled={frozen || busy}
                       field={field}
                       onPending={credentialPending}
                       onSaved={() => setMessage('配置已保存 · 待验证')}
                     />
                   ))}
-                  {kind === 'asr' && provider !== 'volcengine' && (
+                  {provider === 'tencent-cloud' && (
+                    <p>
+                      填写 SecretId 和 SecretKey 后，应用会自动查询所属账号，无需填写 AppID。
+                      密钥需有 cam:GetUserAppId 权限，对应账号还需开通语音识别服务。
+                    </p>
+                  )}
+                  {kind === 'asr' && !['volcengine', 'tencent-cloud'].includes(provider) && (
                     <CredentialEditor
                       disabled={frozen}
                       key={`${channelId}:model`}
                       channelId={channelId}
                       field={{
                         account: 'asr.model',
-                        label: provider === 'tencent-cloud' ? '识别引擎' : '模型',
+                        label: '模型',
                         placeholder: descriptor.defaultModel ?? '',
                       }}
                       onPending={credentialPending}
@@ -403,16 +434,25 @@ export function ProductServiceSettings({
               )}
         </>
       )}
+      {kind === 'asr' && channelId && (
+        <p className="sm-note">
+          当前使用：
+          {provider === 'experimental-sensevoice'
+            ? 'SenseVoice Small'
+            : provider === 'experimental-textstream'
+              ? 'Qwen3-ASR 0.6B'
+              : provider === 'tencent-cloud'
+                ? '腾讯云'
+                : provider === 'volcengine'
+                  ? '火山引擎'
+                  : '阿里云'}
+        </p>
+      )}
       <p className="sm-status" role="status">
         {message || (channelId ? '待验证' : '未配置')}
       </p>
-      {kind === 'llm' && (
+      {kind === 'llm' && onEditPrompt && (
         <>
-          <p className="sm-note">
-            文字整理仅能处理识别结果，无法恢复未被识别的语音。选用本地 ASR
-            只代表音频在本机识别；API、Codex 或 Claude Code
-            整理仍可能上传识别文字。客户端授权与同步账号独立。
-          </p>
           <button type="button" onClick={onEditPrompt} disabled={!onEditPrompt}>
             编辑整理 Prompt
           </button>

@@ -21,3 +21,12 @@
 ## 验证与 Git
 
 每项先需求审查，再独立代码质量审查；问题修复后重审。后端行为使用 TDD 与真实边界的模拟服务，前端做交互和原生构建检查；不反复跑与改动无关的测试。Cargo 共用构建目录，测试与构建串行。每个通过的切片由主 Agent 提交并推送现有草稿 PR；工人不暂存、提交、切分支或发布。任何工人不得读取真实密钥文件/应用凭据/用户历史，不得产生云端计费调用。
+
+## 调研后的实施约束
+
+- 本地推荐不能只补前端目录：现有 Sherpa 的 macOS 编译开关未启用。Zipformer 与 Whisper Small 需固定版本、逐文件大小/SHA256、原生启用和实际音频测试；两者共享渠道，使用中状态还需比较模型 alias。
+- 保留现有 SenseVoice 下载和活动状态，不强制迁移或重复下载。其权重采用自定义模型协议，固定 ONNX 转换包的商业使用与再分发仍有上游未解决讨论，不能以代码 MIT 代替权重许可；公开发布需单独解决许可链。
+- 云/本地的浏览分类必须与实际活动服务区分；下载后只有明确点击“使用”才切换。腾讯新渠道优先评估稳定中英引擎，已有引擎配置不静默覆盖，不自动更换计费档位。
+- 首次设置需能走到真实试录和用户主动回填验证。连接验证、模型下载完成和编译成功均不能代替整条链路验收。
+
+来源：[Sherpa Zipformer](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/zipformer-transducer-models.html)、[Whisper 导出](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/whisper/export-onnx.html)、[SenseVoice 固定转换包许可澄清](https://github.com/modelscope/FunASR/issues/3715)、[腾讯实时接口与引擎](https://cloud.tencent.com/document/product/1093/48982)。来源说明能力与约束，不代表本项目已通过原生验收。

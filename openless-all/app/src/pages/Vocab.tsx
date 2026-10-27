@@ -3,6 +3,7 @@ import { addVocab, listVocab, removeVocab, updateVocab } from '../lib/ipc/vocab'
 import {
   chooseVocabularyTxt,
   exportVocabularyTxt,
+  exportVocabularyTemplate,
   importVocabularyTxt,
 } from '../lib/ipc/vocab-txt';
 import { isTauriNow } from '../lib/ipc/shared';
@@ -20,6 +21,8 @@ import { Btn, PageHeader } from './_atoms';
 
 const fieldStyle = {
   width: '100%',
+  boxSizing: 'border-box',
+  flex: '1 1 0',
   minWidth: 0,
   padding: '12px 14px',
   border: '1px solid var(--ol-line)',
@@ -166,7 +169,7 @@ export function Vocab() {
       setMessage(current.length ? '词典已下载' : '词典为空，已下载空 TXT 文件');
     });
   return (
-    <section className="sm-content-page sm-vocab-page" style={{ height: '100%', overflow: 'auto' }}>
+    <section className="sm-content-page sm-vocab-page" style={{ minHeight: 0 }}>
       <PageHeader
         title="个人词典"
         desc="让常用词按你希望的写法出现。"
@@ -195,11 +198,33 @@ export function Vocab() {
           event.currentTarget.value = '';
         }}
       />
+      <details className="sm-import-help">
+        <summary>导入格式与模板</summary>
+        <p>
+          使用 UTF-8 编码的 .txt 文件，每行一个词。支持中英文，空行和重复词会自动跳过；单词条最多
+          100 字，文件不超过 2 MB。
+        </p>
+        <a
+          href="/templates/词典模板.txt"
+          download="Speak-More-词典模板.txt"
+          onClick={(event) => {
+            if (isTauriNow()) {
+              event.preventDefault();
+              void run(async () => {
+                if (await exportVocabularyTemplate()) setMessage('模板已下载');
+              });
+            }
+          }}
+        >
+          下载词典模板 ↓
+        </a>
+      </details>
       <form
         onSubmit={(event) => {
           event.preventDefault();
           void add();
         }}
+        className="sm-vocab-add"
         style={{ display: 'flex', gap: 12, marginBottom: 24 }}
       >
         <input
@@ -268,9 +293,6 @@ export function Vocab() {
             </Btn>
           </div>
         </div>
-      )}
-      {!loading && !loadError && items.length === 0 && (
-        <p style={{ color: 'var(--ol-ink-3)' }}>词典还是空的。添加常用词，或导入 UTF-8 TXT。</p>
       )}
       {items.map((item) => (
         <div

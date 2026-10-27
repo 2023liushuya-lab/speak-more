@@ -117,14 +117,17 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
       setResults((previous) => ({ ...previous, [item.id]: text }));
       setMessage('整理完成，可复制；不会自动填入其他应用。');
     } catch {
-      setMessage('整理失败，原文仍保留，可重试或复制原文。');
+      setMessage('整理失败，原文仍保留，可重试或使用右侧复制。');
     } finally {
       inFlight.current.delete(item.id);
       setRetrying(new Set(inFlight.current));
     }
   };
   return (
-    <section className="sm-content-page sm-history-page" style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <section
+      className="sm-content-page sm-history-page"
+      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+    >
       <PageHeader title="历史记录" desc="仅保存在本机。" />
       <div
         role="status"
@@ -280,13 +283,6 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
                             {retrying.has(item.id) ? '正在整理…' : '重试整理'}
                           </Btn>
                         )}
-                        <Btn
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => void copy(item.rawTranscript)}
-                        >
-                          复制原文
-                        </Btn>
                       </span>
                     )}
                   </div>

@@ -154,6 +154,15 @@ impl BorderlessCapsule {
         } else {
             self.smoothed
         };
+        if processing || phase == "inserting" || frame.state.warming {
+            let rail = [center - vec2(64.0, 0.0), center + vec2(64.0, 0.0)];
+            ui.painter().line_segment(rail, Stroke::new(4.0, ink.gamma_multiply(0.18)));
+            let fraction = if reduced { 0.5 } else {
+                (1.0 - (now as f32 * 2.5).cos()) * 0.5
+            };
+            let start = center + vec2(-62.0 + fraction * 88.0, 0.0);
+            ui.painter().line_segment([start, start + vec2(36.0, 0.0)], Stroke::new(4.0, ink));
+        } else {
         for layer in 0..3 {
             let points: Vec<egui::Pos2> =
                 activity_points(wave_level, now as f32, layer, reduced, processing)
@@ -181,6 +190,7 @@ impl BorderlessCapsule {
                     ink.gamma_multiply(1.0 - layer as f32 * 0.24),
                 ),
             ));
+        }
         }
         let mut action = CapsuleAction::None;
         let cancel_enabled = frame.interactive && state.cancel && !self.cancel_sent;
@@ -266,19 +276,7 @@ impl BorderlessCapsule {
         if matches!(action, CapsuleAction::Cancel) {
             self.cancel_sent = true;
         }
-        let notice = if phase == "failed" {
-            frame.state.text.as_str()
-        } else if state.processing_label {
-            "正在整理"
-        } else if frame.state.warming {
-            "正在启动"
-        } else if phase == "inserting" {
-            "正在填入"
-        } else if phase == "recording" {
-            "正在录音"
-        } else {
-            ""
-        };
+        let notice = if phase == "failed" { frame.state.text.as_str() } else { "" };
         if !notice.is_empty() {
             ui.painter().text(
                 center - vec2(0.0, 32.0),
@@ -288,7 +286,7 @@ impl BorderlessCapsule {
                 ink,
             );
         }
-        if !reduced && !frame.leaving && matches!(phase, "recording" | "transcribing" | "polishing")
+        if !reduced && !frame.leaving && matches!(phase, "recording" | "transcribing" | "polishing" | "inserting")
         {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(16));

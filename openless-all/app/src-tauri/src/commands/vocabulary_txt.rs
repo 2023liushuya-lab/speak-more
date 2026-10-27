@@ -71,3 +71,15 @@ pub async fn export_vocab_txt(app: AppHandle, core: CoreState<'_>) -> Result<boo
     .await
     .map_err(|_| "下载词典失败".to_string())?
 }
+
+#[tauri::command]
+pub async fn export_vocab_template(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || {
+        let Some(file) = app.dialog().file().add_filter("UTF-8 TXT", &["txt"])
+            .set_file_name("Speak-More-词典模板.txt").blocking_save_file() else { return Ok(false); };
+        let path = file.into_path().map_err(|_| "无法保存至所选位置".to_string())?;
+        std::fs::write(path, include_bytes!("../../../public/templates/词典模板.txt"))
+            .map_err(|_| "下载模板失败".to_string())?;
+        Ok(true)
+    }).await.map_err(|_| "下载模板失败".to_string())?
+}

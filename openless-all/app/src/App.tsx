@@ -31,6 +31,9 @@ const AutoUpdateGate = lazy(() =>
 const FloatingShell = lazy(() =>
   import('./components/FloatingShell').then((m) => ({ default: m.FloatingShell })),
 );
+const ProductOnboarding = lazy(() =>
+  import('./components/ProductOnboarding').then((m) => ({ default: m.ProductOnboarding })),
+);
 const Onboarding = lazy(() =>
   import('./components/Onboarding').then((m) => ({ default: m.Onboarding })),
 );
@@ -384,7 +387,7 @@ function ReadyApp({
       const mOk = m === 'granted' || m === 'notApplicable' || m === 'noDevice';
       if (os === 'mac') {
         setInitialSettingsNeeded(!aOk || !mOk);
-        setGate('ready');
+        setGate(localStorage.getItem('speakMore.setup.v1') ? 'ready' : 'onboarding');
       } else setGate(aOk && mOk ? 'ready' : 'onboarding');
     })().catch((error) => {
       console.warn('[startup] permission gate failed', error);
@@ -431,6 +434,12 @@ function ReadyApp({
     };
   }, [os]);
 
+  useEffect(() => {
+    const reopen = () => setGate('onboarding');
+    window.addEventListener('speakmore:setup', reopen);
+    return () => window.removeEventListener('speakmore:setup', reopen);
+  }, []);
+
   if (gate === 'checking') {
     return <CoreStartupScreen />;
   }
@@ -475,7 +484,11 @@ function ReadyApp({
         {!mobileQaOpen &&
           !mobileVoiceEditOpen &&
           (gate === 'onboarding' ? (
-            <Onboarding onComplete={completeOnboarding} />
+            os === 'mac' ? (
+              <ProductOnboarding onComplete={completeOnboarding} />
+            ) : (
+              <Onboarding onComplete={completeOnboarding} />
+            )
           ) : (
             <FloatingShell os={os} initialSettings={initialSettingsNeeded} />
           ))}

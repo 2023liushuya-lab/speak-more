@@ -1,0 +1,150 @@
+.sm-setup {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  background: var(--ol-surface);
+  color: var(--ol-ink);
+}
+.sm-setup-rail {
+  width: 230px;
+  flex-shrink: 0;
+  padding: 64px 22px 28px;
+  display: flex;
+  flex-direction: column;
+  background: var(--ol-sidebar-bg);
+}
+.sm-setup-brand {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 54px;
+  font-size: 16px;
+}
+.sm-setup-rail ol {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+.sm-setup-rail li {
+  margin-bottom: 16px;
+}
+.sm-setup-rail button {
+  border: 0;
+  background: transparent;
+  color: var(--ol-ink-3);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 6px;
+}
+.sm-setup-rail li span {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--ol-surface-2);
+  margin-right: 10px;
+}
+.sm-setup-rail li[aria-current] button {
+  color: var(--ol-ink);
+  font-weight: 600;
+}
+.sm-setup-rail li[aria-current] span {
+  background: var(--ol-ink);
+  color: var(--ol-surface);
+}
+.sm-setup-rail .sm-setup-later {
+  margin-top: auto;
+}
+.sm-setup-main.sm-settings-page {
+  flex: 1;
+  min-width: 0;
+  max-width: 760px;
+  padding: 88px 48px 32px;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.sm-setup-heading > span {
+  font-size: 11px;
+  color: var(--ol-ink-3);
+}
+.sm-setup-heading h1 {
+  margin: 18px 0 12px;
+  font-size: 30px;
+}
+.sm-setup-heading p {
+  color: var(--ol-ink-3);
+  margin-bottom: 40px;
+}
+.sm-setup-task {
+  min-height: 240px;
+}
+.sm-setup-permission {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  padding: 24px 0;
+  border-bottom: 1px solid var(--ol-line);
+}
+.sm-setup-permission p,
+.sm-setup-try p {
+  color: var(--ol-ink-3);
+  font-size: 13px;
+  line-height: 1.8;
+}
+.sm-setup-permission button {
+  flex-shrink: 0;
+}
+.sm-setup-footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 40px;
+}
+.sm-setup-footer .sm-setup-next {
+  color: var(--ol-surface);
+  background: var(--ol-ink);
+  min-width: 96px;
+}
+.sm-setup-try {
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 1px solid var(--ol-line);
+}
+.sm-setup-try blockquote {
+  margin: 20px 0;
+  font-size: 17px;
+  line-height: 1.8;
+}
+.sm-setup-cli-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-top: 20px;
+}
+@media (max-width: 800px) {
+  .sm-setup-rail {
+    width: 190px;
+    padding-inline: 14px;
+  }
+  .sm-setup-main.sm-settings-page {
+    padding: 64px 24px 24px;
+  }
+}
+.sm-setup,
+.sm-setup * {
+  box-sizing: border-box;
+}
+.sm-setup {
+  width: 100%;
+  flex: 1;
+  min-width: 0;
+}
+.sm-setup-main.sm-settings-page {
+  width: 100%;
+  margin: 0 auto;
+}

@@ -196,9 +196,6 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
           font: '14px/1.85 var(--ol-font-sans)',
         }}
       />
-      <p style={{ margin: 0, color: 'var(--ol-ink-3)', fontSize: 13 }}>
-        可用 {'{{HOTWORDS}}'} 引用词典。文字整理只接收识别结果，无法恢复未识别的声音或判断原始语调。
-      </p>
       {error && (
         <p role="alert" style={{ color: 'var(--ol-red, #b44747)' }}>
           {error}

@@ -94,3 +94,34 @@
     transition: none;
   }
 }
+
+.sm-processing-track {
+  flex: 0 0 128px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  box-shadow: 0 0 0 1px #fafafa80;
+}
+.sm-processing-track > span {
+  display: block;
+  width: 36px;
+  height: 100%;
+  background: currentColor;
+  border-radius: inherit;
+  animation: sm-processing 1.25s ease-in-out infinite alternate;
+}
+@keyframes sm-processing {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(92px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sm-processing-track > span {
+    animation: none;
+    transform: translateX(46px);
+  }
+}

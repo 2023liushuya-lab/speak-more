@@ -5,7 +5,9 @@ export function ProductLocalCli({
   provider,
   channelId,
   frozen = false,
+  onReady,
 }: {
+  onReady?: (ready: boolean) => void;
   frozen?: boolean;
   provider: 'local-codex' | 'local-claude-code';
   channelId: string;
@@ -19,6 +21,7 @@ export function ProductLocalCli({
   useEffect(() => {
     detectionGeneration.current += 1;
     setResult(null);
+    onReady?.(false);
     setError('');
     setBusy(false);
   }, [provider, channelId]);
@@ -28,7 +31,10 @@ export function ProductLocalCli({
     setError('');
     try {
       const next = await detectLocalCliProvider({ providerType: provider });
-      if (generation === detectionGeneration.current) setResult(next);
+      if (generation === detectionGeneration.current) {
+        setResult(next);
+        onReady?.(next.installed && next.loggedIn && next.supported);
+      }
     } catch (e) {
       if (generation === detectionGeneration.current) setError(String(e));
     } finally {

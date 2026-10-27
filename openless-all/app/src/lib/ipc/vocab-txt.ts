@@ -28,3 +28,7 @@ export function importVocabularyTxt(
 export function exportVocabularyTxt(): Promise<boolean> {
   return invokeOrMock('export_vocab_txt', undefined, () => false);
 }
+
+export function exportVocabularyTemplate(): Promise<boolean> {
+  return invokeOrMock('export_vocab_template', undefined, () => false);
+}

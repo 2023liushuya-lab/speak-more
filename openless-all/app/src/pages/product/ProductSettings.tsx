@@ -11,7 +11,6 @@ import {
   requestAccessibilityPermission,
   triggerMicrophonePrompt,
 } from '../../lib/ipc/permissions';
-import { useExperimentalAsr } from '../../lib/useExperimentalAsr';
 import type { MicrophoneDevice, PermissionStatus, ShortcutBinding } from '../../lib/types';
 import { ProductServiceSettings } from './ProductServiceSettings';
 import { ProductLocalCli } from './ProductLocalCli';
@@ -57,7 +56,6 @@ export function ProductSettings({
   const [accessibility, setAccessibility] = useState<PermissionStatus | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [pending, setPending] = useState(false);
-  const model = useExperimentalAsr(true);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -113,12 +111,14 @@ export function ProductSettings({
     await refresh();
     setCapturing(false);
   };
-  const sense = model.models.find((s) => s.model === 'sense-voice');
   return (
     <div className="sm-settings-page" data-product-settings="single-page">
       <header>
         <h1>设置</h1>
         <p>按你的习惯，配置语音输入。</p>
+        <button type="button" onClick={() => window.dispatchEvent(new Event('speakmore:setup'))}>
+          重新配置向导
+        </button>
       </header>
       <section className="sm-settings-section" aria-labelledby="sm-asr">
         <h2 id="sm-asr">语音识别</h2>
@@ -131,7 +131,12 @@ export function ProductSettings({
           frozen={modelBusy}
           onEditPrompt={onEditPrompt}
           cliSlot={(provider, channelId) => (
-            <ProductLocalCli frozen={modelBusy} key={channelId} provider={provider} channelId={channelId} />
+            <ProductLocalCli
+              frozen={modelBusy}
+              key={channelId}
+              provider={provider}
+              channelId={channelId}
+            />
           )}
         />
       </section>
@@ -296,36 +301,6 @@ export function ProductSettings({
           perform={perform}
           updatePrefs={updatePrefs}
         />
-        <div className="sm-row">
-          <span>
-            本地模型 · SenseVoice Small
-            <br />
-            <small>
-              {sense ? `${(sense.downloadedBytes / 1024 / 1024).toFixed(1)} MB` : '正在读取占用'}
-              {sense?.channelId === prefs?.activeAsrProvider ? ' · 正在使用' : ''}
-            </small>
-          </span>
-          <button
-            type="button"
-            disabled={
-              !sense ||
-              sense.channelId === prefs?.activeAsrProvider ||
-              modelBusy ||
-              pending ||
-              model.pending.includes('sense-voice') ||
-              ['downloading', 'preparing', 'removing'].includes(sense.phase)
-            }
-            onClick={() => {
-              if (sense && window.confirm('删除 SenseVoice Small 模型文件？下次使用需要重新下载。'))
-                void perform(async () => {
-                  if (sense.enabled) await model.toggle('sense-voice', false);
-                  await model.remove('sense-voice');
-                }, '模型已删除');
-            }}
-          >
-            删除模型
-          </button>
-        </div>
         <p className="sm-note">
           原始录音仅在会话期间临时存在，完成或取消后清理；历史、音频、服务 Key
           和模型文件不参与同步。

@@ -101,9 +101,7 @@ await assert.rejects(() =>
 );
 assert.deepEqual(channels, beforeFailure, 'failed activation restores enabled state');
 assert.deepEqual(
-  credentialFields('asr', 'tencent_cloud')
-    .filter((f) => f.secret)
-    .map((f) => f.account),
+  credentialFields('asr', 'tencent_cloud').map((f) => f.account),
   ['tencent_cloud.secret_id', 'tencent_cloud.secret_key'],
 );
 assert(

@@ -123,18 +123,7 @@ export function OpenLessPill({
     window.addEventListener('keydown', cancel);
     return () => window.removeEventListener('keydown', cancel);
   }, [controls.cancel, preview, cancelled]);
-  const notice =
-    state === 'error'
-      ? message || '处理失败，请重试'
-      : committing
-        ? '正在填入'
-        : warming
-          ? '正在启动'
-          : processing
-            ? '正在整理'
-            : state === 'recording'
-              ? '正在录音'
-              : '';
+  const notice = state === 'error' ? message || '处理失败，请重试' : '';
   return (
     <div
       className="sm-borderless-capsule"
@@ -157,11 +146,17 @@ export function OpenLessPill({
       >
         <Icon name="close" size={23} strokeWidth={1.7} />
       </button>
-      <CapsuleWaveform
-        level={level}
-        active={state === 'recording' && !warming && !leaving && !committing}
-        processing={processing}
-      />
+      {processing || committing || warming ? (
+        <div
+          className="sm-processing-track"
+          role="progressbar"
+          aria-label={committing ? '填入文字' : '处理语音'}
+        >
+          <span />
+        </div>
+      ) : (
+        <CapsuleWaveform level={level} active={state === 'recording' && !leaving} />
+      )}
       <button
         type="button"
         className="sm-recording-action"

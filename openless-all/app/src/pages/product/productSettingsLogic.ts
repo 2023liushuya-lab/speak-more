@@ -55,7 +55,6 @@ export function credentialFields(
     ];
   if (auth === 'tencent_cloud')
     return [
-      { account: 'tencent_cloud.app_id', label: 'AppID' },
       { account: 'tencent_cloud.secret_id', label: 'SecretId', secret: true },
       { account: 'tencent_cloud.secret_key', label: 'SecretKey', secret: true },
     ];
