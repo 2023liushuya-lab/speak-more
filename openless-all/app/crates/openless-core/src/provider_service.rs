@@ -266,10 +266,13 @@ impl ProviderService {
                             )
                         })?
                     }
-                    _ => Arc::new(SharedCloudTranscriptionEngine::with_task_spawner(
-                        Arc::clone(&self.credentials),
-                        Arc::clone(&self.task_spawner),
-                    )),
+                    _ => Arc::new(
+                        SharedCloudTranscriptionEngine::with_task_spawner(
+                            Arc::clone(&self.credentials),
+                            Arc::clone(&self.task_spawner),
+                        )
+                        .with_account_transport(Arc::clone(&self.transport)),
+                    ),
                 };
                 let session = tokio::select! {
                     _ = wait_for_cancellation(cancellation.clone()) => return Err(cancelled_request()),
@@ -682,10 +685,11 @@ fn stepfun_no_speech_is_valid(error: &BackendError) -> bool {
 
 fn provider_no_final_is_valid(error: &BackendError) -> bool {
     error.code == BackendErrorCode::Provider
-        && error
-            .message
-            .to_ascii_lowercase()
-            .contains("no final result")
+        && (error.message == "腾讯云语音识别未返回最终结果，请重试。"
+            || error
+                .message
+                .to_ascii_lowercase()
+                .contains("no final result"))
 }
 
 fn sanitize_validation_error(error: BackendError) -> BackendError {
@@ -693,6 +697,11 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
         return error;
     }
     let message = error.message.as_str();
+    if crate::tencent_account::safe_error(message)
+        || crate::cloud_providers::safe_tencent_asr_error(message)
+    {
+        return error;
+    }
     for code in [
         "llmResponseIncomplete",
         "llmStreamError",
@@ -1495,6 +1504,66 @@ mod tests {
 
         assert_eq!(error.message, "providerHttpStatus:401");
         assert!(!format!("{error:?}").contains("response-secret"));
+    }
+
+    #[tokio::test]
+    async fn tencent_validation_uses_two_keys_and_preserves_safe_account_errors() {
+        use crate::credentials::{
+            TENCENT_CLOUD_SECRET_ID_ACCOUNT, TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+        };
+        let credentials = Arc::new(InMemoryCredentialStore::default());
+        let channel = create_channel_with_values(
+            &credentials,
+            ChannelKind::Asr,
+            "tencent-cloud",
+            &[
+                (TENCENT_CLOUD_SECRET_ID_ACCOUNT, "validation-id"),
+                (TENCENT_CLOUD_SECRET_KEY_ACCOUNT, "validation-key"),
+            ],
+        )
+        .await;
+        let transport = Arc::new(FakeProviderTransport::default());
+        transport.push_response(
+            200,
+            br#"{"Response":{"Error":{"Code":"UnauthorizedOperation","Message":"SENSITIVE"}}}"#
+                .to_vec(),
+        );
+        let service = ProviderService::new_with_transport(
+            credentials,
+            Arc::new(crate::TokioTaskSpawner),
+            transport.clone(),
+        );
+        let error = service
+            .validate(ProviderRequest {
+                kind: ProviderKind::Asr,
+                channel_id: Some(channel),
+                thinking_enabled: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, crate::tencent_account::PERMISSION);
+        assert_eq!(transport.requests().len(), 1);
+        assert!(!format!("{error:?}").contains("SENSITIVE"));
+    }
+
+    #[test]
+    fn tencent_validation_retains_distinct_actionable_asr_errors() {
+        for message in [
+            "腾讯云语音识别鉴权失败（4002），请检查 SecretId 和 SecretKey 是否匹配。",
+            "腾讯云语音识别尚未开通（4003），请在密钥所属账号开通语音识别服务。",
+            "腾讯云语音识别额度不足（4004），请检查可用额度及后付费服务是否已开通。",
+            "腾讯云账号已欠费（4005），请结清欠费后重试。",
+        ] {
+            assert_eq!(
+                sanitize_validation_error(provider_error(message)).message,
+                message
+            );
+        }
+        assert_eq!(
+            sanitize_validation_error(provider_error("Tencent Cloud ASR failed: SENSITIVE"))
+                .message,
+            "provider validation failed"
+        );
     }
 
     #[test]

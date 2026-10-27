@@ -563,6 +563,41 @@ impl CredentialStore for LinuxCredentialStore {
         })
     }
 
+    fn read_many(
+        &self,
+        keys: Vec<CredentialKey>,
+    ) -> BoxFuture<'static, Result<Vec<Option<SecretValue>>, BackendError>> {
+        let store = self.clone();
+        Box::pin(async move {
+            #[cfg(target_os = "linux")]
+            {
+                tokio::task::spawn_blocking(move || {
+                    // Writers hold this lock while updating Secret Service.
+                    let state = store
+                        .state
+                        .lock()
+                        .expect("credential metadata lock poisoned");
+                    keys.iter()
+                        .map(|key| {
+                            if state.keys.contains(key) {
+                                require_committed_value(read_secret(key)?)
+                            } else {
+                                Ok(None)
+                            }
+                        })
+                        .collect()
+                })
+                .await
+                .map_err(join_error)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (store, keys);
+                unsupported_keyring()
+            }
+        })
+    }
+
     fn write(
         &self,
         key: CredentialKey,

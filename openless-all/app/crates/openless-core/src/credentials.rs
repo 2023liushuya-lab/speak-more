@@ -423,6 +423,26 @@ pub trait CredentialStore: Send + Sync {
         key: CredentialKey,
     ) -> BoxFuture<'static, Result<Option<SecretValue>, BackendError>>;
 
+    /// Read related provider credentials together. Mutable vault adapters must
+    /// override this method under their write lock to provide a coherent image.
+    /// The default preserves compatibility for external immutable adapters.
+    fn read_many(
+        &self,
+        keys: Vec<CredentialKey>,
+    ) -> BoxFuture<'static, Result<Vec<Option<SecretValue>>, BackendError>> {
+        let reads = keys
+            .into_iter()
+            .map(|key| self.read(key))
+            .collect::<Vec<_>>();
+        Box::pin(async move {
+            let mut values = Vec::with_capacity(reads.len());
+            for read in reads {
+                values.push(read.await?);
+            }
+            Ok(values)
+        })
+    }
+
     fn write(
         &self,
         key: CredentialKey,
@@ -1114,6 +1134,15 @@ impl CredentialStore for InMemoryCredentialStore {
         Box::pin(async move { Ok(value) })
     }
 
+    fn read_many(
+        &self,
+        keys: Vec<CredentialKey>,
+    ) -> BoxFuture<'static, Result<Vec<Option<SecretValue>>, BackendError>> {
+        let values = self.values.read().expect("credential values lock poisoned");
+        let snapshot = keys.iter().map(|key| values.get(key).cloned()).collect();
+        Box::pin(async move { Ok(snapshot) })
+    }
+
     fn write(
         &self,
         key: CredentialKey,
@@ -1315,6 +1344,43 @@ fn unsupported_credentials<T>() -> BoxFuture<'static, Result<T, BackendError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_many_keeps_a_coherent_pair_when_credentials_change_before_await() {
+        let store = InMemoryCredentialStore::default();
+        let keys = [
+            TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+        ]
+        .into_iter()
+        .map(|account| {
+            CredentialKey::new(CredentialNamespace::Asr, Some("channel".into()), account).unwrap()
+        })
+        .collect::<Vec<_>>();
+        for (key, value) in keys.iter().cloned().zip(["old-id", "old-key"]) {
+            store.write(key, SecretValue::new(value)).await.unwrap();
+        }
+        let snapshot = store.read_many(keys.clone());
+        store
+            .write(keys[1].clone(), SecretValue::new("new-key"))
+            .await
+            .unwrap();
+        let old = snapshot
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|value| value.unwrap().into_exposed())
+            .collect::<Vec<_>>();
+        assert_eq!(old, ["old-id", "old-key"]);
+        let new = store
+            .read_many(keys)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|value| value.unwrap().into_exposed())
+            .collect::<Vec<_>>();
+        assert_eq!(new, ["old-id", "new-key"]);
+    }
 
     #[test]
     fn sync_secret_accounts_cannot_reach_provider_or_other_app_credentials() {

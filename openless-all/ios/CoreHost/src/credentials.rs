@@ -246,6 +246,34 @@ impl CredentialStore for IosCredentialStore {
             .map(|(_, v)| SecretValue::new(v.clone()));
         Box::pin(async move { Ok(value) })
     }
+    fn read_many(
+        &self,
+        keys: Vec<CredentialKey>,
+    ) -> BoxFuture<'static, Result<Vec<Option<SecretValue>>, BackendError>> {
+        let doc = self.vault.document.lock().unwrap();
+        let values = keys
+            .into_iter()
+            .map(|mut key| {
+                if key.provider_id.is_none() {
+                    let slot = match key.namespace {
+                        CredentialNamespace::Asr => Some(ProviderSlot::Asr),
+                        CredentialNamespace::Llm => Some(ProviderSlot::Llm),
+                        CredentialNamespace::Omni => Some(ProviderSlot::Omni),
+                        _ => None,
+                    };
+                    if let Some(slot) = slot {
+                        key.provider_id = Some(doc.metadata.active_provider(slot));
+                    }
+                }
+                doc.values
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| SecretValue::new(v.clone()))
+            })
+            .collect();
+        Box::pin(async move { Ok(values) })
+    }
+
     fn write(
         &self,
         key: CredentialKey,

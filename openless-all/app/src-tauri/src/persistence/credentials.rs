@@ -3639,6 +3639,20 @@ impl CredentialsVault {
         Ok(lookup_account(&root, account))
     }
 
+    /// Capture related credentials from one vault image under the write lock.
+    pub fn get_many_for_asr_provider(
+        id: &str,
+        accounts: Vec<CredentialAccount>,
+    ) -> Result<Vec<Option<String>>> {
+        let _guard = credentials_lock().lock();
+        let mut root = load_credentials_for_update()?;
+        root.active.asr = id.to_string();
+        Ok(accounts
+            .into_iter()
+            .map(|account| lookup_account(&root, account))
+            .collect())
+    }
+
     pub fn set_for_asr_provider(id: &str, account: CredentialAccount, value: &str) -> Result<()> {
         mutate_credentials(openless_core::credentials::ChangeOrigin::User, |root| {
             let active = root.active.asr.clone();

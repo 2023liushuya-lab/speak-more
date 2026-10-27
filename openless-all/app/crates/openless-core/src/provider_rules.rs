@@ -523,9 +523,7 @@ pub fn auth_requirement_satisfied(
         AuthRequirement::Volcengine => volcengine_configured(configuration),
         AuthRequirement::Xfyun => configuration.xfyun_app_id && configuration.xfyun_api_key,
         AuthRequirement::TencentCloud => {
-            configuration.tencent_cloud_app_id
-                && configuration.tencent_cloud_secret_id
-                && configuration.tencent_cloud_secret_key
+            configuration.tencent_cloud_secret_id && configuration.tencent_cloud_secret_key
         }
         AuthRequirement::OAuth => configuration.codex_oauth && model,
         AuthRequirement::Siwc => false, // Backend combines the local-only SIWC session with the selected model.
@@ -1536,7 +1534,6 @@ mod tests {
         );
         let mut configuration = CredentialConfiguration::default();
         assert!(!auth_requirement_satisfied(&asr, &configuration));
-        configuration.tencent_cloud_app_id = true;
         configuration.tencent_cloud_secret_id = true;
         configuration.tencent_cloud_secret_key = true;
         assert!(auth_requirement_satisfied(&asr, &configuration));

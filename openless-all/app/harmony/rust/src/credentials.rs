@@ -220,6 +220,45 @@ impl CredentialStore for HarmonyCredentials {
                 .cloned())
         })
     }
+    fn read_many(
+        &self,
+        keys: Vec<CredentialKey>,
+    ) -> BoxFuture<'static, Result<Vec<Option<SecretValue>>, BackendError>> {
+        let values = self.values.clone();
+        let directory = self.directory.clone();
+        Box::pin(async move {
+            // Resolve scoped aliases before taking the same lock used by writes.
+            let mut resolved = Vec::with_capacity(keys.len());
+            for mut key in keys {
+                let original = key.clone();
+                if key.provider_id.is_none()
+                    && matches!(
+                        key.namespace,
+                        CredentialNamespace::Asr
+                            | CredentialNamespace::Llm
+                            | CredentialNamespace::Omni
+                    )
+                {
+                    key.provider_id = Some(
+                        directory
+                            .active_provider(match key.namespace {
+                                CredentialNamespace::Llm => ProviderSlot::Llm,
+                                CredentialNamespace::Omni => ProviderSlot::Omni,
+                                _ => ProviderSlot::Asr,
+                            })
+                            .await?,
+                    );
+                }
+                resolved.push((key, original));
+            }
+            let values = values.lock().map_err(failure)?;
+            Ok(resolved
+                .iter()
+                .map(|(key, original)| values.get(key).or_else(|| values.get(original)).cloned())
+                .collect())
+        })
+    }
+
     fn write(
         &self,
         mut key: CredentialKey,

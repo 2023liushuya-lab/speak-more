@@ -102,6 +102,9 @@ pub const SHARED_OMNI_PROVIDER_TYPES: &[&str] = &["openai", "gemini", "dashscope
 pub struct SharedCloudTranscriptionEngine {
     credentials: Arc<dyn CredentialStore>,
     task_spawner: Arc<dyn TaskSpawner>,
+    account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    #[cfg(test)]
+    tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl SharedCloudTranscriptionEngine {
@@ -116,7 +119,27 @@ impl SharedCloudTranscriptionEngine {
         Self {
             credentials,
             task_spawner,
+            account_transport: Arc::new(crate::provider_transport::ReqwestProviderTransport::new()),
+            #[cfg(test)]
+            tencent_connection_attempts: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn observe_tencent_connections(
+        mut self,
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> Self {
+        self.tencent_connection_attempts = Some(attempts);
+        self
+    }
+
+    pub fn with_account_transport(
+        mut self,
+        transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    ) -> Self {
+        self.account_transport = transport;
+        self
     }
 }
 
@@ -161,21 +184,37 @@ impl CloudTranscriptionPreparation {
 
 struct PreparedCloudTranscription {
     preparation: CloudTranscriptionPreparation,
+    startup_cancellation: crate::provider_transport::ProviderCancellation,
     task_spawner: Arc<dyn TaskSpawner>,
+    account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    #[cfg(test)]
+    tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
 
 impl PreparedTranscription for PreparedCloudTranscription {
+    fn cancel_start(&self) {
+        self.startup_cancellation.cancel();
+    }
+
     fn start(
         &self,
         partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
         let preparation = self.preparation.clone();
+        let account_transport = Arc::clone(&self.account_transport);
+        let startup_cancellation = self.startup_cancellation.clone();
+        #[cfg(test)]
+        let tencent_connection_attempts = self.tencent_connection_attempts.clone();
         let task_spawner = Arc::clone(&self.task_spawner);
         Box::pin(async move {
             let (kind, asr_call_label) = build_cloud_transcription_session(
                 &preparation,
                 Arc::clone(&task_spawner),
                 partials,
+                account_transport,
+                startup_cancellation,
+                #[cfg(test)]
+                tencent_connection_attempts,
             )
             .await?;
             Ok(Arc::new(CloudTranscriptionSession {
@@ -223,7 +262,11 @@ impl TranscriptionEngine for SharedCloudTranscriptionEngine {
                 prepare_cloud_transcription(credentials.as_ref(), Arc::clone(&context)).await?;
             Ok(Arc::new(PreparedCloudTranscription {
                 preparation,
+                startup_cancellation: crate::provider_transport::ProviderCancellation::new(),
                 task_spawner: Arc::clone(&self.task_spawner),
+                account_transport: Arc::clone(&self.account_transport),
+                #[cfg(test)]
+                tencent_connection_attempts: self.tencent_connection_attempts.clone(),
             }) as Arc<dyn PreparedTranscription>)
         })
     }
@@ -421,14 +464,51 @@ where
 async fn read_asr_channel_credentials(
     credentials: &dyn CredentialStore,
     channel_id: &str,
+    coherent_tencent: bool,
 ) -> Result<HashMap<&'static str, Option<String>>, BackendError> {
     let mut values = HashMap::new();
     for account in ASR_SNAPSHOT_ACCOUNTS {
+        if coherent_tencent
+            && [
+                TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+                TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+            ]
+            .contains(account)
+        {
+            continue;
+        }
         values.insert(
             *account,
             read_channel_credential(credentials, CredentialNamespace::Asr, channel_id, account)
                 .await?,
         );
+    }
+    if !coherent_tencent {
+        return Ok(values);
+    }
+    let accounts = [
+        TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+        TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+    ];
+    let keys = accounts
+        .iter()
+        .map(|account| {
+            CredentialKey::new(
+                CredentialNamespace::Asr,
+                Some(channel_id.to_string()),
+                *account,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let pair = credentials.read_many(keys).await?;
+    if pair.len() != accounts.len() {
+        return Err(BackendError::new(
+            BackendErrorCode::Internal,
+            "invalid credential snapshot",
+        ));
+    }
+    for (account, secret) in accounts.into_iter().zip(pair) {
+        values.insert(account, secret.map(crate::SecretValue::into_exposed));
     }
     Ok(values)
 }
@@ -437,7 +517,12 @@ pub(crate) async fn asr_channel_configured(
     credentials: &dyn CredentialStore,
     asr: &crate::dictation_context::ProviderInvocation,
 ) -> Result<bool, BackendError> {
-    let values = read_asr_channel_credentials(credentials, &asr.provider_id).await?;
+    let values = read_asr_channel_credentials(
+        credentials,
+        &asr.provider_id,
+        asr.provider_type == "tencent-cloud",
+    )
+    .await?;
     let value = |account: &str| {
         values
             .get(account)
@@ -493,7 +578,9 @@ async fn prepare_cloud_transcription(
             "shared cloud ASR provider is not supported",
         ));
     }
-    let values = read_asr_channel_credentials(credentials, &channel_id).await?;
+    let values =
+        read_asr_channel_credentials(credentials, &channel_id, provider_type == "tencent-cloud")
+            .await?;
     let value = |account: &str| values.get(account).cloned().flatten();
     let model = context
         .asr
@@ -590,24 +677,17 @@ fn validate_cloud_transcription_preparation(
             )?;
         }
         ActiveAsrProviderKind::TencentCloud => {
-            require_configured(
-                &preparation
-                    .value(TENCENT_CLOUD_APP_ID_ACCOUNT)
-                    .unwrap_or_default(),
-                "Tencent Cloud AppID",
-            )?;
-            require_configured(
-                &preparation
-                    .value(TENCENT_CLOUD_SECRET_ID_ACCOUNT)
-                    .unwrap_or_default(),
-                "Tencent Cloud SecretID",
-            )?;
-            require_configured(
-                &preparation
-                    .value(TENCENT_CLOUD_SECRET_KEY_ACCOUNT)
-                    .unwrap_or_default(),
-                "Tencent Cloud SecretKey",
-            )?;
+            let secret_id = preparation
+                .value(TENCENT_CLOUD_SECRET_ID_ACCOUNT)
+                .unwrap_or_default();
+            let secret_key = preparation
+                .value(TENCENT_CLOUD_SECRET_KEY_ACCOUNT)
+                .unwrap_or_default();
+            if secret_id.trim().is_empty() || secret_key.trim().is_empty() {
+                return Err(map_tencent_asr_error(
+                    TencentCloudASRError::CredentialsMissing,
+                ));
+            }
         }
     }
     Ok(())
@@ -617,6 +697,9 @@ async fn build_cloud_transcription_session(
     preparation: &CloudTranscriptionPreparation,
     task_spawner: Arc<dyn TaskSpawner>,
     partials: Arc<dyn TextStreamSink>,
+    account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    startup_cancellation: crate::provider_transport::ProviderCancellation,
+    #[cfg(test)] tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<(CloudTranscriptionSessionKind, crate::AsrCallLabel), BackendError> {
     use crate::asr::volcengine::VolcengineAuthMode;
     use crate::provider_rules::{ActiveAsrProviderKind, BailianEndpointProtocol};
@@ -899,15 +982,25 @@ async fn build_cloud_transcription_session(
             (CloudTranscriptionSessionKind::Xfyun(provider), None)
         }
         ActiveAsrProviderKind::TencentCloud => {
-            let app_id = preparation
-                .value(TENCENT_CLOUD_APP_ID_ACCOUNT)
-                .unwrap_or_default();
             let secret_id = preparation
                 .value(TENCENT_CLOUD_SECRET_ID_ACCOUNT)
                 .unwrap_or_default();
             let secret_key = preparation
                 .value(TENCENT_CLOUD_SECRET_KEY_ACCOUNT)
                 .unwrap_or_default();
+            let app_id = crate::tencent_account::lookup_app_id(
+                &secret_id,
+                &secret_key,
+                account_transport,
+                startup_cancellation.clone(),
+            )
+            .await?;
+            if startup_cancellation.is_cancelled() {
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    crate::tencent_account::CANCELLED,
+                ));
+            }
             let model = non_blank_owned(preparation.model.clone())
                 .unwrap_or_else(|| crate::asr::tencent_cloud::DEFAULT_MODEL.to_string());
             let provider = Arc::new(TencentCloudStreamingASR::with_task_spawner(
@@ -920,10 +1013,24 @@ async fn build_cloud_transcription_session(
                 Arc::clone(&task_spawner),
             ));
             provider.set_partial_sink(Arc::clone(&partials));
-            provider
-                .open_session()
-                .await
-                .map_err(map_tencent_asr_error)?;
+            // Per-instance test observer intercepts the exact WebSocket dispatch;
+            // cancellation regressions must never contact the real ASR service.
+            #[cfg(test)]
+            if let Some(attempts) = tencent_connection_attempts {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "synthetic Tencent connection intercepted",
+                ));
+            }
+            tokio::select! {
+                biased;
+                _ = crate::tencent_account::wait_for_cancellation(startup_cancellation) => {
+                    provider.cancel();
+                    return Err(BackendError::new(BackendErrorCode::Provider, crate::tencent_account::CANCELLED));
+                }
+                result = provider.open_session() => result.map_err(map_tencent_asr_error)?,
+            }
             (
                 CloudTranscriptionSessionKind::TencentCloud(provider),
                 Some(model),
@@ -976,20 +1083,38 @@ fn map_asr_error(error: impl std::fmt::Display) -> BackendError {
     )
 }
 
+const TENCENT_ASR_PUBLIC_ERRORS: &[&str] = &[
+    "请填写腾讯云 SecretId 和 SecretKey。",
+    "腾讯云语音识别鉴权失败（4002），请检查 SecretId 和 SecretKey 是否匹配。",
+    "腾讯云语音识别尚未开通（4003），请在密钥所属账号开通语音识别服务。",
+    "腾讯云语音识别额度不足（4004），请检查可用额度及后付费服务是否已开通。",
+    "腾讯云账号已欠费（4005），请结清欠费后重试。",
+    "无法连接腾讯云语音识别，请检查网络后重试。",
+    "腾讯云语音识别请求过于频繁，请稍后重试。",
+    "腾讯云语音识别服务暂不可用，请稍后重试。",
+    "腾讯云语音识别未返回最终结果，请重试。",
+    "等待腾讯云语音识别最终结果超时，请重试。",
+    "腾讯云语音识别请求失败，请检查账号与服务状态后重试。",
+];
+pub(crate) fn safe_tencent_asr_error(message: &str) -> bool {
+    TENCENT_ASR_PUBLIC_ERRORS.contains(&message)
+}
 fn map_tencent_asr_error(error: TencentCloudASRError) -> BackendError {
-    let retryable = matches!(
-        &error,
-        TencentCloudASRError::ConnectionFailed
-            | TencentCloudASRError::RateLimited
-            | TencentCloudASRError::ServiceUnavailable(_)
-            | TencentCloudASRError::NoFinalResult
-            | TencentCloudASRError::FinalResultTimeout
-    );
-    BackendError::new(
-        BackendErrorCode::Provider,
-        format!("Tencent Cloud ASR failed: {error}"),
-    )
-    .retryable(retryable)
+    let (index, retryable) = match error {
+        TencentCloudASRError::CredentialsMissing => (0, false),
+        TencentCloudASRError::AuthRejected(4002) => (1, false),
+        TencentCloudASRError::AuthRejected(4003) => (2, false),
+        TencentCloudASRError::AccountUnavailable(4004) => (3, false),
+        TencentCloudASRError::AccountUnavailable(4005) => (4, false),
+        TencentCloudASRError::ConnectionFailed => (5, true),
+        TencentCloudASRError::RateLimited => (6, true),
+        TencentCloudASRError::ServiceUnavailable(_) => (7, true),
+        TencentCloudASRError::NoFinalResult => (8, true),
+        TencentCloudASRError::FinalResultTimeout => (9, true),
+        _ => (10, false),
+    };
+    BackendError::new(BackendErrorCode::Provider, TENCENT_ASR_PUBLIC_ERRORS[index])
+        .retryable(retryable)
 }
 
 pub struct SharedCloudTextPolisher {
@@ -2739,6 +2864,101 @@ fn build_omni_prompt(context: &DictationContext) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn tencent_recording_snapshots_key_pair_and_isolates_rotation_and_channels() {
+        use super::*;
+        use crate::testing::FakeProviderTransport;
+        let credentials = Arc::new(crate::InMemoryCredentialStore::default());
+        let transport = Arc::new(FakeProviderTransport::default());
+        let engine = Arc::new(
+            SharedCloudTranscriptionEngine::new(credentials.clone())
+                .with_account_transport(transport.clone()),
+        );
+        let write_pair = |channel: &str, id: &str, key: &str| {
+            let channel = channel.to_string();
+            let id = id.to_string();
+            let key = key.to_string();
+            let credentials = credentials.clone();
+            async move {
+                for (account, value) in [
+                    (TENCENT_CLOUD_SECRET_ID_ACCOUNT, id),
+                    (TENCENT_CLOUD_SECRET_KEY_ACCOUNT, key),
+                    (TENCENT_CLOUD_APP_ID_ACCOUNT, "stale-manual-app-id".into()),
+                ] {
+                    credentials
+                        .write(
+                            CredentialKey::new(
+                                CredentialNamespace::Asr,
+                                Some(channel.clone()),
+                                account,
+                            )
+                            .unwrap(),
+                            crate::SecretValue::new(value),
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        write_pair("first", "first-id", "first-key").await;
+        write_pair("second", "second-id", "second-key").await;
+        let mut context = DictationContext::default();
+        context.asr = crate::ProviderInvocation::new("first", "tencent-cloud");
+        let prepared = engine
+            .clone()
+            .prepare(SessionId::new(), Arc::new(context.clone()))
+            .await
+            .unwrap();
+        assert!(
+            transport.requests().is_empty(),
+            "preparing a recording must not query the account"
+        );
+        write_pair("first", "rotated-id", "rotated-key").await;
+        for (prepared, expected_id) in [
+            (prepared, "first-id"),
+            (
+                engine
+                    .clone()
+                    .prepare(SessionId::new(), Arc::new(context.clone()))
+                    .await
+                    .unwrap(),
+                "rotated-id",
+            ),
+            (
+                {
+                    context.asr.provider_id = "second".into();
+                    engine
+                        .clone()
+                        .prepare(SessionId::new(), Arc::new(context))
+                        .await
+                        .unwrap()
+                },
+                "second-id",
+            ),
+        ] {
+            transport.push_response(
+                200,
+                br#"{"Response":{"Error":{"Code":"UnauthorizedOperation","Message":"SENSITIVE"}}}"#
+                    .to_vec(),
+            );
+            let error = match prepared.start(Arc::new(IgnoreTextStreamSink)).await {
+                Ok(_) => panic!("account query must reject"),
+                Err(error) => error,
+            };
+            assert_eq!(error.message, crate::tencent_account::PERMISSION);
+            let request = transport.requests().pop().unwrap();
+            let auth = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "Authorization")
+                .unwrap();
+            assert!(auth.1.contains(&format!("Credential={expected_id}/")));
+            assert_eq!(request.url, "https://cam.tencentcloudapi.com/");
+            assert!(!format!("{request:?}").contains("SENSITIVE"));
+        }
+        assert_eq!(transport.requests().len(), 3, "each recording start must resolve its own account without caching or manual AppId fallback");
+    }
+
     #[tokio::test]
     async fn manual_bailian_protocol_is_snapshotted_for_recording() {
         use super::*;

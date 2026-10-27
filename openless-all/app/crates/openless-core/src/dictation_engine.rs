@@ -54,6 +54,7 @@ struct CaptureFirstPreparation {
     session_id: SessionId,
     context: Arc<DictationContext>,
     result: Arc<tokio::sync::OnceCell<Result<Arc<dyn PreparedTranscription>, BackendError>>>,
+    startup_cancelled: Arc<AtomicBool>,
 }
 
 impl CaptureFirstPreparation {
@@ -72,12 +73,30 @@ impl CaptureFirstPreparation {
 }
 
 impl PreparedTranscription for CaptureFirstPreparation {
+    fn cancel_start(&self) {
+        self.startup_cancelled.store(true, Ordering::Release);
+        if let Some(Ok(prepared)) = self.result.get() {
+            prepared.cancel_start();
+        }
+    }
+
     fn start(
         &self,
         partials: Arc<dyn TextStreamSink>,
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
         let ready = self.prepare();
-        Box::pin(async move { ready.await?.start(partials).await })
+        let startup_cancelled = Arc::clone(&self.startup_cancelled);
+        Box::pin(async move {
+            if startup_cancelled.load(Ordering::Acquire) {
+                return Err(cancelled_error("dictation cancelled before provider preparation"));
+            }
+            let prepared = ready.await?;
+            if startup_cancelled.load(Ordering::Acquire) {
+                prepared.cancel_start();
+                return Err(cancelled_error("dictation cancelled during provider preparation"));
+            }
+            prepared.start(partials).await
+        })
     }
 }
 
@@ -295,6 +314,7 @@ impl DictationEngine for PipelineDictationEngine {
                 session_id,
                 context: Arc::clone(&context),
                 result: Arc::new(tokio::sync::OnceCell::new()),
+                startup_cancelled: Arc::new(AtomicBool::new(false)),
             });
             let prepared: Arc<dyn PreparedTranscription> = preparation.clone();
             if session.cancelled.load(Ordering::Acquire) {
@@ -2228,11 +2248,21 @@ impl BufferedTranscriptionSession {
             BufferedTranscriptionState::Attaching { waiter, .. } => Some(Arc::clone(waiter)),
             _ => None,
         };
+        let startup_pending = matches!(
+            &*state,
+            BufferedTranscriptionState::Buffering(_) | BufferedTranscriptionState::Attaching { .. }
+        );
         let downstream = match std::mem::replace(&mut *state, BufferedTranscriptionState::Cancelled)
         {
             BufferedTranscriptionState::Direct(session) => Some(session),
             _ => None,
         };
+        drop(state);
+        // Settled-session cleanup may precede replay from the same preparation.
+        // Only an actual pending startup should receive a cancellation signal.
+        if startup_pending {
+            self.inner.prepared.cancel_start();
+        }
         (downstream, waiter)
     }
 
@@ -2345,6 +2375,185 @@ mod tests {
 
     use super::*;
     use crate::ports::{RecordingArchive, TranscriptOutput};
+
+    #[tokio::test]
+    async fn tencent_recording_cancel_during_account_lookup_never_connects_and_next_prepare_is_fresh(
+    ) {
+        use crate::credentials::{
+            CredentialKey, CredentialNamespace, CredentialStore, TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+        };
+        use crate::provider_transport::{
+            ProviderCancellation, ProviderTransport, ProviderTransportError,
+            ProviderTransportRequest, ProviderTransportResponse,
+        };
+        struct DelayedCam {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            calls: Arc<AtomicUsize>,
+        }
+        impl ProviderTransport for DelayedCam {
+            fn execute(
+                &self,
+                _: ProviderTransportRequest,
+                _: ProviderCancellation,
+            ) -> BoxFuture<'static, Result<ProviderTransportResponse, ProviderTransportError>>
+            {
+                let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+                let entered = self.entered.clone();
+                let release = self.release.clone();
+                Box::pin(async move {
+                    entered.notify_one();
+                    let body = if first {
+                        release.notified().await;
+                        br#"{"Response":{"AppId":1234567890}}"#.to_vec()
+                    } else {
+                        br#"{"Response":{"Error":{"Code":"UnauthorizedOperation"}}}"#.to_vec()
+                    };
+                    Ok(ProviderTransportResponse { status: 200, body })
+                })
+            }
+        }
+        let transport = Arc::new(DelayedCam {
+            entered: Arc::default(),
+            release: Arc::default(),
+            calls: Arc::default(),
+        });
+        let connections = Arc::new(AtomicUsize::new(0));
+        let credentials = Arc::new(crate::InMemoryCredentialStore::default());
+        for (account, value) in [
+            (TENCENT_CLOUD_SECRET_ID_ACCOUNT, "synthetic-id"),
+            (TENCENT_CLOUD_SECRET_KEY_ACCOUNT, "synthetic-key"),
+        ] {
+            credentials
+                .write(
+                    CredentialKey::new(CredentialNamespace::Asr, Some("channel".into()), account)
+                        .unwrap(),
+                    crate::SecretValue::new(value),
+                )
+                .await
+                .unwrap();
+        }
+        let engine: Arc<dyn TranscriptionEngine> = Arc::new(
+            crate::SharedCloudTranscriptionEngine::new(credentials)
+                .with_account_transport(transport.clone())
+                .observe_tencent_connections(connections.clone()),
+        );
+        let mut context = DictationContext::default();
+        context.asr = crate::ProviderInvocation::new("channel", "tencent-cloud");
+        let make_buffer = || {
+            let prepared = Arc::new(CaptureFirstPreparation {
+                engine: engine.clone(),
+                session_id: SessionId::new(),
+                context: Arc::new(context.clone()),
+                result: Arc::new(tokio::sync::OnceCell::new()),
+                startup_cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            BufferedTranscriptionSession::new(
+                prepared,
+                Arc::new(DiscardTextStream),
+                Arc::new(NoopRecordingProgress),
+            )
+        };
+        let first = make_buffer();
+        let attaching = tokio::spawn(first.attach());
+        transport.entered.notified().await;
+        // cancel() changes the actual recording buffer state synchronously.
+        // A successful CAM reply arrives after that cancellation.
+        let cancelling = first.cancel();
+        transport.release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(1), cancelling)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(attaching.await.unwrap().is_err());
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "late account discovery must never enter ASR WebSocket dispatch"
+        );
+        let second = make_buffer();
+        let error = match second.attach().await {
+            Ok(_) => panic!("synthetic account permission must reject"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error.message,
+            crate::tencent_account::PERMISSION,
+            "new preparation must not reuse the previous cancelled token"
+        );
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(connections.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn tencent_retry_reuses_preparation_after_failed_buffer_cleanup() {
+        use crate::credentials::{
+            CredentialKey, CredentialNamespace, CredentialStore, TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+        };
+        use crate::provider_transport::ProviderTransportError;
+        let credentials = Arc::new(crate::InMemoryCredentialStore::default());
+        for (account, value) in [
+            (TENCENT_CLOUD_SECRET_ID_ACCOUNT, "synthetic-id"),
+            (TENCENT_CLOUD_SECRET_KEY_ACCOUNT, "synthetic-key"),
+        ] {
+            credentials
+                .write(
+                    CredentialKey::new(CredentialNamespace::Asr, Some("channel".into()), account)
+                        .unwrap(),
+                    crate::SecretValue::new(value),
+                )
+                .await
+                .unwrap();
+        }
+        let transport = Arc::new(crate::testing::FakeProviderTransport::default());
+        transport.push_error(ProviderTransportError::Connection);
+        transport.push_response(200, br#"{"Response":{"AppId":1234567890}}"#.to_vec());
+        let connections = Arc::new(AtomicUsize::new(0));
+        let engine: Arc<dyn TranscriptionEngine> = Arc::new(
+            crate::SharedCloudTranscriptionEngine::new(credentials)
+                .with_account_transport(transport.clone())
+                .observe_tencent_connections(connections.clone()),
+        );
+        let mut context = DictationContext::default();
+        context.asr = crate::ProviderInvocation::new("channel", "tencent-cloud");
+        let prepared = Arc::new(CaptureFirstPreparation {
+            engine,
+            session_id: SessionId::new(),
+            context: Arc::new(context),
+            result: Arc::new(tokio::sync::OnceCell::new()),
+            startup_cancelled: Arc::new(AtomicBool::new(false)),
+        });
+        let buffered = BufferedTranscriptionSession::new(
+            prepared.clone(),
+            Arc::new(DiscardTextStream),
+            Arc::new(NoopRecordingProgress),
+        );
+        let first_error = match buffered.attach().await {
+            Ok(_) => panic!("synthetic connection failure must reject"),
+            Err(error) => error,
+        };
+        assert!(first_error.retryable);
+        assert_eq!(transport.requests().len(), 1);
+        // Automatic retry cleans the failed buffered session, then deliberately
+        // reuses the same frozen preparation and credentials for audio replay.
+        buffered.cancel().await.unwrap();
+        let retry_error = match prepared.start(Arc::new(DiscardTextStream)).await {
+            Ok(_) => panic!("test observer must intercept WebSocket dispatch"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            transport.requests().len(),
+            2,
+            "failed-session cleanup must not cancel a later retry from the same preparation"
+        );
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            retry_error.message,
+            "synthetic Tencent connection intercepted"
+        );
+    }
 
     #[derive(Default)]
     struct RecordingProgress {
@@ -3784,6 +3993,24 @@ mod tests {
         ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
             Box::pin(async { unreachable!("must use the prepared provider") })
         }
+    }
+
+    #[tokio::test]
+    async fn cancelled_preparation_never_opens_a_late_provider_session() {
+        let result = tokio::sync::OnceCell::new();
+        assert!(result.set(Ok(Arc::new(ReadyFixturePreparation(Arc::new(FixtureTranscriptionSession {
+            pcm: Arc::new(Mutex::new(Vec::new())),
+            cancels: Arc::new(AtomicUsize::new(0)),
+            finish_entered: None, finish_release: None,
+        }))) as Arc<dyn PreparedTranscription>)).is_ok());
+        let prepared = CaptureFirstPreparation {
+            engine: Arc::new(FailingTranscriber), session_id: SessionId::new(),
+            context: raw_dictation_context(), result: Arc::new(result),
+            startup_cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        prepared.cancel_start();
+        let outcome = prepared.start(Arc::new(DiscardedTextStream)).await;
+        assert!(matches!(outcome, Err(ref e) if e.code == BackendErrorCode::Cancelled));
     }
 
     #[tokio::test]

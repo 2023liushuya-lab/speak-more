@@ -718,6 +718,10 @@ pub trait TranscriptionSession: AudioConsumer {
 /// object must not open a network connection; [`Self::start`] is the delayed
 /// provider startup point.
 pub trait PreparedTranscription: Send + Sync {
+    /// Signal cancellation of pending startup work. Existing engines keep their
+    /// late-session cleanup semantics; implementations may stop cancellable I/O.
+    fn cancel_start(&self) {}
+
     fn start(
         &self,
         partials: Arc<dyn TextStreamSink>,

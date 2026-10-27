@@ -201,6 +201,45 @@ impl openless_core::CredentialStore for SystemCredentialStore {
         })
     }
 
+    fn read_many(
+        &self,
+        keys: Vec<openless_core::CredentialKey>,
+    ) -> futures_util::future::BoxFuture<
+        'static,
+        Result<Vec<Option<openless_core::SecretValue>>, openless_core::BackendError>,
+    > {
+        run_credential_task(move || {
+            let Some(first) = keys.first() else {
+                return Ok(Vec::new());
+            };
+            if first.namespace != openless_core::CredentialNamespace::Asr
+                || first.provider_id.is_none()
+                || keys.iter().any(|key| {
+                    key.namespace != first.namespace || key.provider_id != first.provider_id
+                })
+            {
+                return Err(invalid_credential_key(first));
+            }
+            let accounts = keys
+                .iter()
+                .map(parse_vault_account)
+                .collect::<Result<Vec<_>, _>>()?;
+            after_vault_backend(
+                CredentialsVault::get_many_for_asr_provider(
+                    first.provider_id.as_deref().unwrap(),
+                    accounts,
+                )
+                .map(|values| {
+                    values
+                        .into_iter()
+                        .map(|value| value.map(openless_core::SecretValue::new))
+                        .collect()
+                })
+                .map_err(credential_persistence_error),
+            )
+        })
+    }
+
     fn write(
         &self,
         key: openless_core::CredentialKey,

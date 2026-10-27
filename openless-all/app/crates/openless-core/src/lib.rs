@@ -65,6 +65,7 @@ mod provider_resolution;
 pub mod provider_rules;
 mod provider_service;
 pub mod provider_transport;
+mod tencent_account;
 pub mod providers;
 mod qa_service;
 mod remote_input_service;
