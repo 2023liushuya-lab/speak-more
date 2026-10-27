@@ -21,6 +21,13 @@ impl CommitGuard {
     pub fn invalidate(&self) {
         self.dirty.store(true, Ordering::Release);
     }
+    /// AX notifications can repeat without a document mutation. Only invalidate
+    /// after checking the actual target; a real change remains sticky if reverted.
+    pub fn observe(&self, current: &Fingerprint, same_element: bool, safe: bool) {
+        if !safe || !same_element || current != &self.baseline {
+            self.invalidate();
+        }
+    }
     /// Fixed diagnostic codes only; never return the compared document values.
     pub fn validation_failure(
         &self,
@@ -69,6 +76,19 @@ mod tests {
             text: "draft".into(),
             selection: (5, 0),
         }
+    }
+    #[test]
+    fn repeated_ax_notifications_do_not_block_a_long_unchanged_dictation() {
+        let guard = CommitGuard::new(original());
+        for _ in 0..6000 { guard.observe(&original(), true, true); }
+        assert!(guard.claim(&original(), true, true).is_ok());
+    }
+    #[test]
+    fn real_edit_then_revert_still_blocks_commit() {
+        let guard = CommitGuard::new(original());
+        guard.observe(&Fingerprint { text: "edited".into(), ..original() }, true, true);
+        guard.observe(&original(), true, true);
+        assert!(guard.claim(&original(), true, true).is_err());
     }
     #[test]
     fn mutations_in_same_field_and_selection_are_rejected() {

@@ -1684,13 +1684,17 @@ impl Drop for DictationTargetWatch {
         self.stop.store(true, Ordering::Release);
     }
 }
+struct DictationObserverContext {
+    original: VoiceEditTarget,
+    guard: Arc<super::dictation_guard::CommitGuard>,
+}
 unsafe extern "C" fn dictation_target_changed(
     _: AxObserverRef,
     _: AxUiElementRef,
     notification: CFStringRef,
     context: *mut c_void,
 ) {
-    if let Some(guard) = (context as *const super::dictation_guard::CommitGuard).as_ref() {
+    if let Some(context) = (context as *const DictationObserverContext).as_ref() {
         let stage = match cfstring_to_rust(notification).as_deref() {
             Some("AXValueChanged") => crate::product_metrics::Stage::TargetValueChanged,
             Some("AXSelectedTextChanged") => crate::product_metrics::Stage::TargetSelectionChanged,
@@ -1699,7 +1703,10 @@ unsafe extern "C" fn dictation_target_changed(
             _ => crate::product_metrics::Stage::TargetChanged,
         };
         crate::product_metrics::record(stage, None, None, None);
-        guard.invalidate();
+        match current_dictation_fingerprint(&context.original) {
+            Ok((current, same)) => context.guard.observe(&current, same, true),
+            Err(_) => context.guard.invalidate(),
+        }
     }
 }
 unsafe fn dictation_editable(element: AxUiElementRef) -> bool {
@@ -1802,10 +1809,17 @@ pub(crate) fn capture_dictation_target(
     });
     let thread_guard = Arc::clone(&guard);
     let element = original.element.clone();
+    let observer_original = original.clone();
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("speak-more-target-guard".into())
         .spawn(move || unsafe {
+            // The boxed context outlives registration and is dropped only after
+            // all notifications and the runloop source have been removed.
+            let observer_context = Box::new(DictationObserverContext {
+                original: observer_original,
+                guard: Arc::clone(&thread_guard),
+            });
             let mut observer: AxObserverRef = std::ptr::null_mut();
             if AXObserverCreate(pid, dictation_target_changed, &mut observer) != AX_ERROR_SUCCESS
                 || observer.is_null()
@@ -1829,7 +1843,7 @@ pub(crate) fn capture_dictation_target(
                         observer,
                         watched,
                         notification,
-                        Arc::as_ptr(&thread_guard) as *mut c_void,
+                        observer_context.as_ref() as *const DictationObserverContext as *mut c_void,
                     ) == AX_ERROR_SUCCESS
                     {
                         notifications.push((watched, notification));
