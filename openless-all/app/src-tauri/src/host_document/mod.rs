@@ -805,3 +805,9 @@ mod tests {
         assert_ne!(result.status, HostDocumentStatus::Unsupported);
     }
 }
+
+/// Explicit debug-only acceptance against a single disposable document.
+#[cfg(all(debug_assertions, target_os = "macos"))]
+pub(crate) fn run_native_dictation_acceptance() {
+    macos::dictation_acceptance::run_long_dictation_target_and_real_paste();
+}

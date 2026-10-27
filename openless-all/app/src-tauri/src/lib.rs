@@ -240,6 +240,14 @@ pub fn run() {
             }
         }
     }
+    // Native target acceptance needs the main runloop for live NSWorkspace
+    // notifications. It never activates a window and only accepts the named
+    // disposable document; no microphone, keychain, or cloud access is used.
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speak-more-native-target-check")) {
+        crate::host_document::run_native_dictation_acceptance();
+        return;
+    }
     // Old installations/launchers must not revive the retired native worker.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--openless-mlx-worker"))
     {

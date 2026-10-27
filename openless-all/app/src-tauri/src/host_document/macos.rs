@@ -43,6 +43,10 @@ use super::{
 /// budget, so normal documents keep the simple path.
 const FULL_TEXT_MAX_UTF16: usize = 20_000;
 
+#[cfg(any(test, debug_assertions))]
+#[path = "macos/dictation_acceptance.rs"]
+pub(super) mod dictation_acceptance;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DocumentLength {
     Unknown,
@@ -242,20 +246,25 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
         return GatedElement::Blocked(reason);
     }
 
-    let system = AXUIElementCreateSystemWide();
-    if system.is_null() {
-        return GatedElement::Unavailable("system-wide AX element unavailable");
+    // Resolve focus through the verified foreground application. On macOS,
+    // the system-wide AX proxy can return kAXErrorCannotComplete while the
+    // application's AXFocusedUIElement is fully available. Treating that proxy
+    // failure as a changed target can permanently invalidate a dictation.
+    let Some(front_pid) = crate::selection::current_front_app_pid() else {
+        return GatedElement::Unavailable("front application unavailable");
+    };
+    let application = AXUIElementCreateApplication(front_pid);
+    if application.is_null() {
+        return GatedElement::Unavailable("application AX element unavailable");
     }
-    // Settings on the system-wide element become this process's default.
-    AXUIElementSetMessagingTimeout(system, AX_MESSAGING_TIMEOUT_SECS);
-
-    let focused = copy_element_attr(system, b"AXFocusedUIElement\0");
-    CFRelease(system as CFTypeRef);
+    AXUIElementSetMessagingTimeout(application, AX_MESSAGING_TIMEOUT_SECS);
+    let focused = copy_element_attr(application, b"AXFocusedUIElement\0");
+    CFRelease(application as CFTypeRef);
 
     let Some(focused) = focused else {
         return GatedElement::Unavailable("no focused UI element (AX permission or no focus)");
     };
-    // Set again explicitly: the process default only applies to refs created afterwards.
+    // Child references do not necessarily inherit the application's timeout.
     AXUIElementSetMessagingTimeout(focused, AX_MESSAGING_TIMEOUT_SECS);
 
     // Re-check with the element's own identity; do not trust the front app sampled earlier.
@@ -268,7 +277,9 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     // The cost is that processes without a bundle id get no context. Few such
     // processes exist, and not reading is this feature's privacy baseline.
     let mut pid: i32 = 0;
-    let owner = (AXUIElementGetPid(focused, &mut pid) == AX_ERROR_SUCCESS && pid > 0)
+    let owner = (AXUIElementGetPid(focused, &mut pid) == AX_ERROR_SUCCESS
+        && pid == front_pid
+        && crate::selection::current_front_app_pid() == Some(front_pid))
         .then(|| crate::selection::bundle_id_for_pid(pid))
         .flatten();
     let Some(owner) = owner else {
@@ -283,6 +294,10 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     if let Some(reason) = evaluate_gate(&gate) {
         CFRelease(focused as CFTypeRef);
         return GatedElement::Blocked(reason);
+    }
+    if crate::selection::current_front_app_pid() != Some(front_pid) {
+        CFRelease(focused as CFTypeRef);
+        return GatedElement::Unavailable("front application changed during AX read");
     }
 
     GatedElement::Ready(focused)
