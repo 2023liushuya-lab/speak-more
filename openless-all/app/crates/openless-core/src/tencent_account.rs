@@ -163,6 +163,31 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    #[ignore = "requires Tencent credentials; connects ASR then cancels without audio"]
+    async fn live_asr_authentication_with_discovered_account() {
+        use crate::asr::tencent_cloud::{TencentCloudCredentials, TencentCloudStreamingASR};
+        let id = std::env::var("SPEAK_MORE_TEST_TENCENT_ID").expect("test ID required");
+        let key = std::env::var("SPEAK_MORE_TEST_TENCENT_KEY").expect("test key required");
+        let app_id = lookup_app_id(
+            &id,
+            &key,
+            Arc::new(crate::provider_transport::ReqwestProviderTransport::new()),
+            ProviderCancellation::new(),
+        )
+        .await
+        .expect("account discovery failed");
+        let client = Arc::new(TencentCloudStreamingASR::new(TencentCloudCredentials {
+            app_id,
+            secret_id: id,
+            secret_key: key,
+            model: "Hy-ASR-3.0-preview".into(),
+        }));
+        let result = client.open_session().await;
+        client.cancel();
+        assert!(result.is_ok(), "ASR handshake failed: {:?}", result.err());
+    }
+
     struct MockTransport {
         requests: Arc<Mutex<Vec<ProviderTransportRequest>>>,
         body: &'static str,
