@@ -20,8 +20,11 @@ export async function selectService(
       .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.order - b.order)[0]?.id;
   if (!id) id = await api.create(kind, provider, '');
   try {
-    await api.activate(kind, id);
+    // Downloaded models and previously used services may be disabled. Core
+    // deliberately rejects selecting a disabled channel; enable it first while
+    // retaining the old service until activation has succeeded.
     await api.enable(kind, id, true);
+    await api.activate(kind, id);
     for (const channel of channels)
       if (channel.id !== id && channel.enabled) await api.enable(kind, channel.id, false);
     return id;

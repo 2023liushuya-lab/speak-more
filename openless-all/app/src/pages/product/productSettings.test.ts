@@ -50,6 +50,8 @@ const api = {
     channels = channels.map((c) => (c.id === id ? { ...c, enabled } : c));
   },
   activate: async (_kind: string, id: string) => {
+    if (!channels.find((c) => c.id === id)?.enabled)
+      throw new Error('the selected provider channel is disabled');
     selected.push(id);
   },
 };
@@ -62,6 +64,16 @@ assert.deepEqual(
 await selectService(api, 'asr', 'volcengine');
 assert.equal(channels.length, 2, 'switching retains saved credentials by retaining channels');
 assert.equal(selected[selected.length - 1], 'old');
+channels.push(channel('downloaded-sensevoice', 'experimental-sensevoice'));
+assert.equal(
+  await selectService(api, 'asr', 'experimental-sensevoice', 'downloaded-sensevoice'),
+  'downloaded-sensevoice',
+  'a downloaded disabled model must be enabled before selecting it',
+);
+assert.deepEqual(
+  channels.filter((c) => c.enabled).map((c) => c.id),
+  ['downloaded-sensevoice'],
+);
 await selectService(api, 'asr', 'bailian-qwen3-realtime');
 assert.deepEqual(created, ['bailian-qwen3-realtime']);
 assert.deepEqual(
