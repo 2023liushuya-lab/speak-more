@@ -4103,6 +4103,8 @@ impl CoreTextInserter for TauriTextInserter {
                 macos_target: crate::host_document::capture_dictation_target(
                     insertion_target.clone(),
                 )
+                .inspect(|_| crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, None, None, None))
+                .inspect_err(|reason| crate::product_metrics::record_target_failure(reason, None))
                 .ok(),
                 #[cfg(target_os = "windows")]
                 ime_target,
@@ -4860,6 +4862,7 @@ impl TauriTextInsertionSession {
             let restore = self.context.insertion.restore_clipboard_after_paste;
             let shortcut = self.context.insertion.paste_shortcut;
             let cancelled = Arc::clone(&self.cancel_requested);
+            let session_id = self.session_id;
             return tauri::async_runtime::spawn_blocking(move || {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(BackendError::new(
@@ -4875,7 +4878,10 @@ impl TauriTextInsertionSession {
                         || !cancelled.load(Ordering::Acquire) && still_current(),
                     )
                 })
-                .map_err(|_| BackendError::new(BackendErrorCode::Platform, "输入位置已变化或无法确认，已保留结果，请手动复制。"))
+                .map_err(|reason| {
+                    crate::product_metrics::record_target_failure(&reason, Some(session_id));
+                    BackendError::new(BackendErrorCode::Platform, "输入位置已变化或无法确认，已保留结果，请手动复制。")
+                })
                 .and_then(map_insert_status)
             })
             .await

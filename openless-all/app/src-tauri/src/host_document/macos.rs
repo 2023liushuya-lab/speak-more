@@ -419,14 +419,23 @@ fn voice_edit_gate() -> GateInputs {
 }
 
 unsafe fn voice_edit_text(element: AxUiElementRef) -> Option<String> {
+    checked_voice_edit_text(element).ok()
+}
+
+unsafe fn checked_voice_edit_text(element: AxUiElementRef) -> Result<String, &'static str> {
     // A context window or the selection module's 4000-char summary cannot be an edit baseline.
-    let total = copy_index_attr(element, b"AXNumberOfCharacters\0")?;
+    let total = copy_index_attr(element, b"AXNumberOfCharacters\0")
+        .ok_or("voiceEditDocumentLengthUnknown")?;
     if total > FULL_TEXT_MAX_UTF16 {
-        return None;
+        return Err("voiceEditDocumentTooLarge");
     }
     let text = copy_string_attr(element, b"AXValue\0")
-        .or_else(|| copy_string_for_range(element, 0, total))?;
-    (text.encode_utf16().count() == total).then_some(text)
+        .or_else(|| copy_string_for_range(element, 0, total))
+        .ok_or("voiceEditValueUnavailable")?;
+    if text.encode_utf16().count() != total {
+        return Err("voiceEditValueLengthMismatch");
+    }
+    Ok(text)
 }
 
 pub(super) fn capture_voice_edit_target() -> Result<
@@ -444,8 +453,7 @@ pub(super) fn capture_voice_edit_target() -> Result<
         };
         let retained = SendableElement::retained(element);
         CFRelease(element as CFTypeRef);
-        let text = voice_edit_text(retained.as_ref())
-            .ok_or_else(|| "voiceEditTargetUnavailable".to_string())?;
+        let text = checked_voice_edit_text(retained.as_ref()).map_err(str::to_owned)?;
         let range = copy_selected_range(retained.as_ref())
             .filter(|range| {
                 range.location >= 0
@@ -454,7 +462,7 @@ pub(super) fn capture_voice_edit_target() -> Result<
                         .checked_add(range.length as usize)
                         .is_some_and(|end| end <= text.encode_utf16().count())
             })
-            .ok_or_else(|| "voiceEditTargetUnavailable".to_string())?;
+            .ok_or_else(|| "voiceEditRangeUnavailable".to_string())?;
         let GatedElement::Ready(current) = focused_element_passing_the_gate(voice_edit_gate())
         else {
             return Err("voiceEditTargetChanged".into());
@@ -1679,10 +1687,18 @@ impl Drop for DictationTargetWatch {
 unsafe extern "C" fn dictation_target_changed(
     _: AxObserverRef,
     _: AxUiElementRef,
-    _: CFStringRef,
+    notification: CFStringRef,
     context: *mut c_void,
 ) {
     if let Some(guard) = (context as *const super::dictation_guard::CommitGuard).as_ref() {
+        let stage = match cfstring_to_rust(notification).as_deref() {
+            Some("AXValueChanged") => crate::product_metrics::Stage::TargetValueChanged,
+            Some("AXSelectedTextChanged") => crate::product_metrics::Stage::TargetSelectionChanged,
+            Some("AXFocusedUIElementChanged") => crate::product_metrics::Stage::TargetFocusChanged,
+            Some("AXFocusedWindowChanged") => crate::product_metrics::Stage::TargetWindowChanged,
+            _ => crate::product_metrics::Stage::TargetChanged,
+        };
+        crate::product_metrics::record(stage, None, None, None);
         guard.invalidate();
     }
 }
@@ -1743,10 +1759,9 @@ fn current_dictation_fingerprint(
         if !dictation_editable(current.as_ref()) {
             return Err("dictationTargetNotEditable".into());
         }
-        let text = voice_edit_text(current.as_ref())
-            .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
+        let text = checked_voice_edit_text(current.as_ref()).map_err(str::to_owned)?;
         let range = copy_selected_range(current.as_ref())
-            .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
+            .ok_or_else(|| "voiceEditRangeUnavailable".to_string())?;
         let mut pid = 0;
         if AXUIElementGetPid(current.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
             return Err("dictationTargetUnavailable".into());
@@ -1799,11 +1814,11 @@ pub(crate) fn capture_dictation_target(
             }
             let application = AXUIElementCreateApplication(pid);
             let mut notifications = Vec::new();
-            for (watched, name) in [
-                (element.as_ref(), &b"AXValueChanged\0"[..]),
-                (element.as_ref(), &b"AXSelectedTextChanged\0"[..]),
-                (application, &b"AXFocusedUIElementChanged\0"[..]),
-                (application, &b"AXFocusedWindowChanged\0"[..]),
+            for (watched, name, failure) in [
+                (element.as_ref(), &b"AXValueChanged\0"[..], "dictationTargetObserverValue"),
+                (element.as_ref(), &b"AXSelectedTextChanged\0"[..], "dictationTargetObserverSelection"),
+                (application, &b"AXFocusedUIElementChanged\0"[..], "dictationTargetObserverFocus"),
+                (application, &b"AXFocusedWindowChanged\0"[..], "dictationTargetObserverWindow"),
             ] {
                 if watched.is_null() {
                     continue;
@@ -1818,6 +1833,7 @@ pub(crate) fn capture_dictation_target(
                     {
                         notifications.push((watched, notification));
                     } else {
+                        crate::product_metrics::record_target_failure(failure, None);
                         CFRelease(notification);
                     }
                 }
@@ -1861,8 +1877,10 @@ pub(crate) fn capture_dictation_target(
             CFRelease(observer as CFTypeRef);
         })
         .map_err(|_| "dictationTargetUnavailable".to_string())?;
-    if ready_rx.recv_timeout(Duration::from_millis(20)).ok() != Some(true) {
-        return Err("dictationTargetUnobservable".into());
+    match ready_rx.recv_timeout(Duration::from_millis(20)) {
+        Ok(true) => {}
+        Ok(false) => return Err("dictationTargetUnobservable".into()),
+        Err(_) => return Err("dictationTargetObserverTimeout".into()),
     }
     let (current, same) = current_dictation_fingerprint(&original)?;
     guard.validate(&current, same, true)?;

@@ -3,7 +3,15 @@
 use std::sync::OnceLock;
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 #[serde(rename_all="snake_case")]
-pub enum Stage { HotkeyStart, HotkeyStop, IgnoredPress, FirstRawPcm, FirstOutputPcm, Starting, Recording, Transcribing, Polishing, Inserting, InsertConfirmed, InsertUnknown, Cancelled, Failed }
+pub enum Stage { HotkeyStart, HotkeyStop, IgnoredPress, FirstRawPcm, FirstOutputPcm, Starting, Recording, Transcribing, Polishing, Inserting, InsertConfirmed, InsertUnknown, Cancelled, Failed,
+    TargetCaptured, TargetLengthUnknown, TargetTooLarge, TargetValueUnavailable,
+    TargetValueLengthMismatch, TargetRangeUnavailable, TargetNotEditable,
+    TargetValueObserverUnavailable, TargetSelectionObserverUnavailable,
+    TargetFocusObserverUnavailable, TargetWindowObserverUnavailable,
+    TargetObserverUnavailable, TargetObserverTimeout, TargetChanged,
+    TargetValueChanged, TargetSelectionChanged, TargetFocusChanged, TargetWindowChanged,
+    TargetUnknownFailure,
+}
 #[derive(serde::Serialize)]
 struct Stamp { t_us:u64, stage:Stage, session:Option<openless_core::SessionId>, correlation:Option<u64>, elapsed_us:Option<u64> }
 struct Recorder { epoch:std::time::Instant, tx:std::sync::mpsc::SyncSender<Stamp> }
@@ -30,4 +38,25 @@ pub fn record(stage:Stage, session:Option<openless_core::SessionId>, correlation
     if let Some(recorder) = RECORDER.get() {
         let _ = recorder.tx.try_send(Stamp {t_us:recorder.epoch.elapsed().as_micros() as u64,stage,session,correlation,elapsed_us});
     }
+}
+
+/// Exact allowlist only: native errors must never become log messages or fields.
+pub fn record_target_failure(reason: &str, session: Option<openless_core::SessionId>) {
+    let stage = match reason {
+        "voiceEditDocumentLengthUnknown" => Stage::TargetLengthUnknown,
+        "voiceEditDocumentTooLarge" => Stage::TargetTooLarge,
+        "voiceEditValueUnavailable" => Stage::TargetValueUnavailable,
+        "voiceEditValueLengthMismatch" => Stage::TargetValueLengthMismatch,
+        "voiceEditRangeUnavailable" => Stage::TargetRangeUnavailable,
+        "dictationTargetNotEditable" => Stage::TargetNotEditable,
+        "dictationTargetObserverValue" => Stage::TargetValueObserverUnavailable,
+        "dictationTargetObserverSelection" => Stage::TargetSelectionObserverUnavailable,
+        "dictationTargetObserverFocus" => Stage::TargetFocusObserverUnavailable,
+        "dictationTargetObserverWindow" => Stage::TargetWindowObserverUnavailable,
+        "dictationTargetUnobservable" => Stage::TargetObserverUnavailable,
+        "dictationTargetObserverTimeout" => Stage::TargetObserverTimeout,
+        "dictationTargetChanged" | "voiceEditTargetChanged" => Stage::TargetChanged,
+        _ => Stage::TargetUnknownFailure,
+    };
+    record(stage, session, None, None);
 }
