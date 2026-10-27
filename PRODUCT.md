@@ -7,7 +7,7 @@ product
 A macOS personal voice-input app based on OpenLess. The user wants a toggle shortcut, faithful Chinese/English transcription, minimal cleanup, and a single final insertion in Codex, ChatGPT, Feishu, WeChat and browser documents. Existing preferences/API keys must survive visual branding changes. Current prototype decisions and the PRD in docs/product/PRD.md are authoritative.
 
 ## Brand and tone
-Name: Speak More, the English rendering of 多说话. An original monochrome speech bubble with voice lines makes speaking recognizable; the actual input experience stays quiet and focused. Plain Chinese product copy; no invented success states or live-data claims. Legacy Microsoft Fluent art remains attributed in source; the current icon is an original vector mark.
+Name: Speak More, the English rendering of 多说话. The approved monochrome folded S ribbon with three sound bars makes speaking recognizable; the actual input experience stays quiet and focused. Plain Chinese product copy; no invented success states or live-data claims. Legacy Microsoft Fluent art remains attributed in source; the current app icon is AI-assisted artwork with a simplified vector menu-bar adaptation.
 
 ## References and anti-references
 Confirmed visual references: OpenLess, Typeless, warm Craft-like surfaces and focused Screen Studio-like interaction. Avoid dashboards, hero layouts, ornate cards, expression-mode choices, tabs within Settings, and platform/developer implementation detail in ordinary user flows.

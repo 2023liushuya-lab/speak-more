@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
 import { brandAssetFor, PRODUCT_NAME } from '../lib/brand';
 
-/** Quiet original mouth + sound waves. Never an artificial microphone meter. */
+/** Approved folded-S icon; the sidebar remains static. */
 export function MouthMark({ size = 32, pending = false }: { size?: number; pending?: boolean }) {
   const [hovered, setHovered] = useState(false);
   const reduceMotion = useReducedMotion() ?? true;
@@ -17,7 +17,7 @@ export function MouthMark({ size = 32, pending = false }: { size?: number; pendi
       style={{ display: 'inline-flex', width: size, height: size, flexShrink: 0 }}
     >
       <picture style={{ display: 'contents' }}>
-        <source media="(prefers-reduced-motion: reduce)" srcSet="/brand/speech-mark.svg" />
+        <source media="(prefers-reduced-motion: reduce)" srcSet="/brand/app-icon.png" />
         <img
           src={brandAssetFor(pending || hovered, reduceMotion)}
           alt=""
