@@ -154,6 +154,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
   useEffect(() => () => guard.current?.dispose(), []);
   return (
     <section
+      className="sm-content-page sm-prompt-page"
       style={{
         display: 'flex',
         flexDirection: 'column',

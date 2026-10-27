@@ -1031,17 +1031,19 @@ fn run_desktop() {
             let tray_menu = build_tray_menu(app, &coordinator)?;
             let menu = tray_menu.menu;
 
-            // Matches Swift `StatusBarIcon.swift`: use the full-color AppIcon, **not**
-            // template mode (template gets tinted monochrome by macOS → looks like a black
-            // square).
-            if let Some(icon) = app.default_window_icon() {
+            // A transparent, separate glyph lets macOS tint the speaking mark
+            // for either menu-bar appearance. Never template the opaque Dock tile.
+            {
+                let icon = tauri::image::Image::new_owned(
+                    include_bytes!("../../public/brand/menu-bar.rgba").to_vec(), 32, 32,
+                );
                 {
                     let state = app.state::<commands::TrayMicrophoneMenuState>();
                     *state.lock() = tray_menu.microphone_items;
                 }
                 let _tray = TrayIconBuilder::with_id("main-tray")
                     .icon(icon.clone())
-                    .icon_as_template(false)
+                    .icon_as_template(true)
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -1069,9 +1071,6 @@ fn run_desktop() {
                     })
                     .build(app)?;
                 start_tray_microphone_watcher(app.handle().clone());
-            } else {
-                log::warn!("[startup] default window icon missing; tray icon disabled");
-                show_main_window(app.handle());
             }
 
             // Bind recovery effects before Core startup; the Ready handler

@@ -36,20 +36,15 @@ export function CapsuleWaveform({
       const paths = root.current?.children;
       if (paths)
         Array.from(paths).forEach((path, index) => {
-          const points = waveformPoints(
-            processing ? 0.035 : smoothed,
-            (now / 1000) * (processing ? 0.4 : 1),
-            index,
-            reduced,
-          );
+          const points = waveformPoints(smoothed, now / 1000, index, reduced, processing);
           path.setAttribute(
             'd',
             points
-              .map(([x, y], i) => `${i ? 'L' : 'M'}${(x + 108).toFixed(2)},${(y + 22).toFixed(2)}`)
+              .map(([x, y], i) => `${i ? 'L' : 'M'}${(x + 64).toFixed(2)},${(y + 18).toFixed(2)}`)
               .join(' '),
           );
         });
-      if (!reduced) frame = requestAnimationFrame(draw);
+      if (!reduced && (active || processing)) frame = requestAnimationFrame(draw);
     };
     draw(performance.now());
     return () => cancelAnimationFrame(frame);
@@ -58,18 +53,21 @@ export function CapsuleWaveform({
     <svg
       ref={root}
       className="sm-recording-wave"
-      width="216"
-      height="44"
-      viewBox="0 0 216 44"
-      aria-hidden="true"
+      width="128"
+      height="36"
+      viewBox="0 0 128 36"
+      role={processing ? 'progressbar' : undefined}
+      aria-label={processing ? '正在整理' : undefined}
+      aria-hidden={processing ? undefined : true}
     >
-      {Array.from({ length: 5 }, (_, i) => (
+      {Array.from({ length: 3 }, (_, i) => (
         <path
           key={i}
           fill="none"
           stroke="currentColor"
-          strokeWidth={i === 0 ? 2 : 1.4}
-          opacity={1 - i * 0.15}
+          strokeWidth={i === 0 ? 1.8 : 1.25}
+          opacity={1 - i * 0.24}
+          strokeLinecap="round"
         />
       ))}
     </svg>
@@ -102,8 +100,7 @@ export function OpenLessPill({
   preview = false,
 }: OpenLessPillProps) {
   const controls = capsuleControls(state, warming, leaving, committing);
-  const processing = state === 'transcribing' || state === 'polishing';
-  const [longProcessing, setLongProcessing] = useState(false);
+  const processing = !committing && (state === 'transcribing' || state === 'polishing');
   const [submitted, setSubmitted] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   useEffect(() => {
@@ -112,12 +109,6 @@ export function OpenLessPill({
       setCancelled(false);
     }
   }, [state]);
-  useEffect(() => {
-    setLongProcessing(false);
-    if (!processing) return;
-    const timer = window.setTimeout(() => setLongProcessing(true), 3000);
-    return () => window.clearTimeout(timer);
-  }, [processing]);
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   useEffect(() => {
@@ -135,11 +126,15 @@ export function OpenLessPill({
   const notice =
     state === 'error'
       ? message || '处理失败，请重试'
-      : longProcessing
-        ? '正在整理…'
+      : committing
+        ? '正在填入'
         : warming
-          ? '正在启动…'
-          : '';
+          ? '正在启动'
+          : processing
+            ? '正在整理'
+            : state === 'recording'
+              ? '正在录音'
+              : '';
   return (
     <div
       className="sm-borderless-capsule"
@@ -164,13 +159,15 @@ export function OpenLessPill({
       </button>
       <CapsuleWaveform
         level={level}
-        active={state === 'recording' && !warming && !leaving}
+        active={state === 'recording' && !warming && !leaving && !committing}
         processing={processing}
       />
       <button
         type="button"
         className="sm-recording-action"
         aria-label="完成录音"
+        aria-hidden={processing || committing}
+        style={{ visibility: processing || committing ? 'hidden' : undefined }}
         disabled={!controls.confirm || preview || submitted || cancelled}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -188,7 +185,15 @@ export function OpenLessPill({
         {notice}
       </span>
       <span className="sm-recording-sr" role="status">
-        {warming ? '正在启动' : processing ? '正在整理' : state === 'recording' ? '正在录音' : ''}
+        {committing
+          ? '正在填入'
+          : warming
+            ? '正在启动'
+            : processing
+              ? '正在整理'
+              : state === 'recording'
+                ? '正在录音'
+                : ''}
       </span>
     </div>
   );

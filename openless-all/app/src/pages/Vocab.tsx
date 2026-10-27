@@ -166,7 +166,7 @@ export function Vocab() {
       setMessage(current.length ? '词典已下载' : '词典为空，已下载空 TXT 文件');
     });
   return (
-    <section style={{ height: '100%', overflow: 'auto' }}>
+    <section className="sm-content-page sm-vocab-page" style={{ height: '100%', overflow: 'auto' }}>
       <PageHeader
         title="个人词典"
         desc="让常用词按你希望的写法出现。"

@@ -1,11 +1,11 @@
 # Speak More · 多说话
 
-本次先按用户要求更换英文名称和动画嘴巴图标。选用 **Speak More**，这是品牌更名，不是原型全部功能完成的声明。
+## 2026-10-27 视觉优化
 
-- 应用、主窗口、启动、引导、托盘、关于与权限说明采用新名称。
-- 图标使用微软 Fluent Emoji 的 Mouth 3D 与 72 帧 APNG，保留两份 MIT 许可证；来源和 SHA256 见 `openless-all/app/public/brand/NOTICE.md`。
-- Dock/Finder 使用静态嘴巴。界面品牌标记仅在悬停或真实启动等待时播放动画，减少动态效果时使用静态资源。录音仍以已确认的无边框波纹为目标，不换成假音量驱动的嘴巴。
-- bundle ID、数据/日志/模型路径、Keychain/SIWC 和临时文件身份不变，以保留当前配置；未读取或复制运行中的凭据。
-- 新包单独交付，不退出或覆盖用户正在配置的旧测试包。由用户准备好后自行退出旧测试版再打开新包，避免单实例机制唤醒旧界面。
+应用图标改为原创黑白“张开的嘴巴＋两道声波”。可编辑源为 `openless-all/app/public/brand/speech-mark.svg` 与 `app-icon.svg`，未复用 Apple 或 Typeless 的商标素材。Dock/Finder 使用浅色圆角底，菜单栏使用独立透明 template 图标，由 macOS 按背景着色，避免把带底色的应用图标染成实心方块。旧 Microsoft Fluent 素材和 MIT 声明继续保留在仓库中，当前界面不再使用彩色嘴唇。
 
-原型差距见 `prototype-alignment.md`。后续优先完成一页设置和简单历史，逐页截图对照；不再用构建通过代替原型验收。
+主界面保留历史、词典、唯一 Prompt 和单页五区设置。采用系统字体、轻分隔线、对齐的表单行、克制的选中态和一致的键盘焦点。视觉层不修改 bundle ID、数据目录、密钥、模型、账号或录音配置。
+
+原生与 React 录音浮层同步缩短：波形从 216 pt 改为 128 pt，总可见宽度从约 328 pt 改为 232 pt；保留 44 pt 的操作命中区域。录音使用真实音量，整理使用独立循环波形并立即显示状态。未获得可计算的进度时不显示百分比。整理阶段隐藏对号，仍可取消；开始原生填入后不可取消。减少动态效果时波形静止，状态文字保留。
+
+参考：[Apple 进度指示器规范](https://developer.apple.com/design/human-interface-guidelines/progress-indicators)、[Apple 应用图标规范](https://developer.apple.com/design/human-interface-guidelines/app-icons)、[Typeless 口述流程](https://www.typeless.com/help/quickstart/dictate)。这是符合本产品范围的交互借鉴，不宣称使用其内部实现或达到相同延迟。

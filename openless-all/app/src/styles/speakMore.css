@@ -1,0 +1,128 @@
+/* Speak More: quiet macOS surfaces. System controls keep their semantics. */
+:root {
+  --ol-canvas: oklch(0.984 0.002 85);
+  --ol-surface: oklch(0.998 0.001 85);
+  --ol-surface-2: oklch(0.955 0.002 85);
+  --ol-ink: oklch(0.265 0.003 255);
+  --ol-ink-2: oklch(0.38 0.003 255);
+  --ol-ink-3: oklch(0.48 0.003 255);
+  --ol-ink-4: oklch(0.53 0.003 255);
+  --ol-line: oklch(0.9 0.002 85);
+  --ol-border: var(--ol-line);
+  --ol-line-soft: oklch(0.945 0.002 85);
+  --ol-sidebar-bg: oklch(0.952 0.002 85);
+  --ol-app-shell-bg: var(--ol-canvas);
+  --ol-blue: #3568c8;
+  --ol-blue-ring: #3568c83b;
+  --ol-font-sans: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', system-ui, sans-serif;
+}
+[data-theme='dark'] {
+  --ol-canvas: oklch(0.205 0.003 255);
+  --ol-surface: oklch(0.24 0.003 255);
+  --ol-surface-2: oklch(0.275 0.003 255);
+  --ol-sidebar-bg: oklch(0.19 0.003 255);
+  --ol-ink: oklch(0.95 0.002 85);
+  --ol-ink-2: oklch(0.86 0.002 85);
+  --ol-ink-3: oklch(0.74 0.002 85);
+  --ol-ink-4: oklch(0.68 0.002 85);
+  --ol-line: oklch(0.34 0.003 255);
+  --ol-line-soft: oklch(0.295 0.003 255);
+  --ol-blue: #8eaff0;
+  --ol-blue-ring: #8eaff04d;
+}
+.ol-sidebar-surface .ol-nav-btn {
+  min-height: 38px;
+  font-size: 13px !important;
+  border-radius: 8px;
+  color: var(--ol-ink-2) !important;
+}
+.ol-sidebar-surface .ol-nav-btn-active {
+  background: color-mix(in oklch, var(--ol-ink) 7%, transparent) !important;
+  color: var(--ol-ink) !important;
+  font-weight: 600;
+}
+.ol-sidebar-surface .ol-nav-btn:hover:not(.ol-nav-btn-active) {
+  background: color-mix(in oklch, var(--ol-ink) 4%, transparent) !important;
+}
+.sm-sidebar-brand {
+  margin-bottom: 12px;
+}
+.sm-sidebar-brand strong {
+  font-size: 14px !important;
+}
+.sm-beta-tag {
+  border: 0 !important;
+  padding: 0 !important;
+  color: var(--ol-ink-4) !important;
+  font-size: 9px !important;
+  letter-spacing: 0.06em !important;
+}
+.sm-speaking-mark {
+  transition: opacity 150ms ease-out;
+}
+.sm-speaking-mark:hover {
+  opacity: 0.72;
+}
+[data-theme='dark'] .sm-speaking-mark img {
+  filter: invert(1);
+}
+.sm-content-page {
+  width: 100%;
+  max-width: 820px !important;
+  margin-inline: auto;
+  font-size: 13px;
+}
+.sm-content-page h1 {
+  font-size: 25px !important;
+  font-weight: 650;
+  letter-spacing: -0.025em;
+}
+.sm-content-page button {
+  border-radius: 7px !important;
+  font: inherit;
+  min-height: 30px;
+}
+.sm-content-page input,
+.sm-content-page textarea {
+  font: inherit;
+  color: var(--ol-ink);
+  background: var(--ol-surface);
+  border: 1px solid var(--ol-line);
+}
+.sm-content-page :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
+}
+.sm-history-page article {
+  gap: 24px !important;
+}
+.sm-history-page article p {
+  font-size: 14px;
+  line-height: 1.85 !important;
+}
+.sm-history-page article time {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px !important;
+}
+.sm-prompt-page header p {
+  font-size: 13px;
+}
+.sm-prompt-page > textarea {
+  padding: 22px 24px !important;
+  border-radius: 12px !important;
+  line-height: 1.9 !important;
+}
+.sm-prompt-page > footer {
+  padding-top: 4px;
+}
+.sm-prompt-page > footer button {
+  padding: 6px 14px;
+}
+.sm-vocab-page form {
+  padding: 4px 0 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sm-speaking-mark {
+    transition: none;
+  }
+}

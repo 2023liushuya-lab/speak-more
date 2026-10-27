@@ -1,19 +1,20 @@
 .sm-settings-page {
   box-sizing: border-box;
-  max-width: 860px;
+  max-width: 820px;
   margin: 0 auto;
-  padding: 22px 28px 48px;
+  padding: 64px 28px 56px;
   color: var(--ol-ink);
   font-size: 13px;
   line-height: 1.5;
 }
 .sm-settings-page header {
-  margin-bottom: 18px;
+  margin-bottom: 26px;
 }
 .sm-settings-page h1 {
   font-size: 25px;
   line-height: 1.25;
   font-weight: 650;
+  letter-spacing: -0.025em;
   margin: 0 0 5px;
 }
 .sm-settings-page header p,
@@ -23,24 +24,24 @@
   margin: 6px 0;
 }
 .sm-settings-section {
-  border: 1px solid var(--ol-border, #e5e5e8);
-  border-radius: 10px;
-  background: var(--ol-surface, #fff);
-  padding: 16px 20px;
-  margin-bottom: 14px;
+  border: 1px solid var(--ol-line);
+  border-radius: 12px;
+  background: var(--ol-surface);
+  padding: 22px 24px;
+  margin-bottom: 20px;
 }
 .sm-settings-section h2 {
-  font-size: 16px;
+  font-size: 14px;
   line-height: 1.4;
   font-weight: 650;
-  margin: 0 0 10px;
+  margin: 0 0 18px;
 }
 .sm-row {
   display: grid;
   grid-template-columns: 132px minmax(0, 1fr);
   align-items: center;
   gap: 12px;
-  min-height: 36px;
+  min-height: 42px;
   margin: 4px 0;
 }
 .sm-row > select {
@@ -56,22 +57,36 @@
   box-sizing: border-box;
   height: 34px;
   color: var(--ol-ink);
-  background: var(--ol-surface, #fff);
+  background: var(--ol-surface);
   border: 1px solid var(--ol-border, #ddd);
-  border-radius: 6px;
+  border-radius: 7px;
   padding: 5px 9px;
   font: inherit;
   min-width: 0;
+  transition:
+    border-color 120ms ease-out,
+    box-shadow 120ms ease-out;
+}
+.sm-settings-page select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m5 6 3 3 3-3' stroke='%2377797c' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-position: right 9px center;
+  background-repeat: no-repeat;
 }
 .sm-settings-page button {
   border: 1px solid var(--ol-border, #ddd);
-  border-radius: 6px;
-  background: var(--ol-surface, #fff);
+  border-radius: 7px;
+  background: var(--ol-surface);
   color: var(--ol-ink);
   padding: 5px 10px;
   min-height: 32px;
   font: inherit;
-  cursor: pointer;
+  cursor: default;
+  transition:
+    background-color 120ms ease-out,
+    border-color 120ms ease-out;
 }
 .sm-settings-page button:hover {
   background: var(--ol-hover, #f4f4f4);
@@ -81,10 +96,44 @@
   cursor: default;
 }
 .sm-settings-page input[type='checkbox'] {
-  appearance: auto;
-  accent-color: #4b6fd4;
-  width: 17px;
-  height: 17px;
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  box-sizing: border-box;
+  width: 32px;
+  height: 20px;
+  border: 1px solid color-mix(in oklch, var(--ol-ink) 10%, transparent);
+  border-radius: 20px;
+  background: color-mix(in oklch, var(--ol-ink) 18%, transparent);
+  margin: 0;
+}
+.sm-settings-page input[type='checkbox']::before {
+  content: '';
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 1px;
+  top: 1px;
+  border-radius: 50%;
+  background: #fafafa;
+  box-shadow: 0 1px 2px #20212226;
+  transition: transform 140ms ease-out;
+}
+.sm-settings-page input[type='checkbox']:checked {
+  background: var(--ol-blue);
+}
+.sm-settings-page input[type='checkbox']:checked::before {
+  transform: translateX(12px);
+}
+.sm-settings-page input:disabled {
+  opacity: 0.5;
+}
+.sm-settings-section > p,
+.sm-service-fields > p {
+  font-size: 12px;
+  color: var(--ol-ink-3);
+  line-height: 1.65;
+  max-width: 72ch;
 }
 .sm-service-fields {
   margin-top: 8px;
@@ -95,7 +144,7 @@
   align-items: center;
   gap: 0 6px;
   position: relative;
-  margin: 6px 0;
+  margin: 9px 0;
 }
 .sm-field > label {
   grid-column: 1/-1;
@@ -144,10 +193,11 @@
   display: none;
 }
 .sm-model-select {
-  border: 1px solid var(--ol-border, #ddd);
-  border-radius: 8px;
-  padding: 10px 12px;
-  margin: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--ol-line-soft);
+  border-radius: 0;
+  padding: 14px 0 0;
+  margin: 12px 0 0;
 }
 .sm-model-select summary {
   cursor: pointer;
@@ -182,8 +232,18 @@
   width: 100%;
 }
 .sm-settings-page :focus-visible {
-  outline: 2px solid #4b6fd4;
-  outline-offset: 3px;
+  outline: 2px solid var(--ol-blue);
+  outline-offset: 2px;
+}
+.sm-settings-page input::placeholder {
+  color: var(--ol-ink-4);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sm-settings-page *,
+  .sm-settings-page input::before {
+    transition: none !important;
+  }
 }
 @media (max-width: 600px) {
   .sm-settings-page {

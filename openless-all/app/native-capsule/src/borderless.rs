@@ -11,37 +11,61 @@ struct Presentation {
     confirm: bool,
     processing_label: bool,
 }
-fn presentation(phase: &str, warming: bool, leaving: bool, elapsed: f64) -> Presentation {
+fn presentation(phase: &str, warming: bool, leaving: bool) -> Presentation {
     let processing = matches!(phase, "transcribing" | "polishing");
     Presentation {
         cancel: !leaving && matches!(phase, "recording" | "transcribing" | "polishing"),
         confirm: !leaving && !warming && phase == "recording",
-        processing_label: processing && elapsed >= 3.0,
+        processing_label: processing,
     }
 }
 fn targets(center: egui::Pos2) -> (Rect, Rect) {
     (
-        Rect::from_center_size(center - vec2(142.0, 0.0), vec2(44.0, 44.0)),
-        Rect::from_center_size(center + vec2(142.0, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center - vec2(94.0, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center + vec2(94.0, 0.0), vec2(44.0, 44.0)),
     )
 }
 /// RMS sets the amplitude. Time only changes phase; it never invents speech.
+#[cfg(test)]
 fn wave_points(level: f32, time: f32, layer: usize, reduced: bool) -> Vec<[f32; 2]> {
+    activity_points(level, time, layer, reduced, false)
+}
+fn activity_points(
+    level: f32,
+    time: f32,
+    layer: usize,
+    reduced: bool,
+    processing: bool,
+) -> Vec<[f32; 2]> {
     let level = if level.is_finite() {
         level.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let amplitude = 2.0 + 20.0 * (level / 0.35).clamp(0.0, 1.0).sqrt();
+    let amplitude = if processing {
+        4.5
+    } else {
+        1.2 + 12.0 * (level / 0.35).clamp(0.0, 1.0).sqrt()
+    };
     (0..=100)
         .map(|index| {
             let x = index as f32 / 100.0;
             let envelope = (std::f32::consts::PI * x).sin().powi(2);
-            let phase = x * std::f32::consts::TAU * (1.5 + layer as f32 * 0.16)
+            let phase = x
+                * std::f32::consts::TAU
+                * if processing {
+                    2.0
+                } else {
+                    1.5 + layer as f32 * 0.16
+                }
                 + layer as f32 * 0.9
-                - if reduced { 0.0 } else { time * 2.4 };
+                - if reduced {
+                    0.0
+                } else {
+                    time * if processing { 3.2 } else { 2.4 }
+                };
             [
-                (x - 0.5) * 216.0,
+                (x - 0.5) * 128.0,
                 phase.sin() * envelope * amplitude * (1.0 - layer as f32 * 0.11),
             ]
         })
@@ -50,7 +74,6 @@ fn wave_points(level: f32, time: f32, layer: usize, reduced: bool) -> Vec<[f32; 
 #[derive(Default)]
 pub struct BorderlessCapsule {
     session: String,
-    processing_since: Option<f64>,
     leaving_since: Option<f64>,
     last_time: Option<f64>,
     smoothed: f32,
@@ -74,13 +97,7 @@ impl BorderlessCapsule {
         }
         let phase = frame.state.phase.as_str();
         let processing = matches!(phase, "transcribing" | "polishing");
-        if processing {
-            self.processing_since.get_or_insert(now);
-        } else {
-            self.processing_since = None;
-        }
-        let elapsed = self.processing_since.map_or(0.0, |start| now - start);
-        let state = presentation(phase, frame.state.warming, frame.leaving, elapsed);
+        let state = presentation(phase, frame.state.warming, frame.leaving);
         let opacity = if frame.leaving {
             let start = *self.leaving_since.get_or_insert(now);
             if reduced {
@@ -99,16 +116,20 @@ impl BorderlessCapsule {
         let bounds = ui.max_rect();
         let center = pos2(bounds.center().x, bounds.bottom() - 38.0);
         let (cancel, confirm) = targets(center);
+        if processing {
+            ui.interact(
+                Rect::from_center_size(center, vec2(128.0, 36.0)),
+                ui.scope_id().with("processing"),
+                egui::Sense::hover(),
+            )
+            .widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "正在整理")
+            });
+        }
         let ink = (if dark {
-            Color32::from_rgb(230, 235, 245)
+            Color32::from_rgb(239, 239, 239)
         } else {
-            Color32::from_rgb(103, 113, 134)
-        })
-        .gamma_multiply(opacity);
-        let blue = (if dark {
-            Color32::from_rgb(147, 176, 255)
-        } else {
-            Color32::from_rgb(96, 133, 250)
+            Color32::from_rgb(52, 53, 54)
         })
         .gamma_multiply(opacity);
         let target = frame
@@ -128,28 +149,36 @@ impl BorderlessCapsule {
                 + (target - self.smoothed)
                     * (1.0 - (-dt / if target > self.smoothed { 0.035 } else { 0.09 }).exp())
         };
-        let wave_level = if processing {
-            0.035
-        } else if frame.state.warming {
+        let wave_level = if frame.state.warming {
             0.0
         } else {
             self.smoothed
         };
-        for layer in 0..5 {
-            let points = wave_points(
-                wave_level,
-                now as f32 * if processing { 0.4 } else { 1.0 },
-                layer,
-                reduced,
-            )
-            .into_iter()
-            .map(|point| center + vec2(point[0], point[1]))
-            .collect();
+        for layer in 0..3 {
+            let points: Vec<egui::Pos2> =
+                activity_points(wave_level, now as f32, layer, reduced, processing)
+                    .into_iter()
+                    .map(|point| center + vec2(point[0], point[1]))
+                    .collect();
+            // A glyph-local halo keeps the transparent indicator legible on
+            // light and dark documents, without adding an enclosing panel.
+            let halo = if dark {
+                Color32::from_black_alpha(95)
+            } else {
+                Color32::from_white_alpha(175)
+            };
+            ui.painter().add(Shape::line(
+                points.clone(),
+                Stroke::new(
+                    if layer == 0 { 3.6 } else { 2.6 },
+                    halo.gamma_multiply(opacity),
+                ),
+            ));
             ui.painter().add(Shape::line(
                 points,
                 Stroke::new(
-                    if layer == 0 { 2.0 } else { 1.4 },
-                    blue.gamma_multiply(1.0 - layer as f32 * 0.15),
+                    if layer == 0 { 1.8 } else { 1.25 },
+                    ink.gamma_multiply(1.0 - layer as f32 * 0.24),
                 ),
             ));
         }
@@ -161,6 +190,9 @@ impl BorderlessCapsule {
             (cancel, "取消录音", cancel_enabled, false),
             (confirm, "完成录音", confirm_enabled, true),
         ] {
+            if confirm_icon && (processing || phase == "inserting") {
+                continue;
+            }
             // Native insertion cannot be withdrawn: remove the cancel glyph
             // and its hit target entirely for the explicit commit phase.
             if phase == "inserting" && !confirm_icon {
@@ -237,18 +269,22 @@ impl BorderlessCapsule {
         let notice = if phase == "failed" {
             frame.state.text.as_str()
         } else if state.processing_label {
-            "正在整理…"
+            "正在整理"
         } else if frame.state.warming {
-            "正在启动…"
+            "正在启动"
+        } else if phase == "inserting" {
+            "正在填入"
+        } else if phase == "recording" {
+            "正在录音"
         } else {
             ""
         };
         if !notice.is_empty() {
             ui.painter().text(
-                center - vec2(0.0, 39.0),
+                center - vec2(0.0, 32.0),
                 egui::Align2::CENTER_CENTER,
                 notice,
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(11.0),
                 ink,
             );
         }

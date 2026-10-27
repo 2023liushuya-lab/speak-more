@@ -1,5 +1,5 @@
 export const PRODUCT_NAME = 'Speak More';
-/** Decorative animation never stands in for real microphone/processing state. */
-export function brandAssetFor(active: boolean, reducedMotion: boolean): string {
-  return active && !reducedMotion ? '/brand/mouth-animated.png' : '/brand/mouth.png';
+/** Original monochrome speaking mark. Activity belongs in the recorder. */
+export function brandAssetFor(_active: boolean, _reducedMotion: boolean): string {
+  return '/brand/speech-mark.svg';
 }

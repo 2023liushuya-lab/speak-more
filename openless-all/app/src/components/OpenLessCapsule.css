@@ -3,14 +3,14 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  width: 328px;
+  gap: 8px;
+  width: 232px;
   height: 44px;
   flex: 0 0 auto;
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
-  color: #68758c;
+  color: #343536;
   transition: opacity 150ms ease;
   isolation: isolate;
   overflow: visible;
@@ -33,7 +33,7 @@
     transform 100ms ease;
 }
 .sm-recording-action:hover:enabled {
-  color: #385eb2;
+  color: #161718;
 }
 .sm-recording-action:active:enabled {
   transform: scale(0.92);
@@ -48,21 +48,23 @@
   border-radius: 6px;
 }
 .sm-recording-wave {
-  flex: 0 0 216px;
+  flex: 0 0 128px;
   overflow: visible;
-  color: #6085fa;
+  color: #343536;
+  filter: drop-shadow(0 0 1.5px #fafafa);
   pointer-events: none;
 }
 .sm-recording-notice {
   position: absolute;
-  bottom: 60px;
+  bottom: 48px;
   left: 50%;
   transform: translateX(-50%);
   max-width: 420px;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.4;
   text-align: center;
-  white-space: nowrap;
+  width: max-content;
+  white-space: normal;
   color: inherit;
   filter: drop-shadow(0 0 1px #fff);
   pointer-events: none;
@@ -76,10 +78,11 @@
   white-space: nowrap;
 }
 [data-theme='dark'] .sm-borderless-capsule {
-  color: #e6ebf5;
+  color: #efefef;
 }
 [data-theme='dark'] .sm-recording-wave {
-  color: #93b0ff;
+  color: #efefef;
+  filter: drop-shadow(0 0 1.5px #161718);
 }
 [data-theme='dark'] .sm-recording-action,
 [data-theme='dark'] .sm-recording-notice {

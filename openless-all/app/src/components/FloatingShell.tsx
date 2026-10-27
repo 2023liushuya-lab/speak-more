@@ -386,6 +386,7 @@ function FloatingShellBody({
             {/* Version row: replaces the old "OpenLess" brand spot, filling the gap
               above the nav; the BETA badge shares the version number's baseline. */}
             <div
+              className="sm-sidebar-brand"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -403,6 +404,7 @@ function FloatingShellBody({
               </strong>
               {IS_BETA_BUILD && (
                 <span
+                  className="sm-beta-tag"
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -606,8 +608,8 @@ function FloatingShellBody({
                 padding: mobile
                   ? '16px 16px calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
                   : displayTab === 'overview'
-                    ? `${os === 'mac' ? 80 : 56}px 28px 24px`
-                    : `${os === 'mac' ? 80 : 56}px 28px 32px`,
+                    ? `${os === 'mac' ? 64 : 56}px 28px 24px`
+                    : `${os === 'mac' ? 64 : 56}px 28px 32px`,
                 // position:relative lets the page's "saved" toast anchor at absolute
                 // top:16 right:16 to this console card's corner instead of stretching
                 // across the page header as a full-width banner.

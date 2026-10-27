@@ -1,17 +1,17 @@
 use super::*;
 #[test]
 fn presentation_disables_submit_before_microphone_and_during_processing() {
-    let starting = presentation("recording", true, false, 0.0);
+    let starting = presentation("recording", true, false);
     assert!(starting.cancel);
     assert!(!starting.confirm);
-    let recording = presentation("recording", false, false, 0.0);
+    let recording = presentation("recording", false, false);
     assert!(recording.cancel && recording.confirm);
-    let processing = presentation("polishing", false, false, 2.9);
+    let processing = presentation("polishing", false, false);
     assert!(processing.cancel && !processing.confirm);
-    assert!(!processing.processing_label);
-    assert!(presentation("transcribing", false, false, 3.0).processing_label);
-    assert!(!presentation("inserting", false, false, 8.0).cancel);
-    assert!(!presentation("recording", false, true, 0.0).confirm);
+    assert!(processing.processing_label);
+    assert!(presentation("transcribing", false, false).processing_label);
+    assert!(!presentation("inserting", false, false).cancel);
+    assert!(!presentation("recording", false, true).confirm);
 }
 #[test]
 fn wave_is_real_level_driven_and_reduced_motion_has_no_time_animation() {
@@ -79,15 +79,15 @@ fn actual_renderer_draws_no_container_and_finishes_only_once() {
     );
     let click = || {
         vec![
-            egui::Event::PointerMoved(pos2(372.0, 120.0)),
+            egui::Event::PointerMoved(pos2(324.0, 120.0)),
             egui::Event::PointerButton {
-                pos: pos2(372.0, 120.0),
+                pos: pos2(324.0, 120.0),
                 button: egui::PointerButton::Primary,
                 pressed: true,
                 modifiers: Default::default(),
             },
             egui::Event::PointerButton {
-                pos: pos2(372.0, 120.0),
+                pos: pos2(324.0, 120.0),
                 button: egui::PointerButton::Primary,
                 pressed: false,
                 modifiers: Default::default(),
@@ -144,10 +144,10 @@ fn escape_cancels_processing_once_and_never_cancels_insert_commit() {
 #[test]
 fn actual_renderer_hides_cancel_and_rejects_both_click_targets_during_commit() {
     for (phase, x, should_cancel) in [
-        ("inserting", 88.0, false),
-        ("inserting", 372.0, false),
-        ("polishing", 88.0, true),
-        ("polishing", 372.0, false),
+        ("inserting", 136.0, false),
+        ("inserting", 324.0, false),
+        ("polishing", 136.0, true),
+        ("polishing", 324.0, false),
     ] {
         let ctx = egui::Context::default();
         let mut capsule = BorderlessCapsule::default();
@@ -204,4 +204,22 @@ fn actual_renderer_hides_cancel_and_rejects_both_click_targets_during_commit() {
             );
         }
     }
+}
+
+#[test]
+fn processing_is_indeterminate_not_an_audio_meter_and_respects_reduce_motion() {
+    assert_eq!(
+        activity_points(0.0, 1.0, 1, false, true),
+        activity_points(1.0, 1.0, 1, false, true)
+    );
+    assert_ne!(
+        activity_points(0.0, 1.0, 1, false, true),
+        activity_points(0.0, 2.0, 1, false, true)
+    );
+    assert_eq!(
+        activity_points(0.0, 1.0, 1, true, true),
+        activity_points(0.0, 2.0, 1, true, true)
+    );
+    let wave = wave_points(1.0, 0.0, 0, false);
+    assert_eq!(wave.last().unwrap()[0] - wave.first().unwrap()[0], 128.0);
 }

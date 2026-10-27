@@ -124,7 +124,7 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
     }
   };
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <section className="sm-content-page sm-history-page" style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <PageHeader title="历史记录" desc="仅保存在本机。" />
       <div
         role="status"
