@@ -21,6 +21,21 @@ impl CommitGuard {
     pub fn invalidate(&self) {
         self.dirty.store(true, Ordering::Release);
     }
+    /// Fixed diagnostic codes only; never return the compared document values.
+    pub fn validation_failure(
+        &self,
+        current: &Fingerprint,
+        same_element: bool,
+        safe: bool,
+    ) -> Option<&'static str> {
+        if !safe { Some("dictationTargetUnsafe") }
+        else if !same_element { Some("dictationTargetElementChanged") }
+        else if self.dirty.load(Ordering::Acquire) { Some("dictationTargetInvalidated") }
+        else if current.pid != self.baseline.pid { Some("dictationTargetProcessChanged") }
+        else if current.text != self.baseline.text { Some("dictationTargetTextChanged") }
+        else if current.selection != self.baseline.selection { Some("dictationTargetRangeChanged") }
+        else { None }
+    }
     pub fn validate(
         &self,
         current: &Fingerprint,
@@ -79,6 +94,18 @@ mod tests {
                 .claim(&changed, true, true)
                 .is_err());
         }
+    }
+    #[test]
+    fn rejection_diagnostics_distinguish_causes_without_returning_document_text() {
+        let guard = CommitGuard::new(original());
+        assert_eq!(guard.validation_failure(&original(), true, true), None);
+        assert_eq!(guard.validation_failure(&original(), false, true), Some("dictationTargetElementChanged"));
+        assert_eq!(guard.validation_failure(&Fingerprint { pid: 99, ..original() }, true, true), Some("dictationTargetProcessChanged"));
+        assert_eq!(guard.validation_failure(&Fingerprint { text: "PRIVATE DOCUMENT".into(), ..original() }, true, true), Some("dictationTargetTextChanged"));
+        assert_eq!(guard.validation_failure(&Fingerprint { selection: (0, 0), ..original() }, true, true), Some("dictationTargetRangeChanged"));
+        assert_eq!(guard.validation_failure(&original(), true, false), Some("dictationTargetUnsafe"));
+        guard.invalidate();
+        assert_eq!(guard.validation_failure(&original(), true, true), Some("dictationTargetInvalidated"));
     }
     #[test]
     fn lost_focus_secure_unreadable_and_observed_reverted_edits_are_rejected() {

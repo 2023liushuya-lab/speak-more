@@ -154,16 +154,20 @@ impl ExperimentalNativeRuntime {
                             let stream = recognizer.create_stream();
                             stream.accept_waveform(16_000, chunk);
                             let decode_started = std::time::Instant::now();
+                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrDecodeStarted, None, None, None);
                             recognizer.decode(&stream);
+                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrDecoded, None, None, None);
                             log::info!("[experimental-asr] model=sensevoice stage=decode audio_ms={} elapsed_ms={}", chunk.len() / 16, decode_started.elapsed().as_millis());
                             let text = stream
                                 .get_result()
                                 .ok_or_else(|| failure("SenseVoice returned no result"))?
                                 .text;
                             parts.push(text);
+                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrPacingStarted, None, None, None);
                             if !pacer.checkpoint(|| check().is_err()) {
                                 check()?;
                             }
+                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrPacingFinished, None, None, None);
                         }
                         openless_core::asr::whisper::join_transcript_chunks(&parts)
                     }

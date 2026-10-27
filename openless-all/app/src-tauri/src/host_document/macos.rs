@@ -1773,6 +1773,7 @@ fn current_dictation_fingerprint(
             && copy_selected_range(after) == Some(range);
         CFRelease(after as CFTypeRef);
         if !stable {
+            crate::product_metrics::record_target_failure("dictationTargetReadChanged", None);
             return Err("dictationTargetChanged".into());
         }
         Ok((
@@ -1857,6 +1858,7 @@ pub(crate) fn capture_dictation_target(
             let _ = ready_tx.send(true);
             while !stop.load(Ordering::Acquire) {
                 if !crate::selection::selection_insertion_target_is_current(&selection_target) {
+                    crate::product_metrics::record(crate::product_metrics::Stage::TargetAppChanged, None, None, None);
                     thread_guard.invalidate();
                     break;
                 }
@@ -1864,6 +1866,7 @@ pub(crate) fn capture_dictation_target(
                     CFRunLoop::run_in_mode(mode, Duration::from_millis(20), true),
                     CFRunLoopRunResult::Finished
                 ) {
+                    crate::product_metrics::record(crate::product_metrics::Stage::TargetObserverStopped, None, None, None);
                     thread_guard.invalidate();
                     break;
                 }
@@ -1905,10 +1908,20 @@ pub(crate) fn apply_dictation_target(
     )
     .ok_or_else(|| "dictationTargetUnavailable".to_string())?;
     let (current, same) = current_dictation_fingerprint(&target.original)?;
-    target.guard.claim(&current, same, true)?;
+    target.guard.claim(&current, same, true).map_err(|error| {
+        if let Some(reason) = target.guard.validation_failure(&current, same, true) {
+            crate::product_metrics::record_target_failure(reason, None);
+        }
+        error
+    })?;
     // Fence the slow AX text read with a second live control/range/security check.
     let (current, same) = current_dictation_fingerprint(&target.original)?;
-    target.guard.validate(&current, same, true)?;
+    target.guard.validate(&current, same, true).map_err(|error| {
+        if let Some(reason) = target.guard.validation_failure(&current, same, true) {
+            crate::product_metrics::record_target_failure(reason, None);
+        }
+        error
+    })?;
     let still_current = || {
         current_dictation_fingerprint(&target.original)
             .ok()

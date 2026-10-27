@@ -11,6 +11,10 @@ pub enum Stage { HotkeyStart, HotkeyStop, IgnoredPress, FirstRawPcm, FirstOutput
     TargetObserverUnavailable, TargetObserverTimeout, TargetChanged,
     TargetValueChanged, TargetSelectionChanged, TargetFocusChanged, TargetWindowChanged,
     TargetUnknownFailure,
+    TargetElementChanged, TargetProcessChanged, TargetTextChanged, TargetRangeChanged,
+    TargetUnsafe, TargetInvalidated, TargetAppChanged, TargetObserverStopped,
+    TargetReadChanged,
+    LocalAsrDecodeStarted, LocalAsrDecoded, LocalAsrPacingStarted, LocalAsrPacingFinished,
 }
 #[derive(serde::Serialize)]
 struct Stamp { t_us:u64, stage:Stage, session:Option<openless_core::SessionId>, correlation:Option<u64>, elapsed_us:Option<u64> }
@@ -56,6 +60,13 @@ pub fn record_target_failure(reason: &str, session: Option<openless_core::Sessio
         "dictationTargetUnobservable" => Stage::TargetObserverUnavailable,
         "dictationTargetObserverTimeout" => Stage::TargetObserverTimeout,
         "dictationTargetChanged" | "voiceEditTargetChanged" => Stage::TargetChanged,
+        "dictationTargetElementChanged" => Stage::TargetElementChanged,
+        "dictationTargetProcessChanged" => Stage::TargetProcessChanged,
+        "dictationTargetTextChanged" => Stage::TargetTextChanged,
+        "dictationTargetRangeChanged" => Stage::TargetRangeChanged,
+        "dictationTargetUnsafe" => Stage::TargetUnsafe,
+        "dictationTargetInvalidated" => Stage::TargetInvalidated,
+        "dictationTargetReadChanged" => Stage::TargetReadChanged,
         _ => Stage::TargetUnknownFailure,
     };
     record(stage, session, None, None);
