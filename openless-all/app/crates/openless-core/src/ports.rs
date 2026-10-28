@@ -45,6 +45,14 @@ pub struct CapturedTextTarget {
     pub host_context: Arc<dyn HostContextAdapter>,
 }
 
+/// A synchronous stop-time snapshot. `Unavailable` revokes the old destination
+/// but must not discard the recording: final recognition is still recoverable.
+pub enum StopTargetCapture {
+    KeepExisting,
+    Captured(CapturedTextTarget),
+    Unavailable(BackendError),
+}
+
 pub trait HostContextAdapter: Send + Sync {
     /// Capture foreground application metadata for attribution and input policy.
     /// `include_cursor=false` forbids reading document/AX text, not querying the
@@ -801,6 +809,12 @@ pub trait TextInserter: Send + Sync {
     /// and its existing cancellation cleanup. Target-independent adapters use None.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         None
+    }
+
+    /// Freeze the current destination and its matching context reader before
+    /// any stop-time await. Other platforms retain their existing contract.
+    fn capture_target_at_stop(&self, _session_id: SessionId) -> StopTargetCapture {
+        StopTargetCapture::KeepExisting
     }
 
     fn begin(

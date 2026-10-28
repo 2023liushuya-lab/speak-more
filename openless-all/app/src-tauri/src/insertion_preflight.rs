@@ -55,6 +55,18 @@ pub(crate) fn validate_start(
     Ok(())
 }
 
+pub(crate) fn validate_stop(
+    checks: StartChecks<'_>,
+    record_rejection: impl FnOnce(&'static str),
+) -> Result<(), BackendError> {
+    validate_start(checks, record_rejection).map_err(|error| {
+        BackendError::new(
+            error.code,
+            "未自动填入：结束录音时的输入位置已变化或不可用，请在识别完成后手动复制。",
+        )
+    })
+}
+
 fn fixed_capture_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("secureInputActive") => "secureInputActive",

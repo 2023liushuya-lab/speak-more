@@ -27,7 +27,7 @@ use crate::events::{
 use crate::ports::{
     ActiveRecording, AudioConsumer, CaptureStartRequest, CapturedPcm, EditObservationSink,
     EngineFailureStage, EngineProgress, EngineProgressSink, EngineStage, HostAction,
-    HostContextAdapter, InsertOutcome, PendingAudioCapture, TextInserter, TextInsertionSession,
+    HostContextAdapter, InsertOutcome, PendingAudioCapture, StopTargetCapture, TextInserter, TextInsertionSession,
     TextStreamChunk, TextStreamSink, TranscriptionSession,
 };
 use crate::shared_types::{
@@ -136,6 +136,43 @@ struct DictationReservation {
     host_context: Arc<dyn HostContextAdapter>,
     capture_generation: Option<u64>,
     pending_capture: Option<Box<dyn PendingAudioCapture>>,
+}
+
+struct StopRequestAbortGuard<'a> {
+    backend: &'a OpenLessBackend,
+    session_id: SessionId,
+    armed: bool,
+    rebound: bool,
+    binding_in_progress: Arc<AtomicBool>,
+}
+impl Drop for StopRequestAbortGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed { return; }
+        let owns_claim = {
+            let mut state = self.backend.state.write().expect("backend state lock poisoned");
+            if state.dictation.session_id != Some(self.session_id)
+                || state.dictation_stop_claim != Some(self.session_id) { return; }
+            if !self.rebound || !self.binding_in_progress.load(Ordering::Acquire) {
+                // Legacy adapters retain their owned early-stop request. A
+                // dropped waiter may later resume stop for this same session.
+                state.dictation_stop_claim = None;
+                return;
+            }
+            if state.dictation.phase == DictationPhase::Inserting {
+                // An already posted native commit has its existing owner and
+                // cancellation barrier; dropping a waiter must not reset it.
+                return;
+            }
+            true
+        };
+        if !owns_claim { return; }
+        // The cleanup future takes its native resource hold synchronously.
+        // Resetting the logical session cannot let a successor overlap cleanup.
+        let cleanup = self.backend.cancel_session_adapters(self.session_id);
+        let _ = self.backend.hide_dictation_feedback(self.session_id);
+        self.backend.reset_dictation_session(self.session_id);
+        self.backend.deps.task_spawner.spawn(Box::pin(async move { let _ = cleanup.await; }));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1791,6 +1828,8 @@ struct MutableState {
     /// by every stop entry; no Host latch survives into the next session.
     dictation_translation_requested: Option<bool>,
     dictation_destination_changed: bool,
+    dictation_stop_claim: Option<SessionId>,
+    dictation_start_insert_text: bool,
     credentials: CredentialsStatus,
     transcripts: HashMap<SessionId, crate::types::TranscriptAccumulator>,
     recording_fault_cleanup: Option<SessionId>,
@@ -3406,6 +3445,8 @@ impl OpenLessBackend {
                 dictation_start_output_target: None,
                 dictation_translation_requested: None,
                 dictation_destination_changed: false,
+                dictation_stop_claim: None,
+                dictation_start_insert_text: false,
                 credentials: CredentialsStatus::default(),
                 transcripts: HashMap::new(),
                 recording_fault_cleanup: None,
@@ -7949,6 +7990,8 @@ impl OpenLessBackend {
             state.dictation_start_output_target = Some(output_target);
             state.dictation_translation_requested = None;
             state.dictation_destination_changed = false;
+            state.dictation_stop_claim = None;
+            state.dictation_start_insert_text = insert_text;
             self.events.publish(
                 Some(session_id),
                 BackendEventKind::DictationStateChanged(state.dictation.clone()),
@@ -8337,28 +8380,72 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
     ) -> Result<DictationResult, BackendError> {
-        let processing_budget = {
-            let state = self.state.read().expect("backend state lock poisoned");
-            state.dictation_context.as_ref().map_or(std::time::Duration::from_secs(30), |context| {
+        let (session_id, capture_final_target, processing_budget) = {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            ensure_running(&state)?;
+            let session_id = state.dictation.session_id.ok_or_else(|| BackendError::new(
+                BackendErrorCode::InvalidState, "no active dictation session"))?;
+            if expected_session_id.is_some_and(|expected| expected != session_id) {
+                return Err(BackendError::new(BackendErrorCode::InvalidState, "dictation stop targets a different session"));
+            }
+            if !matches!(state.dictation.phase, DictationPhase::Starting | DictationPhase::Recording)
+                || state.dictation_stop_claim.is_some() {
+                return Err(BackendError::new(BackendErrorCode::Busy, "dictation session is already being finalized"));
+            }
+            let context = state.dictation_context.as_ref();
+            let original_target = context.map(|context| context.output_target)
+                .or(state.dictation_start_output_target).unwrap_or(DictationOutputTarget::ForegroundApp);
+            let final_target = output_target.unwrap_or_else(|| match options.quick_note {
+                Some(true) => DictationOutputTarget::QuickNote,
+                Some(false) if original_target != DictationOutputTarget::CloudNote => DictationOutputTarget::ForegroundApp,
+                None if original_target == DictationOutputTarget::Undecided => DictationOutputTarget::ForegroundApp,
+                _ => original_target,
+            });
+            let capture = final_target == DictationOutputTarget::ForegroundApp
+                && context.map_or(state.dictation_start_insert_text, |context| context.insertion.enabled);
+            let budget = context.map_or(std::time::Duration::from_secs(30), |context| {
                 crate::provider_rules::dictation_processing_timeout(&context.asr.provider_type, state.dictation.elapsed_ms)
-            })
+            });
+            state.dictation_stop_claim = Some(session_id);
+            (session_id, capture, budget)
         };
+        let binding_in_progress = Arc::new(AtomicBool::new(true));
+        let mut abort_guard = StopRequestAbortGuard { backend: self, session_id, armed: true, rebound: true,
+            binding_in_progress: binding_in_progress.clone() };
+        let stop_resources = self.voice_sessions.hold_resources(session_id)?;
+        let early_stop = self.deps.dictation_engine.stop_recording(session_id);
+        let early_stop = own_voice_effect(&self.deps.task_spawner, Box::pin(async move {
+            let _resources = stop_resources;
+            tokio::select! {
+                result = early_stop => result,
+                _ = _resources.cancel.cancelled() => Err(VoiceCaptureLifecycle::cancelled_error()),
+            }
+        }));
+        // Native capture is synchronous and may block briefly. Never hold the
+        // state lock: cancellation must remain able to revoke this session.
+        let stop_target = if capture_final_target {
+            self.deps.text_inserter.capture_target_at_stop(session_id)
+        } else { StopTargetCapture::KeepExisting };
+        abort_guard.rebound = !matches!(&stop_target, StopTargetCapture::KeepExisting);
+        {
+            let state = self.state.read().expect("backend state lock poisoned");
+            ensure_active_session(&state, session_id)?;
+            if state.dictation_stop_claim != Some(session_id) {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+        }
         let processing_deadline = tokio::time::Instant::now() + processing_budget;
-        // Bind before any await. A deadline belonging to A must never cancel B.
-        let bound_session = expected_session_id.or_else(|| {
-            self.state
-                .read()
-                .expect("backend state lock poisoned")
-                .dictation
-                .session_id
-        });
+        let bound_session = Some(session_id);
         let stopping = self.stop_dictation_before_deadline(
             bound_session,
             options,
             output_target,
             processing_deadline,
+            stop_target,
+            early_stop,
+            binding_in_progress,
         );
-        match tokio::time::timeout_at(processing_deadline, stopping).await {
+        let result = match tokio::time::timeout_at(processing_deadline, stopping).await {
             Ok(result) => result,
             Err(_) => {
                 let error = BackendError::new(
@@ -8410,7 +8497,12 @@ impl OpenLessBackend {
                 }
                 Err(error)
             }
-        }
+        };
+        // Any early error which still owns this binding must run its cleanup.
+        // Normal terminal branches already reset the matching session, so the
+        // guard is a no-op there; it can never reset a successor.
+        abort_guard.armed = result.is_err();
+        result
     }
 
     async fn stop_dictation_before_deadline(
@@ -8419,8 +8511,14 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
         processing_deadline: tokio::time::Instant,
+        stop_target: StopTargetCapture,
+        early_stop: futures_util::future::BoxFuture<'static, Result<bool, BackendError>>,
+        binding_in_progress: Arc<AtomicBool>,
     ) -> Result<DictationResult, BackendError> {
-        let (session_id, context, context_changed) = loop {
+        // Stop errors are retained by the engine for finish/recovery. A failed
+        // context read must never keep the microphone running.
+        let _ = early_stop.await;
+        let (session_id, mut context, mut context_changed) = loop {
             // Register before inspecting the phase so a Starting -> Recording
             // transition cannot be lost between the state read and await.
             let changed = self.phase_changed.notified();
@@ -8546,6 +8644,61 @@ impl OpenLessBackend {
             changed.await;
         };
 
+        if context.insertion.enabled && !matches!(&stop_target, StopTargetCapture::KeepExisting) {
+            // Revocation of the old destination is unconditional. Failure to
+            // bind the stop target is deferred until the transcript is safe.
+            let old_cleanup = self.cancel_text_insertion(session_id).await;
+            {
+                let state = self.state.read().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+            }
+            context = Arc::new(context.with_stop_host_context(None));
+            let (inserter, binding_error) = match stop_target {
+                StopTargetCapture::Captured(captured) => {
+                    let include_cursor = context.stop_cursor_context_enabled
+                        && self.preferences.get().cursor_context_enabled;
+                    let mut host = captured.host_context.capture(include_cursor).await.ok();
+                    if !self.preferences.get().cursor_context_enabled {
+                        if let Some(host) = host.as_mut() { host.cursor_context = None; }
+                    }
+                    context = Arc::new(context.with_stop_host_context(host));
+                    (Some(captured.inserter), old_cleanup.err())
+                }
+                StopTargetCapture::Unavailable(error) => (None, Some(error)),
+                StopTargetCapture::KeepExisting => unreachable!(),
+            };
+            let insertion_context = Arc::clone(&context);
+            let spawner = Arc::clone(&self.deps.task_spawner);
+            let resources = self.voice_sessions.hold_resources(session_id)?;
+            let preparing = Box::pin(async move {
+                if let Some(error) = binding_error { return Err(error); }
+                let platform = inserter.expect("captured target has an inserter")
+                    .begin(session_id, Arc::clone(&insertion_context)).await?;
+                Ok(ActiveTextInsertion::new(session_id, platform, &insertion_context, spawner, resources))
+            }) as futures_util::future::BoxFuture<'static, Result<Arc<ActiveTextInsertion>, BackendError>>;
+            let preparation = futures_util::FutureExt::shared(preparing);
+            {
+                let mut state = self.state.write().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                state.dictation_context = Some(Arc::clone(&context));
+                self.text_insertions.lock().expect("text insertion registry lock poisoned")
+                    .insert(session_id, preparation.clone());
+            }
+            // Register before polling native effects so cancellation owns them.
+            let _ = preparation.await;
+            {
+                let mut state = self.state.write().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                if !self.preferences.get().cursor_context_enabled {
+                    let mut cleared = (*context).clone();
+                    cleared.polish.cursor_context = None;
+                    context = Arc::new(cleared);
+                }
+                state.dictation_context = Some(Arc::clone(&context));
+            }
+            context_changed = true;
+        }
+
         // Android's undecided capture prepared a non-streaming insertion
         // resource so an ordinary tap can still finish normally. A quick-note
         // gesture changes the target at the stop boundary, so cancel that
@@ -8586,6 +8739,7 @@ impl OpenLessBackend {
             }
         }
 
+        binding_in_progress.store(false, Ordering::Release);
         let progress = self.engine_progress_sink();
         let resources = self.voice_sessions.hold_resources(session_id)?;
         let finishing = self.deps.dictation_engine.finish(session_id, progress);
@@ -9222,6 +9376,8 @@ impl OpenLessBackend {
         state.dictation = DictationStateSnapshot::default();
         state.dictation_context = None;
         state.dictation_start_output_target = None;
+        state.dictation_stop_claim = None;
+        state.dictation_start_insert_text = false;
         state.silence_monitor = None;
         state.transcripts.remove(&session_id);
         state.recording_fault_cleanup = None;

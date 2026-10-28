@@ -83,7 +83,9 @@ impl NativeCapsule {
                         Action::Confirm
                             if snapshot.phase == openless_core::DictationPhase::Recording =>
                         {
-                            let _ = backend.stop_dictation().await;
+                            if let Some(active_session_id) = snapshot.session_id {
+                                let _ = backend.stop_dictation_session(active_session_id).await;
+                            }
                         }
                         _ => {}
                     }

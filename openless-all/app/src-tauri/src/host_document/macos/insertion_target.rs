@@ -10,6 +10,23 @@ pub(crate) enum DictationTarget {
 }
 
 impl DictationTarget {
+    /// The stopped control's already captured baseline only. Never query current focus here.
+    pub(crate) fn captured_cursor_window(
+        &self,
+        budget_chars: usize,
+    ) -> Option<super::super::DocumentWindow> {
+        match self {
+            Self::Strict(target) => Some(window_around_cursor(
+                &target.original.text,
+                utf16_offset_to_char_offset(
+                    &target.original.text,
+                    target.original.selection_utf16.location as usize,
+                ),
+                budget_chars,
+            )),
+            Self::Focus(_) => None,
+        }
+    }
     /// Existing observer state only: no focus query, document read or commit.
     pub(crate) fn rejection_cause(&self) -> Option<&'static str> {
         match self {
@@ -83,13 +100,20 @@ unsafe fn capture_focus_anchor(terminal: bool) -> Result<FocusAnchor, String> {
             return Err("secureTextField".into())
         }
         GatedElement::Blocked(_) => return Err("blockedApp".into()),
-        GatedElement::Unavailable(why) => return Err(match why {
-            "could not confirm which app owns the focused element" => "dictationCaptureOwnerUnavailable",
-            "front application changed during AX read" => "dictationTargetAppChanged",
-            "focused UI element acquisition timed out" => "dictationCaptureFocusTimeout",
-            "front application unavailable" | "application AX element unavailable" => "dictationCaptureApplicationUnavailable",
-            _ => "dictationCaptureFocusUnavailable",
-        }.into()),
+        GatedElement::Unavailable(why) => {
+            return Err(match why {
+                "could not confirm which app owns the focused element" => {
+                    "dictationCaptureOwnerUnavailable"
+                }
+                "front application changed during AX read" => "dictationTargetAppChanged",
+                "focused UI element acquisition timed out" => "dictationCaptureFocusTimeout",
+                "front application unavailable" | "application AX element unavailable" => {
+                    "dictationCaptureApplicationUnavailable"
+                }
+                _ => "dictationCaptureFocusUnavailable",
+            }
+            .into())
+        }
     };
     let retained = SendableElement::retained(element);
     CFRelease(element as CFTypeRef);
@@ -148,6 +172,71 @@ pub(crate) fn capture_dictation_target(
         }
     }
     let anchor = unsafe { capture_focus_anchor(terminal)? };
+    capture_focus_target(anchor, selection).map(DictationTarget::Focus)
+}
+
+/// Stop freezes a concrete control before trying richer capabilities. A failed
+/// strict upgrade can never recapture a sibling editor or another window.
+pub(crate) fn capture_dictation_target_at_stop(
+    selection: crate::selection::SelectionInsertionTarget,
+) -> Result<DictationTarget, String> {
+    let terminal = crate::selection::bundle_id_for_target(&selection)
+        .as_deref()
+        .is_some_and(super::super::is_terminal_bundle_id);
+    let anchor = unsafe { capture_focus_anchor(terminal)? };
+    let captured = super::super::stop_target::capture_on_anchor(
+        anchor,
+        |anchor| {
+            if terminal {
+                return Err("voiceEditDocumentLengthUnknown".into());
+            }
+            let original = unsafe {
+                // Read only the frozen element, fenced by its identity and privacy gate.
+                canonical_focused_element(&anchor.element)?;
+                let text =
+                    checked_voice_edit_text(anchor.element.as_ref()).map_err(str::to_owned)?;
+                let range = anchor.range.ok_or("voiceEditRangeUnavailable")?;
+                if range.location < 0
+                    || range.length < 0
+                    || (range.location as usize)
+                        .checked_add(range.length as usize)
+                        .is_none_or(|end| end > text.encode_utf16().count())
+                {
+                    return Err("voiceEditRangeUnavailable".into());
+                }
+                VoiceEditTarget {
+                    element: anchor.element.clone(),
+                    text,
+                    selection_utf16: range,
+                }
+            };
+            capture_strict_dictation_target_from_original(selection.clone(), original)
+        },
+        |anchor| capture_focus_target(anchor, selection.clone()),
+        |anchor| {
+            if !crate::selection::selection_insertion_target_is_current(&selection) {
+                return Err("dictationTargetAppChanged".into());
+            }
+            let (current, same) = unsafe { anchor.current()? };
+            if !same {
+                return Err("dictationTargetElementChanged".into());
+            }
+            if current != anchor.fingerprint() {
+                return Err("dictationTargetRangeChanged".into());
+            }
+            Ok(())
+        },
+    )?;
+    Ok(match captured {
+        super::super::stop_target::BoundTarget::Strict(target) => DictationTarget::Strict(target),
+        super::super::stop_target::BoundTarget::Focus(target) => DictationTarget::Focus(target),
+    })
+}
+
+fn capture_focus_target(
+    anchor: FocusAnchor,
+    selection: crate::selection::SelectionInsertionTarget,
+) -> Result<FocusTarget, String> {
     if !crate::selection::selection_insertion_target_is_current(&selection) {
         return Err("dictationTargetChanged".into());
     }
@@ -243,11 +332,11 @@ pub(crate) fn capture_dictation_target(
         .map_err(|_| "dictationTargetObserverTimeout".to_string())?;
     let (current, same) = unsafe { anchor.current()? };
     guard.validate(&current, same, true)?;
-    Ok(DictationTarget::Focus(FocusTarget {
+    Ok(FocusTarget {
         anchor,
         guard,
         watch,
-    }))
+    })
 }
 
 pub(crate) fn apply_dictation_target(

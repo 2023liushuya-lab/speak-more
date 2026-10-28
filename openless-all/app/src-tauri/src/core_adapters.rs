@@ -2,6 +2,9 @@
 
 #[path = "insertion_preflight.rs"]
 pub(crate) mod insertion_preflight;
+#[cfg(target_os = "macos")]
+#[path = "stop_target_capture.rs"]
+mod stop_target_capture;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +18,7 @@ use openless_core::{
     BackendError, BackendErrorCode, CaptureStartRequest, CapturedTextTarget, DictationContext,
     DictationEngine, EditObservationAdapter, EditObservationSink, ExternalAudioRecorder,
     HostAction, HostActions, InsertOutcome, InsertWriteResult, PendingAudioCapture,
-    RecordingArchive, RecordingProgressSink, SessionId, TextInserter as CoreTextInserter,
+    RecordingArchive, RecordingProgressSink, SessionId, StopTargetCapture, TextInserter as CoreTextInserter,
     TextInsertionSession, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptOutput,
     TranscriptionEngine, TranscriptionSession, VoiceActivationCommand, VoiceActivationConfig,
     VoiceActivationError, VoiceActivationPhase, VoiceActivationSignal, VoiceActivationStopReason,
@@ -3901,6 +3904,8 @@ pub(crate) struct TauriTextInserter {
     macos_target: Option<crate::host_document::NativeDictationTarget>,
     #[cfg(target_os = "macos")]
     macos_capture_error: Option<String>,
+    #[cfg(target_os = "macos")]
+    macos_captured_at_stop: bool,
     #[cfg(target_os = "windows")]
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     #[cfg(target_os = "windows")]
@@ -3959,6 +3964,8 @@ impl TauriTextInserter {
             macos_target: None,
             #[cfg(target_os = "macos")]
             macos_capture_error: None,
+            #[cfg(target_os = "macos")]
+            macos_captured_at_stop: false,
             #[cfg(target_os = "windows")]
             ime_target: None,
             #[cfg(target_os = "windows")]
@@ -4141,12 +4148,55 @@ impl CoreTextInserter for TauriTextInserter {
                 macos_target,
                 #[cfg(target_os = "macos")]
                 macos_capture_error,
+                #[cfg(target_os = "macos")]
+                macos_captured_at_stop: false,
                 #[cfg(target_os = "windows")]
                 ime_target,
                 ..self.clone()
             }),
             host_context: Arc::new(TauriHostContextAdapter::for_target(insertion_target)),
         })
+    }
+
+    fn capture_target_at_stop(&self, session_id: SessionId) -> StopTargetCapture {
+        #[cfg(target_os = "macos")]
+        {
+            let insertion_target = crate::selection::capture_selection_insertion_target();
+            let bundle = crate::selection::bundle_id_for_target(&insertion_target);
+            stop_target_capture::capture_for_stop(
+                crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
+                || {
+                    let target = crate::host_document::capture_dictation_target_at_stop(insertion_target.clone())?;
+                    crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, Some(session_id), None, None);
+                    let context_target = target.clone();
+                    Ok(CapturedTextTarget {
+                        inserter: Arc::new(Self {
+                            insertion_target: Some(insertion_target.clone()),
+                            macos_target: Some(target),
+                            macos_capture_error: None,
+                            macos_captured_at_stop: true,
+                            ..self.clone()
+                        }),
+                        host_context: Arc::new(stop_target_capture::BoundHostContext::new(
+                            crate::selection::front_app_for_target(&insertion_target),
+                            move || crate::host_document::captured_dictation_cursor_window(
+                                &context_target, crate::host_document::DEFAULT_BUDGET_CHARS,
+                            ),
+                        )),
+                    })
+                },
+                |reason| {
+                    crate::product_metrics::record_target_failure(reason, Some(session_id));
+                    crate::failure_cases::record(crate::failure_cases::Phase::Capture, reason,
+                        Some(session_id.as_uuid()), bundle.as_deref());
+                },
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = session_id;
+            StopTargetCapture::KeepExisting
+        }
     }
 
     fn begin(
@@ -4161,6 +4211,8 @@ impl CoreTextInserter for TauriTextInserter {
         let macos_target = self.macos_target.clone();
         #[cfg(target_os = "macos")]
         let macos_capture_error = self.macos_capture_error.clone();
+        #[cfg(target_os = "macos")]
+        let macos_captured_at_stop = self.macos_captured_at_stop;
         #[cfg(target_os = "windows")]
         let ime_target = self
             .ime_target
@@ -4169,25 +4221,29 @@ impl CoreTextInserter for TauriTextInserter {
         let windows_ime = Arc::clone(&self.windows_ime);
         Box::pin(async move {
             #[cfg(target_os = "macos")]
-            insertion_preflight::validate_start(
-                insertion_preflight::StartChecks {
+            {
+                let checks = insertion_preflight::StartChecks {
                     target_available: macos_target.is_some(),
                     capture_error: macos_capture_error.as_deref(),
                     sticky_target_error: macos_target.as_ref().and_then(|target| target.rejection_cause()),
                     accessibility_granted: crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
-                    microphone_blocked: context.audio_source == openless_core::DictationAudioSource::Microphone
+                    microphone_blocked: !macos_captured_at_stop && context.audio_source == openless_core::DictationAudioSource::Microphone
                         && matches!(crate::permissions::check_microphone(), crate::permissions::PermissionStatus::Denied | crate::permissions::PermissionStatus::Restricted),
-                },
-                |reason| {
+                };
+                let rejection = |reason| {
                     crate::product_metrics::record_target_failure(reason, Some(session_id));
-                    crate::failure_cases::record(crate::failure_cases::Phase::Capture, reason,
+                    let phase = if macos_captured_at_stop { crate::failure_cases::Phase::Guard } else { crate::failure_cases::Phase::Capture };
+                    crate::failure_cases::record(phase, reason,
                         Some(session_id.as_uuid()), insertion_target.as_ref().and_then(crate::selection::bundle_id_for_target).as_deref());
-                },
-            )?;
-            // Retain the target captured before context/credential awaits in
-            // the insertion resource. Every later write must reactivate it; a
-            // failed restore becomes an explicit error instead of typing into
-            // whichever application happens to be focused at the end.
+                };
+                if macos_captured_at_stop {
+                    insertion_preflight::validate_stop(checks, rejection)?;
+                } else {
+                    insertion_preflight::validate_start(checks, rejection)?;
+                }
+            }
+            // Retain this factory's frozen destination, including a stop-time
+            // replacement. Finalization validates it without recapturing focus.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
             #[cfg(target_os = "macos")]

@@ -310,7 +310,7 @@ pub use ports::{
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,
     InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
     PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
-    RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
+    RecordingProgressSink, ResourceResolver, StopTargetCapture, TextInserter, TextInsertionSession, TextPolisher,
     TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
     UnsupportedTextInserter, UnsupportedVoiceActivationRuntime, VoiceActivationError,
     VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink, VoiceCapture,

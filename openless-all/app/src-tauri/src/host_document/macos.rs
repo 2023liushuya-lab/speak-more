@@ -2049,6 +2049,12 @@ pub(crate) fn capture_strict_dictation_target(
     selection_target: crate::selection::SelectionInsertionTarget,
 ) -> Result<StrictDictationTarget, String> {
     let (_, _, original) = capture_voice_edit_target()?;
+    capture_strict_dictation_target_from_original(selection_target, original)
+}
+fn capture_strict_dictation_target_from_original(
+    selection_target: crate::selection::SelectionInsertionTarget,
+    original: VoiceEditTarget,
+) -> Result<StrictDictationTarget, String> {
     if !unsafe { dictation_editable(original.element.as_ref()) } {
         return Err("dictationTargetNotEditable".into());
     }
@@ -2345,4 +2351,4 @@ pub(crate) fn insert_with_delivery_check(
 
 #[path = "macos/insertion_target.rs"]
 mod insertion_target;
-pub(crate) use insertion_target::{DictationTarget, capture_dictation_target, apply_dictation_target};
+pub(crate) use insertion_target::{DictationTarget, capture_dictation_target, capture_dictation_target_at_stop, apply_dictation_target};
