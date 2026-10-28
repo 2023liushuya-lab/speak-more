@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Fingerprint {
     pub pid: i32,
@@ -8,6 +11,7 @@ pub(crate) struct Fingerprint {
 pub(crate) struct CommitGuard {
     baseline: Fingerprint,
     dirty: AtomicBool,
+    first_failure: Mutex<Option<&'static str>>,
     committed: AtomicBool,
 }
 impl CommitGuard {
@@ -15,17 +19,26 @@ impl CommitGuard {
         Self {
             baseline,
             dirty: AtomicBool::new(false),
+            first_failure: Mutex::new(None),
             committed: AtomicBool::new(false),
         }
     }
     pub fn invalidate(&self) {
+        self.invalidate_with_reason("dictationTargetInvalidated");
+    }
+    /// Callers supply fixed codes only, never host text or native error messages.
+    pub fn invalidate_with_reason(&self, reason: &'static str) {
+        self.first_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(reason);
         self.dirty.store(true, Ordering::Release);
     }
     /// AX notifications can repeat without a document mutation. Only invalidate
     /// after checking the actual target; a real change remains sticky if reverted.
     pub fn observe(&self, current: &Fingerprint, same_element: bool, safe: bool) {
-        if !safe || !same_element || current != &self.baseline {
-            self.invalidate();
+        if let Some(reason) = self.validation_failure(current, same_element, safe) {
+            self.invalidate_with_reason(reason);
         }
     }
     /// Fixed diagnostic codes only; never return the compared document values.
@@ -35,13 +48,26 @@ impl CommitGuard {
         same_element: bool,
         safe: bool,
     ) -> Option<&'static str> {
-        if !safe { Some("dictationTargetUnsafe") }
-        else if !same_element { Some("dictationTargetElementChanged") }
-        else if self.dirty.load(Ordering::Acquire) { Some("dictationTargetInvalidated") }
-        else if current.pid != self.baseline.pid { Some("dictationTargetProcessChanged") }
-        else if current.text != self.baseline.text { Some("dictationTargetTextChanged") }
-        else if current.selection != self.baseline.selection { Some("dictationTargetRangeChanged") }
-        else { None }
+        if !safe {
+            Some("dictationTargetUnsafe")
+        } else if !same_element {
+            Some("dictationTargetElementChanged")
+        } else if self.dirty.load(Ordering::Acquire) {
+            Some(
+                self.first_failure
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or("dictationTargetInvalidated"),
+            )
+        } else if current.pid != self.baseline.pid {
+            Some("dictationTargetProcessChanged")
+        } else if current.text != self.baseline.text {
+            Some("dictationTargetTextChanged")
+        } else if current.selection != self.baseline.selection {
+            Some("dictationTargetRangeChanged")
+        } else {
+            None
+        }
     }
     pub fn validate(
         &self,
@@ -49,9 +75,8 @@ impl CommitGuard {
         same_element: bool,
         safe: bool,
     ) -> Result<(), String> {
-        if !safe || !same_element || self.dirty.load(Ordering::Acquire) || current != &self.baseline
-        {
-            return Err("dictationTargetChanged".into());
+        if let Some(reason) = self.validation_failure(current, same_element, safe) {
+            return Err(reason.into());
         }
         Ok(())
     }
@@ -80,13 +105,22 @@ mod tests {
     #[test]
     fn repeated_ax_notifications_do_not_block_a_long_unchanged_dictation() {
         let guard = CommitGuard::new(original());
-        for _ in 0..6000 { guard.observe(&original(), true, true); }
+        for _ in 0..6000 {
+            guard.observe(&original(), true, true);
+        }
         assert!(guard.claim(&original(), true, true).is_ok());
     }
     #[test]
     fn real_edit_then_revert_still_blocks_commit() {
         let guard = CommitGuard::new(original());
-        guard.observe(&Fingerprint { text: "edited".into(), ..original() }, true, true);
+        guard.observe(
+            &Fingerprint {
+                text: "edited".into(),
+                ..original()
+            },
+            true,
+            true,
+        );
         guard.observe(&original(), true, true);
         assert!(guard.claim(&original(), true, true).is_err());
     }
@@ -119,13 +153,52 @@ mod tests {
     fn rejection_diagnostics_distinguish_causes_without_returning_document_text() {
         let guard = CommitGuard::new(original());
         assert_eq!(guard.validation_failure(&original(), true, true), None);
-        assert_eq!(guard.validation_failure(&original(), false, true), Some("dictationTargetElementChanged"));
-        assert_eq!(guard.validation_failure(&Fingerprint { pid: 99, ..original() }, true, true), Some("dictationTargetProcessChanged"));
-        assert_eq!(guard.validation_failure(&Fingerprint { text: "PRIVATE DOCUMENT".into(), ..original() }, true, true), Some("dictationTargetTextChanged"));
-        assert_eq!(guard.validation_failure(&Fingerprint { selection: (0, 0), ..original() }, true, true), Some("dictationTargetRangeChanged"));
-        assert_eq!(guard.validation_failure(&original(), true, false), Some("dictationTargetUnsafe"));
+        assert_eq!(
+            guard.validation_failure(&original(), false, true),
+            Some("dictationTargetElementChanged")
+        );
+        assert_eq!(
+            guard.validation_failure(
+                &Fingerprint {
+                    pid: 99,
+                    ..original()
+                },
+                true,
+                true
+            ),
+            Some("dictationTargetProcessChanged")
+        );
+        assert_eq!(
+            guard.validation_failure(
+                &Fingerprint {
+                    text: "PRIVATE DOCUMENT".into(),
+                    ..original()
+                },
+                true,
+                true
+            ),
+            Some("dictationTargetTextChanged")
+        );
+        assert_eq!(
+            guard.validation_failure(
+                &Fingerprint {
+                    selection: (0, 0),
+                    ..original()
+                },
+                true,
+                true
+            ),
+            Some("dictationTargetRangeChanged")
+        );
+        assert_eq!(
+            guard.validation_failure(&original(), true, false),
+            Some("dictationTargetUnsafe")
+        );
         guard.invalidate();
-        assert_eq!(guard.validation_failure(&original(), true, true), Some("dictationTargetInvalidated"));
+        assert_eq!(
+            guard.validation_failure(&original(), true, true),
+            Some("dictationTargetInvalidated")
+        );
     }
     #[test]
     fn lost_focus_secure_unreadable_and_observed_reverted_edits_are_rejected() {
@@ -204,5 +277,79 @@ mod text_tests {
         assert_eq!(expected_text("a😀b", (1, 2), "字"), Some("a字b".into()));
         assert_eq!(expected_text("draft", (2, 0), "X"), Some("drXaft".into()));
         assert_eq!(expected_text("😀", (1, 0), "X"), None);
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_regressions {
+    use super::*;
+    fn baseline() -> Fingerprint {
+        Fingerprint {
+            pid: 7,
+            text: "private fixture".into(),
+            selection: (3, 0),
+        }
+    }
+    #[test]
+    fn commit_error_preserves_the_specific_rejection_cause() {
+        for (current, same, safe, reason) in [
+            (baseline(), false, true, "dictationTargetElementChanged"),
+            (
+                Fingerprint {
+                    pid: 8,
+                    ..baseline()
+                },
+                true,
+                true,
+                "dictationTargetProcessChanged",
+            ),
+            (
+                Fingerprint {
+                    text: "other private fixture".into(),
+                    ..baseline()
+                },
+                true,
+                true,
+                "dictationTargetTextChanged",
+            ),
+            (
+                Fingerprint {
+                    selection: (4, 0),
+                    ..baseline()
+                },
+                true,
+                true,
+                "dictationTargetRangeChanged",
+            ),
+            (baseline(), true, false, "dictationTargetUnsafe"),
+        ] {
+            let guard = CommitGuard::new(baseline());
+            assert_eq!(guard.claim(&current, same, safe).unwrap_err(), reason);
+        }
+    }
+    #[test]
+    fn observed_then_reverted_change_keeps_its_first_cause() {
+        let guard = CommitGuard::new(baseline());
+        guard.observe(
+            &Fingerprint {
+                selection: (4, 0),
+                ..baseline()
+            },
+            true,
+            true,
+        );
+        guard.observe(
+            &Fingerprint {
+                text: "later private fixture".into(),
+                ..baseline()
+            },
+            true,
+            true,
+        );
+        guard.observe(&baseline(), true, true);
+        assert_eq!(
+            guard.claim(&baseline(), true, true).unwrap_err(),
+            "dictationTargetRangeChanged"
+        );
     }
 }

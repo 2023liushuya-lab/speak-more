@@ -189,6 +189,8 @@ extern "C" {
     fn CFGetTypeID(cf: CFTypeRef) -> CFTypeId;
     fn CFStringGetTypeID() -> CFTypeId;
     fn CFNumberGetTypeID() -> CFTypeId;
+    fn CFBooleanGetTypeID() -> CFTypeId;
+    fn CFBooleanGetValue(value: CFTypeRef) -> u8;
     fn CFStringCreateWithCString(
         allocator: CFAllocatorRef,
         cstr: *const c_char,
@@ -1796,16 +1798,80 @@ fn dictation_fingerprint(
         })
     }
 }
+/// Some accessibility implementations report an editor's enclosing object as
+/// focus while the live editor itself remains focused. Resolve only a proven
+/// ancestor of that original control, never a sibling or a replacement by text.
+unsafe fn focused_dictation_element(target: &VoiceEditTarget) -> Result<SendableElement, String> {
+    let GatedElement::Ready(raw) = focused_element_passing_the_gate(voice_edit_gate()) else {
+        return Err("dictationTargetUnavailable".into());
+    };
+    let reported = SendableElement::retained(raw);
+    CFRelease(raw as CFTypeRef);
+    let original = target.element.as_ref();
+    if CFEqual(reported.as_ref() as CFTypeRef, original as CFTypeRef) != 0 {
+        return Ok(reported);
+    }
+    let mut original_pid = 0;
+    let mut reported_pid = 0;
+    if AXUIElementGetPid(original, &mut original_pid) != AX_ERROR_SUCCESS
+        || AXUIElementGetPid(reported.as_ref(), &mut reported_pid) != AX_ERROR_SUCCESS
+        || original_pid != reported_pid
+        || crate::selection::current_front_app_pid() != Some(original_pid) {
+        return Err("dictationTargetProcessChanged".into());
+    }
+    let mut gate = voice_edit_gate();
+    gate.role = copy_string_attr(original, b"AXRole\0");
+    gate.subrole = copy_string_attr(original, b"AXSubrole\0");
+    if evaluate_gate(&gate).is_some() {
+        return Err("dictationTargetUnsafe".into());
+    }
+    if !dictation_editable(original) {
+        return Err("dictationTargetNotEditable".into());
+    }
+    let original_is_focused = || copy_attr(original, b"AXFocused\0").is_some_and(|value| {
+        let focused = CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0;
+        CFRelease(value);
+        focused
+    });
+    let focused = original_is_focused();
+    if !focused { return Err("dictationOriginalFocusUnconfirmed".into()); }
+    let Some(original_window) = copy_element_attr(original, b"AXWindow\0") else { return Err("dictationTargetUnavailable".into()); };
+    let window_matches = copy_element_attr(reported.as_ref(), b"AXWindow\0").is_some_and(|window| {
+        let same = CFEqual(original_window as CFTypeRef, window as CFTypeRef) != 0;
+        CFRelease(window as CFTypeRef);
+        same
+    });
+    CFRelease(original_window as CFTypeRef);
+    if !window_matches { return Err("dictationTargetWindowChanged".into()); }
+    let wraps = super::focus_path::reported_focus_wraps_original(
+        &target.element, &reported, focused,
+        |element| {
+            let raw = copy_element_attr(element.as_ref(), b"AXParent\0")?;
+            AXUIElementSetMessagingTimeout(raw, AX_MESSAGING_TIMEOUT_SECS);
+            let retained = SendableElement::retained(raw);
+            CFRelease(raw as CFTypeRef);
+            let mut pid = 0;
+            (AXUIElementGetPid(retained.as_ref(), &mut pid) == AX_ERROR_SUCCESS && pid == original_pid)
+                .then_some(retained)
+        },
+        |a,b| CFEqual(a.as_ref() as CFTypeRef, b.as_ref() as CFTypeRef) != 0,
+    );
+    // Refresh ownership and secure-input state after walking the metadata path.
+    gate = voice_edit_gate();
+    gate.role = copy_string_attr(original, b"AXRole\0");
+    gate.subrole = copy_string_attr(original, b"AXSubrole\0");
+    if wraps && original_is_focused()
+        && crate::selection::current_front_app_pid() == Some(original_pid)
+        && evaluate_gate(&gate).is_none() {
+        Ok(target.element.clone())
+    } else { Err("dictationTargetElementChanged".into()) }
+}
+
 fn current_dictation_fingerprint(
     target: &VoiceEditTarget,
 ) -> Result<(super::dictation_guard::Fingerprint, bool), String> {
     unsafe {
-        let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
-        else {
-            return Err("dictationTargetUnavailable".into());
-        };
-        let current = SendableElement::retained(element);
-        CFRelease(element as CFTypeRef);
+        let current = focused_dictation_element(target)?;
         let same = CFEqual(
             current.as_ref() as CFTypeRef,
             target.element.as_ref() as CFTypeRef,
@@ -1820,12 +1886,9 @@ fn current_dictation_fingerprint(
         if AXUIElementGetPid(current.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
             return Err("dictationTargetUnavailable".into());
         }
-        let GatedElement::Ready(after) = focused_element_passing_the_gate(voice_edit_gate()) else {
-            return Err("dictationTargetChanged".into());
-        };
-        let stable = CFEqual(after as CFTypeRef, current.as_ref() as CFTypeRef) != 0
-            && copy_selected_range(after) == Some(range);
-        CFRelease(after as CFTypeRef);
+        let after = focused_dictation_element(target)?;
+        let stable = CFEqual(after.as_ref() as CFTypeRef, current.as_ref() as CFTypeRef) != 0
+            && copy_selected_range(after.as_ref()) == Some(range);
         if !stable {
             crate::product_metrics::record_target_failure("dictationTargetReadChanged", None);
             return Err("dictationTargetChanged".into());
@@ -1924,7 +1987,7 @@ pub(crate) fn capture_strict_dictation_target(
                 if !crate::selection::selection_insertion_target_is_current(&selection_target) {
                     crate::product_metrics::record(crate::product_metrics::Stage::TargetAppChanged, None, None, None);
                     crate::failure_cases::record(crate::failure_cases::Phase::Guard, "dictationTargetAppChanged", None, crate::selection::bundle_id_for_target(&selection_target).as_deref());
-                    thread_guard.invalidate();
+                    thread_guard.invalidate_with_reason("dictationTargetAppChanged");
                     break;
                 }
                 if matches!(
@@ -1933,7 +1996,7 @@ pub(crate) fn capture_strict_dictation_target(
                 ) {
                     crate::product_metrics::record(crate::product_metrics::Stage::TargetObserverStopped, None, None, None);
                     crate::failure_cases::record(crate::failure_cases::Phase::Guard, "dictationTargetObserverStopped", None, crate::selection::bundle_id_for_target(&selection_target).as_deref());
-                    thread_guard.invalidate();
+                    thread_guard.invalidate_with_reason("dictationTargetObserverStopped");
                     break;
                 }
             }

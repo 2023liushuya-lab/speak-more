@@ -58,6 +58,8 @@ fn reason_code(reason: &str) -> &'static str {
         "dictationTargetUnobservable" => "target_not_observable",
         "dictationTargetObserverTimeout" => "observer_start_timeout",
         "dictationTargetElementChanged" => "element_changed",
+        "dictationTargetWindowChanged" => "window_changed",
+        "dictationOriginalFocusUnconfirmed" => "original_focus_unconfirmed",
         "dictationTargetProcessChanged" => "process_changed",
         "dictationTargetTextChanged" => "document_changed",
         "dictationTargetRangeChanged" => "selection_changed",

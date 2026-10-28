@@ -701,3 +701,6 @@ mod tests {
 pub(crate) fn run_native_dictation_acceptance() {
     macos::dictation_acceptance::run_long_dictation_target_and_real_paste();
 }
+
+#[cfg(target_os = "macos")]
+mod focus_path;
