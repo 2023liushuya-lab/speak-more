@@ -29,7 +29,9 @@ export function ShortcutRecorder({
   comboOnly = false,
   sideSpecificModifiers = false,
   allowMouseButtons = false,
+  recordHint,
 }: {
+  recordHint?: string;
   value: ShortcutBinding | null;
   onSave: (binding: ShortcutBinding) => Promise<void>;
   disabled?: boolean;
@@ -361,7 +363,7 @@ export function ShortcutRecorder({
               aria-label={t('settings.recording.comboRecordBtn')}
             >
               <div tabIndex={-1} ref={recordingRef} className="ol-shortcut-recording">
-                {t('settings.recording.comboRecordHint')}
+                {recordHint ?? t('settings.recording.comboRecordHint')}
                 <small>
                   Esc · {t('common.cancel')}
                   {allowMouseButtons && <> · {t('settings.recording.mouseSideHint')}</>}

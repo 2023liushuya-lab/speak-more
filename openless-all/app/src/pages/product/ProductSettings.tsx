@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { listMicrophoneDevices } from '../../lib/ipc/devices';
 import { clearHistory } from '../../lib/ipc/history';
-import { setDictationHotkey, validateShortcutBinding } from '../../lib/ipc/hotkeys';
+import { setDictationHotkey } from '../../lib/ipc/hotkeys';
 import { isTauriNow } from '../../lib/ipc/shared';
 import {
   checkAccessibilityPermission,
@@ -12,6 +12,8 @@ import {
   triggerMicrophonePrompt,
 } from '../../lib/ipc/permissions';
 import type { MicrophoneDevice, PermissionStatus, ShortcutBinding } from '../../lib/types';
+import { ShortcutRecorder } from '../../components/ShortcutRecorder';
+import { detectOS } from '../../components/WindowChrome';
 import { ProductServiceSettings } from './ProductServiceSettings';
 import { ProductLocalCli } from './ProductLocalCli';
 import './productSettings.css';
@@ -20,23 +22,6 @@ async function autostart(action: 'is_enabled' | 'enable' | 'disable') {
   if (!isTauriNow()) return false;
   const { invoke } = await import('@tauri-apps/api/core');
   return invoke<boolean>(`plugin:autostart|${action}`);
-}
-function captureShortcut(event: KeyboardEvent<HTMLInputElement>): ShortcutBinding | null {
-  if (['Meta', 'Alt', 'Control', 'Shift'].includes(event.key)) return null;
-  return {
-    primary:
-      event.code === 'Space'
-        ? 'Space'
-        : event.key.length === 1
-          ? event.key.toUpperCase()
-          : event.key,
-    modifiers: [
-      ...(event.metaKey ? ['cmd'] : []),
-      ...(event.ctrlKey ? ['ctrl'] : []),
-      ...(event.altKey ? ['alt'] : []),
-      ...(event.shiftKey ? ['shift'] : []),
-    ],
-  };
 }
 export interface ProductSettingsProps {
   accountSync?: ReactNode;
@@ -48,13 +33,12 @@ export function ProductSettings({
   onEditPrompt,
   modelBusy = false,
 }: ProductSettingsProps) {
-  const { prefs, updatePrefs, refresh, capability } = useHotkeySettings();
+  const { prefs, updatePrefs, refresh } = useHotkeySettings();
   const [devices, setDevices] = useState<MicrophoneDevice[]>([]);
   const [message, setMessage] = useState('');
   const [startup, setStartup] = useState<boolean | null>(null);
   const [mic, setMic] = useState<PermissionStatus | null>(null);
   const [accessibility, setAccessibility] = useState<PermissionStatus | null>(null);
-  const [capturing, setCapturing] = useState(false);
   const [pending, setPending] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -105,11 +89,12 @@ export function ProductSettings({
     value: boolean | string,
   ) => void perform(() => updatePrefs((current) => ({ ...current, [field]: value })));
   const shortcut = async (binding: ShortcutBinding) => {
-    await validateShortcutBinding(binding);
+    setMessage('');
+    // The dedicated command validates, persists and rebinds the listener.
+    // Keep this write scoped to the binding, then reload its saved value.
     await setDictationHotkey(binding);
-    await updatePrefs((current) => ({ ...current, hotkey: { ...current.hotkey, mode: 'toggle' } }));
     await refresh();
-    setCapturing(false);
+    if (mounted.current) setMessage('录音快捷键已保存');
   };
   return (
     <div className="sm-settings-page" data-product-settings="single-page">
@@ -142,63 +127,20 @@ export function ProductSettings({
       </section>
       <section className="sm-settings-section" aria-labelledby="sm-input">
         <h2 id="sm-input">输入偏好</h2>
-        <label className="sm-row">
-          录音快捷键
-          <span className="sm-input-controls">
-            <select
-              aria-label="录音快捷键"
-              disabled={pending || !prefs}
-              value={
-                prefs?.dictationHotkey.primary === 'Fn'
-                  ? 'Fn'
-                  : prefs?.dictationHotkey.primary === 'RightOption'
-                    ? 'RightOption'
-                    : 'custom'
-              }
-              onChange={(e) => {
-                if (e.target.value === 'custom') setCapturing(true);
-                else void perform(() => shortcut({ primary: e.target.value, modifiers: [] }));
-              }}
-            >
-              <option
-                value="Fn"
-                disabled={capability ? !capability.availableTriggers.includes('fn') : false}
-              >
-                Fn
-              </option>
-              <option value="RightOption">右 Option</option>
-              <option value="custom">自定义组合键</option>
-            </select>
-            <button type="button" disabled={pending} onClick={() => setCapturing(!capturing)}>
-              更改
-            </button>
-          </span>
-        </label>
-        <p className="sm-note">
-          一次按键开始，再按结束。系统或应用冲突时请选择其他组合；快捷键不会覆盖系统设置。
-        </p>
-        {capturing && (
-          <input
-            className="sm-shortcut-capture"
-            aria-label="按下新的快捷键"
-            autoFocus
-            readOnly
-            placeholder="请按下组合键；Esc 取消"
-            onKeyDown={(e) => {
-              e.preventDefault();
-              if (e.key === 'Escape') {
-                setCapturing(false);
-                return;
-              }
-              const binding = captureShortcut(e);
-              if (binding) void perform(() => shortcut(binding));
-            }}
+        <div className="sm-row" role="group" aria-labelledby="sm-recording-shortcut">
+          <span id="sm-recording-shortcut">录音快捷键</span>
+          <ShortcutRecorder
+            value={prefs?.dictationHotkey ?? null}
+            onSave={shortcut}
+            recordHint="请按下你想使用的按键或组合键…"
+            disabled={pending || modelBusy || !prefs}
+            sideSpecificModifiers
+            allowMouseButtons={detectOS() === 'win'}
           />
-        )}
+        </div>
         <p className="sm-note">
-          当前：{prefs?.dictationHotkey.modifiers.join(' + ')}
-          {prefs?.dictationHotkey.modifiers.length ? ' + ' : ''}
-          {prefs?.dictationHotkey.primary || '未设置'}
+          点击当前快捷键后，按下你想使用的按键或组合键，支持区分左右修饰键。按 Esc 取消。
+          一次按键开始，再按结束；保存后立即生效。系统不支持或存在冲突时会提示原因。
         </p>
         <label className="sm-row">
           输入麦克风
