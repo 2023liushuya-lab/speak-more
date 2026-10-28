@@ -26,6 +26,13 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
         Some("com.openai.codex"),
         -25207,
     );
+    failure_cases::record_pipeline(
+        "processingDeadlineExceeded",
+        Some(session),
+        "transcribing",
+        120_000,
+        true,
+    );
     let path = directory.path().join("failure-cases.jsonl");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -34,10 +41,14 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        if events.len() == 2 {
+        if events.len() == 3 {
             assert_eq!(events[0]["reason"], "provider_failure");
             assert_eq!(events[0]["session_id"], session.to_string());
             assert_eq!(events[1]["native_error"], -25207);
+            assert_eq!(events[2]["reason"], "processing_deadline_exceeded");
+            assert_eq!(events[2]["failure_stage"], "transcribing");
+            assert_eq!(events[2]["recording_ms"], 120_000);
+            assert_eq!(events[2]["recording_ready"], true);
             break;
         }
         assert!(

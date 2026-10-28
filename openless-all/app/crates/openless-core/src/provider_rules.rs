@@ -1165,6 +1165,21 @@ pub fn native_transcribe_timeout(provider_type: &str, duration_ms: u64) -> Durat
     Duration::from_secs(seconds)
 }
 
+/// Offline experimental ASR shares one bounded budget with its outer lifecycle.
+pub fn experimental_transcribe_timeout(duration_ms: u64) -> Duration {
+    native_transcribe_timeout("experimental-sensevoice", duration_ms).min(Duration::from_secs(180))
+}
+
+/// Include capture-stop and polishing time instead of cutting off a valid
+/// local inference at the unrelated legacy 30-second total deadline.
+pub fn dictation_processing_timeout(provider: &str, duration_ms: u64) -> Duration {
+    if matches!(provider, "experimental-sensevoice" | "experimental-embedding-gemma") {
+        experimental_transcribe_timeout(duration_ms) + Duration::from_secs(35)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
 pub fn whisper_transcribe_timeout(audio_secs: f64) -> Duration {
     let secs = ((audio_secs * 0.5).ceil() as u64)
         .saturating_add(20)

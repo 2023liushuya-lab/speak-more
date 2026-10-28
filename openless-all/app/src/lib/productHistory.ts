@@ -11,6 +11,9 @@ export async function retryHistoryText(
   if (!text.trim()) throw Error('整理未返回文字，原文已保留');
   return text;
 }
+export function historyEmptyText(errorCode: string | null): string {
+  return errorCode === 'transcribeFailed' ? '语音识别未完成。' : '没有识别到文字。';
+}
 export function historyFailure(item: {
   errorCode: string | null;
   finalText: string;
@@ -22,6 +25,8 @@ export function historyFailure(item: {
   if (!item.errorCode && item.finalText.trim()) return null;
   if (item.errorCode === 'insertFailed' || item.errorCode === 'outcomeUnknown')
     return { reason: '文字未能自动填入，可复制后粘贴。', canRetry: false };
+  if (item.errorCode === 'transcribeFailed' && !item.rawTranscript.trim())
+    return { reason: '识别过程失败，本次未生成文字；这不代表没有录到声音。', canRetry: false };
   if (!item.rawTranscript.trim())
     return { reason: '本次未取得识别文字，请重新录音。', canRetry: false };
   if (item.errorCode === 'cancelled')

@@ -1,3 +1,4 @@
+import { historyEmptyText } from '../lib/productHistory';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listHistory } from '../lib/ipc/history';
 import { listTemporaryResults, dismissTemporaryResult } from '../lib/ipc/temporary-results';
@@ -259,7 +260,7 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
                     lineHeight: 1.8,
                   }}
                 >
-                  {text || '没有识别到文字。'}
+                  {text || historyEmptyText(item.errorCode)}
                 </p>
                 {results[item.id] && (
                   <p style={{ fontSize: 12, color: 'var(--ol-ink-3)', margin: '6px 0 0' }}>

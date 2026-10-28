@@ -2429,6 +2429,8 @@ impl EngineProgressSink for BackendEngineProgress {
             EngineProgress::RecordingFault(error) => {
                 let mut state = self.state.write().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;
+                state.dictation.failure_stage = Some(state.dictation.phase);
+                state.dictation.failure_reason = Some(error.diagnostic_reason().into());
                 state.dictation.phase = DictationPhase::Failed;
                 state.dictation.message = Some(error.message);
                 self.events.publish(
@@ -8278,7 +8280,13 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
     ) -> Result<DictationResult, BackendError> {
-        let processing_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let processing_budget = {
+            let state = self.state.read().expect("backend state lock poisoned");
+            state.dictation_context.as_ref().map_or(std::time::Duration::from_secs(30), |context| {
+                crate::provider_rules::dictation_processing_timeout(&context.asr.provider_type, state.dictation.elapsed_ms)
+            })
+        };
+        let processing_deadline = tokio::time::Instant::now() + processing_budget;
         // Bind before any await. A deadline belonging to A must never cancel B.
         let bound_session = expected_session_id.or_else(|| {
             self.state
@@ -8298,7 +8306,7 @@ impl OpenLessBackend {
             Err(_) => {
                 let error = BackendError::new(
                     BackendErrorCode::Provider,
-                    "处理超过 30 秒，已停止；请复制已有文字或重试。",
+                    "处理超过本次时限，已停止；请重试。",
                 );
                 if let Some(session_id) = bound_session {
                     let recovery = {
@@ -8539,7 +8547,7 @@ impl OpenLessBackend {
                     Ok(result) => result,
                     Err(_) => Err(crate::ports::EngineFailure::from(BackendError::new(
                         BackendErrorCode::Provider,
-                        "处理超过 30 秒，已停止；请复制已有文字或重试。",
+                        "处理超过本次时限，已停止；请重试。",
                     ))),
                 };
                 Ok(if resources.cancel.is_cancelled() {
@@ -9728,6 +9736,8 @@ impl OpenLessBackend {
         if state.dictation.session_id != Some(session_id) {
             return;
         }
+        state.dictation.failure_stage = Some(state.dictation.phase);
+        state.dictation.failure_reason = Some(error.diagnostic_reason().into());
         state.dictation.phase = DictationPhase::Failed;
         state.dictation.message = Some(format!("{:?}", error.code));
         let snapshot = state.dictation.clone();

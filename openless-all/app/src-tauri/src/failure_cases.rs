@@ -73,6 +73,14 @@ fn reason_code(reason: &str) -> &'static str {
         "clipboardWriteFailed" => "clipboard_write_failed",
         "pasteDispatchFailed" => "paste_dispatch_failed",
         "PermissionDenied" => "permission_denied",
+        "processingDeadlineExceeded" => "processing_deadline_exceeded",
+        "localAsrTimeout" => "local_asr_timeout",
+        "localAsrLoadFailed" => "local_asr_load_failed",
+        "localAsrUnloaded" => "local_asr_unloaded",
+        "localAsrNotReady" => "local_asr_not_ready",
+        "localAsrNoResult" => "local_asr_no_result",
+        "invalidPcmLength" => "invalid_pcm_length",
+        "noValidAudio" => "no_valid_audio",
         "Provider" => "provider_failure",
         "Network" => "network_failure",
         "Timeout" => "processing_timeout",
@@ -99,6 +107,12 @@ struct Case {
     session_id: Option<uuid::Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_error: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure_stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recording_ready: Option<bool>,
 }
 impl Case {
     fn new(
@@ -119,6 +133,9 @@ impl Case {
             target_app: app_family(bundle),
             session_id,
             native_error: None,
+            failure_stage: None,
+            recording_ms: None,
+            recording_ready: None,
         }
     }
 }
@@ -176,6 +193,19 @@ pub(crate) fn record(
 pub(crate) fn record_native(phase: Phase, reason: &str, bundle: Option<&str>, native_error: i32) {
     let mut case = Case::new(phase, reason, None, bundle);
     case.native_error = Some(native_error);
+    enqueue(case);
+}
+pub(crate) fn record_pipeline(
+    reason: &str,
+    session: Option<uuid::Uuid>,
+    stage: &'static str,
+    recording_ms: u64,
+    ready: bool,
+) {
+    let mut case = Case::new(Phase::Pipeline, reason, session, None);
+    case.failure_stage = Some(stage);
+    case.recording_ms = Some(recording_ms);
+    case.recording_ready = Some(ready);
     enqueue(case);
 }
 fn enqueue(case: Case) {

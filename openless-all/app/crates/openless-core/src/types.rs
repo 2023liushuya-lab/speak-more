@@ -219,6 +219,10 @@ pub struct DictationStateSnapshot {
     pub elapsed_ms: u64,
     pub level: f32,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<DictationPhase>,
     #[serde(default)]
     pub translation_active: bool,
     /// Native capture startup can return before its first PCM callback. Hosts
@@ -235,6 +239,8 @@ impl Default for DictationStateSnapshot {
             elapsed_ms: 0,
             level: 0.0,
             message: None,
+            failure_reason: None,
+            failure_stage: None,
             translation_active: false,
             recording_ready: false,
         }
@@ -433,6 +439,8 @@ mod tests {
             elapsed_ms: 1500,
             level: 0.5,
             message: None,
+            failure_reason: None,
+            failure_stage: None,
             translation_active: true,
             recording_ready: true,
         };

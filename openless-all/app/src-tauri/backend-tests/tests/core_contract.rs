@@ -17,6 +17,22 @@ async fn backend_tests_can_use_the_framework_independent_core_contract() {
             .as_nanos()
     ));
     let host = RecordingHostActions::default();
+    use openless_core::credentials::{
+        CredentialKey, CredentialNamespace, CredentialStore, SecretValue, LLM_API_KEY_ACCOUNT,
+    };
+    let credentials = Arc::new(InMemoryCredentialStore::default());
+    credentials
+        .write(
+            CredentialKey::new(
+                CredentialNamespace::Llm,
+                Some("ark".into()),
+                LLM_API_KEY_ACCOUNT,
+            )
+            .unwrap(),
+            SecretValue::new("fixture-key"),
+        )
+        .await
+        .unwrap();
     let backend = OpenLessBackend::new(
         BackendConfig {
             data_dir: data_dir.clone(),
@@ -27,7 +43,7 @@ async fn backend_tests_can_use_the_framework_independent_core_contract() {
             text_inserter: Arc::new(FixtureTextInserter::with_outcome(InsertOutcome::Inserted)),
             dictation_engine: Arc::new(FixtureDictationEngine::successful("raw", "polished")),
             task_spawner: Arc::new(TokioTaskSpawner),
-            credential_store: Arc::new(InMemoryCredentialStore::default()),
+            credential_store: credentials,
             voice_activation_runtime: None,
             services: openless_core::BackendServices::unsupported(),
             local_asr_runtime: None,

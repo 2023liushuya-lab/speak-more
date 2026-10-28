@@ -107,6 +107,7 @@ impl ExperimentalNativeRuntime {
         let work = Arc::clone(&self.work);
         Box::pin(async move {
             let timeout_cancelled = Arc::clone(&cancelled);
+            let timeout = openless_core::provider_rules::experimental_transcribe_timeout(pcm.len() as u64 / 32);
             let task = tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
                 let _work = work.try_lock().map_err(|_| {
@@ -183,7 +184,7 @@ impl ExperimentalNativeRuntime {
             });
             // The worker owns the lock/model even after timeout. Release waits
             // for native work before deleting its mapped files.
-            tokio::time::timeout(std::time::Duration::from_secs(180), task)
+            tokio::time::timeout(timeout, task)
                 .await
                 .map_err(|_| {
                     timeout_cancelled.store(true, Ordering::Release);

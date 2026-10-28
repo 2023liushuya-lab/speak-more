@@ -27,6 +27,33 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    /// Fixed, content-free diagnostics. Never return provider response bodies.
+    pub fn diagnostic_reason(&self) -> &'static str {
+        match self.message.as_str() {
+            "处理超过 30 秒，已停止；请复制已有文字或重试。" | "处理超过本次时限，已停止；请重试。" => "processingDeadlineExceeded",
+            "Experimental transcription timed out" => "localAsrTimeout",
+            "Unable to load SenseVoice" => "localAsrLoadFailed",
+            "Experimental model was unloaded; enable it again" => "localAsrUnloaded",
+            "Experimental model is not enabled and ready" => "localAsrNotReady",
+            "SenseVoice returned no result" => "localAsrNoResult",
+            "Invalid PCM length" => "invalidPcmLength",
+            "未收到有效音频，请检查麦克风输入设备后重试" => "noValidAudio",
+            _ => match self.code {
+                BackendErrorCode::InvalidArgument => "InvalidArgument",
+                BackendErrorCode::InvalidState => "InvalidState",
+                BackendErrorCode::Busy => "Busy",
+                BackendErrorCode::Cancelled => "Cancelled",
+                BackendErrorCode::PermissionDenied => "PermissionDenied",
+                BackendErrorCode::Unsupported => "Unsupported",
+                BackendErrorCode::Provider => "Provider",
+                BackendErrorCode::Persistence => "Persistence",
+                BackendErrorCode::Platform => "Platform",
+                BackendErrorCode::OutcomeUnknown => "OutcomeUnknown",
+                BackendErrorCode::Internal => "Internal",
+            },
+        }
+    }
+
     pub fn new(code: BackendErrorCode, message: impl Into<String>) -> Self {
         Self {
             code,
