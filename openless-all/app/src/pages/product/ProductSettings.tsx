@@ -15,7 +15,6 @@ import type { MicrophoneDevice, PermissionStatus, ShortcutBinding } from '../../
 import { ShortcutRecorder } from '../../components/ShortcutRecorder';
 import { detectOS } from '../../components/WindowChrome';
 import { ProductServiceSettings } from './ProductServiceSettings';
-import { ProductLocalCli } from './ProductLocalCli';
 import './productSettings.css';
 
 async function autostart(action: 'is_enabled' | 'enable' | 'disable') {
@@ -111,19 +110,7 @@ export function ProductSettings({
       </section>
       <section className="sm-settings-section" aria-labelledby="sm-polish">
         <h2 id="sm-polish">文字整理</h2>
-        <ProductServiceSettings
-          kind="llm"
-          frozen={modelBusy}
-          onEditPrompt={onEditPrompt}
-          cliSlot={(provider, channelId) => (
-            <ProductLocalCli
-              frozen={modelBusy}
-              key={channelId}
-              provider={provider}
-              channelId={channelId}
-            />
-          )}
-        />
+        <ProductServiceSettings kind="llm" frozen={modelBusy} onEditPrompt={onEditPrompt} />
       </section>
       <section className="sm-settings-section" aria-labelledby="sm-input">
         <h2 id="sm-input">输入偏好</h2>

@@ -104,10 +104,15 @@
   margin-top: auto;
   padding-top: 40px;
 }
-.sm-setup-footer .sm-setup-next {
+.sm-setup-footer button.sm-setup-next,
+.sm-setup-footer button.sm-setup-next:hover {
   color: var(--ol-surface);
   background: var(--ol-ink);
   min-width: 96px;
+}
+.sm-setup-footer button.sm-setup-next:focus-visible {
+  outline: 2px solid var(--ol-accent);
+  outline-offset: 3px;
 }
 .sm-setup-try {
   margin-top: 36px;

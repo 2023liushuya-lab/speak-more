@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { ProductServiceSettings } from '../pages/product/ProductServiceSettings';
-import { ProductLocalCli } from '../pages/product/ProductLocalCli';
 import {
   checkAccessibilityPermission,
   checkMicrophonePermission,
@@ -147,18 +146,7 @@ export function ProductOnboarding({ onComplete }: { onComplete: () => void }) {
             {step === 1 && <ProductServiceSettings kind="asr" onReady={setAsrReady} />}
             {step === 2 && (
               <>
-                <ProductServiceSettings
-                  kind="llm"
-                  onReady={setLlmReady}
-                  cliSlot={(provider, channelId) => (
-                    <ProductLocalCli
-                      key={channelId}
-                      provider={provider}
-                      channelId={channelId}
-                      onReady={setLlmReady}
-                    />
-                  )}
-                />
+                <ProductServiceSettings kind="llm" onReady={setLlmReady} />
               </>
             )}
             {step === 3 && (

@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useExperimentalAsr } from '../../lib/useExperimentalAsr';
-import { downloadPercent, type ExperimentalAsrModel } from '../../lib/experimentalAsr';
+import {
+  checkExperimentalAsrReady,
+  downloadPercent,
+  type ExperimentalAsrModel,
+} from '../../lib/experimentalAsr';
 import { localModelAction } from './productSettingsLogic';
 
 const models: { id: ExperimentalAsrModel; name: string; description: string }[] = [
@@ -19,10 +23,14 @@ export function ProductModelSelect({
   activeChannelId,
   frozen = false,
   onUse,
+  verifiedChannelId = '',
+  onSelectionChange,
 }: {
   activeChannelId: string;
   frozen?: boolean;
   onUse: (id: string) => Promise<void>;
+  verifiedChannelId?: string;
+  onSelectionChange?: () => void;
 }) {
   const controller = useExperimentalAsr(true);
   const [selected, setSelected] = useState<ExperimentalAsrModel>(
@@ -36,16 +44,37 @@ export function ProductModelSelect({
   const entry = models.find((m) => m.id === selected)!;
   const action = status ? localModelAction(status) : 'wait';
   const inUse = !!status?.channelId && status.channelId === activeChannelId;
+  const verified = !!status?.channelId && status.channelId === verifiedChannelId;
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      ++generation.current;
+    },
+    [],
+  );
   const [error, setError] = useState('');
   const [using, setUsing] = useState(false);
+  const failureStageLabel = status?.failureStage
+    ? {
+        download: '模型下载失败',
+        runtimePreparation: '运行环境准备失败',
+        channelRegistration: '模型配置失败',
+        removal: '移除模型失败',
+      }[status.failureStage]
+    : '';
   const run = async () => {
     if (!status) return;
+    const request = ++generation.current;
     setUsing(true);
     setError('');
     try {
       if (action === 'use' && status.channelId) {
-        await onUse(status.channelId);
+        const checked = await checkExperimentalAsrReady(selected);
+        if (request !== generation.current) return;
+        if (!checked.ok) throw Error(checked.message);
         await controller.acknowledge([status]);
+        if (request !== generation.current) return;
+        await onUse(status.channelId);
       } else if (action === 'cancel') await controller.toggle(selected, false);
       else if (action === 'download') await controller.toggle(selected, true);
     } catch (e) {
@@ -61,9 +90,11 @@ export function ProductModelSelect({
         <select
           aria-label="本地识别模型"
           value={selected}
-          disabled={using}
+          disabled={frozen || using}
           onChange={(e) => {
             setSelected(e.target.value as ExperimentalAsrModel);
+            ++generation.current;
+            onSelectionChange?.();
             setError('');
           }}
         >
@@ -87,8 +118,10 @@ export function ProductModelSelect({
         <span>
           {status?.phase === 'ready'
             ? inUse
-              ? '当前识别模型'
-              : '已下载，可以使用'
+              ? verified
+                ? '模型文件与运行环境就绪'
+                : '当前模型，可以检查'
+              : '已下载，可以检查'
             : status?.phase === 'downloading'
               ? `下载中 · ${downloadPercent(status)}%`
               : status?.phase === 'preparing'
@@ -103,6 +136,7 @@ export function ProductModelSelect({
           type="button"
           disabled={
             frozen ||
+            verified ||
             using ||
             !status ||
             action === 'wait' ||
@@ -111,10 +145,12 @@ export function ProductModelSelect({
           }
           onClick={() => void run()}
         >
-          {inUse
-            ? '确认使用'
+          {verified
+            ? '已完成'
             : action === 'use'
-              ? '使用此模型'
+              ? using
+                ? '验证中…'
+                : '验证'
               : action === 'cancel'
                 ? '取消下载'
                 : action === 'download'
@@ -144,9 +180,12 @@ export function ProductModelSelect({
       {status?.phase === 'downloading' && (
         <progress aria-label="模型下载进度" max={100} value={downloadPercent(status)} />
       )}
-      <p className="sm-note">下载完成后点击“使用此模型”，从下一次录音生效。</p>
+      <p className="sm-note">
+        下载完成后验证一次即可使用。仅检查文件和运行环境，不录音、不调用云服务。
+      </p>
       {(error || controller.error || status?.error || status?.unavailableReason) && (
         <p role="alert">
+          {failureStageLabel && `${failureStageLabel}：`}
           {error || controller.error || status?.error || status?.unavailableReason}
         </p>
       )}

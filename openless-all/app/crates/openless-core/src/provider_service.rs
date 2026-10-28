@@ -693,7 +693,12 @@ fn provider_no_final_is_valid(error: &BackendError) -> bool {
 }
 
 fn sanitize_validation_error(error: BackendError) -> BackendError {
-    if error.code != BackendErrorCode::Provider || error.details.as_ref().is_some_and(|d| d.get("siwc").is_some()) {
+    if error.code != BackendErrorCode::Provider
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|d| d.get("siwc").is_some())
+    {
         return error;
     }
     let message = error.message.as_str();
@@ -715,8 +720,32 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
             return provider_error(code);
         }
     }
-    if message.ends_with("is not configured") {
+    if matches!(
+        message,
+        "provider channel is not configured"
+            | "provider descriptor is not configured"
+            | "host native transcription engine is not configured"
+            | "provider endpoint is not configured"
+            | "ASR endpoint is not configured"
+            | "ASR API key is not configured"
+            | "LLM API key is not configured"
+            | "Omni API key is not configured"
+    ) {
         return error;
+    }
+    // Only classify our own error envelope. Upstream bodies are untrusted and
+    // must never become UI messages or dictate a diagnostic code.
+    let connection_code = if message.starts_with("LLM provider failed: network error: ") {
+        Some("providerConnectionFailed")
+    } else if message == "LLM provider failed: timeout" {
+        Some("providerRequestTimedOut")
+    } else if message.starts_with("LLM provider failed: parse error: ") {
+        Some("providerResponseInvalid")
+    } else {
+        None
+    };
+    if let Some(code) = connection_code {
+        return BackendError::new(BackendErrorCode::Provider, code).retryable(error.retryable);
     }
     let status = ["status ", "API error ", "HTTP "]
         .iter()
@@ -732,7 +761,13 @@ fn sanitize_validation_error(error: BackendError) -> BackendError {
                 .filter(|status| (100..600).contains(status))
         });
     let message = status
-        .map(|status| format!("providerHttpStatus:{status}"))
+        .map(|status| {
+            if (200..300).contains(&status) {
+                "providerResponseInvalid".to_string()
+            } else {
+                format!("providerHttpStatus:{status}")
+            }
+        })
         .unwrap_or_else(|| "provider validation failed".to_string());
     BackendError::new(BackendErrorCode::Provider, message).retryable(error.retryable)
 }
@@ -1474,6 +1509,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn llm_validation_distinguishes_connection_failure_without_returning_endpoint() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        let credentials = Arc::new(InMemoryCredentialStore::default());
+        let channel = create_channel_with_values(
+            &credentials,
+            ChannelKind::Llm,
+            "custom",
+            &[
+                (LLM_ENDPOINT_ACCOUNT, endpoint.as_str()),
+                (LLM_MODEL_ACCOUNT, "fixture-model"),
+            ],
+        )
+        .await;
+        let service = ProviderService::new(credentials, Arc::new(crate::TokioTaskSpawner));
+        let error = service
+            .validate(ProviderRequest {
+                thinking_enabled: false,
+                kind: ProviderKind::Llm,
+                channel_id: Some(channel),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "providerConnectionFailed");
+        assert!(error.retryable);
+        assert!(!format!("{error:?}").contains(&endpoint));
+    }
+
+    #[tokio::test]
+    async fn known_llm_presets_validate_without_a_model_and_keep_explicit_models() {
+        for (preset, default_model) in [("deepseek", "deepseek-flash"), ("openai", "gpt-6-luna")] {
+            for explicit_model in [None, Some("existing-model")] {
+                let (endpoint, request) = spawn_http_response(
+                    "200 OK",
+                    "text/event-stream",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                );
+                let credentials = Arc::new(InMemoryCredentialStore::default());
+                let mut values = vec![
+                    (LLM_ENDPOINT_ACCOUNT, endpoint.as_str()),
+                    (LLM_API_KEY_ACCOUNT, "fixture-key"),
+                ];
+                if let Some(model) = explicit_model {
+                    values.push((LLM_MODEL_ACCOUNT, model));
+                }
+                let channel =
+                    create_channel_with_values(&credentials, ChannelKind::Llm, preset, &values)
+                        .await;
+                let service = ProviderService::new(credentials, Arc::new(crate::TokioTaskSpawner));
+                service
+                    .validate(ProviderRequest {
+                        kind: ProviderKind::Llm,
+                        channel_id: Some(channel),
+                        thinking_enabled: false,
+                    })
+                    .await
+                    .unwrap();
+                let request =
+                    String::from_utf8(request.recv_timeout(Duration::from_secs(2)).unwrap())
+                        .unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(
+                    body["model"],
+                    explicit_model.unwrap_or(default_model),
+                    "preset {preset}"
+                );
+                if preset == "deepseek" {
+                    assert_eq!(body["thinking"]["type"], "disabled");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn provider_validation_never_returns_an_untrusted_error_body() {
         let (endpoint, _request) = spawn_http_response(
             "401 Unauthorized",
@@ -1503,6 +1614,13 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error.message, "providerHttpStatus:401");
+        assert_eq!(
+            sanitize_validation_error(provider_error(
+                "LLM provider failed: invalid response: status 200, body: private-response",
+            ))
+            .message,
+            "providerResponseInvalid"
+        );
         assert!(!format!("{error:?}").contains("response-secret"));
     }
 
@@ -1564,6 +1682,35 @@ mod tests {
                 .message,
             "provider validation failed"
         );
+    }
+
+    #[test]
+    fn llm_validation_returns_safe_transport_diagnostics() {
+        for (message, code) in [
+            ("LLM provider failed: timeout", "providerRequestTimedOut"),
+            (
+                "LLM provider failed: parse error: private-response",
+                "providerResponseInvalid",
+            ),
+            (
+                "LLM provider failed: network error: private-url",
+                "providerConnectionFailed",
+            ),
+        ] {
+            let error = sanitize_validation_error(provider_error(message).retryable(true));
+            assert_eq!(error.message, code);
+            assert!(error.retryable);
+            assert!(error.details.is_none());
+        }
+        let error = sanitize_validation_error(provider_error(
+            "LLM provider failed: invalid response: status 403, body: network error: private-key",
+        ));
+        assert_eq!(error.message, "providerHttpStatus:403");
+        assert!(!error.retryable);
+        let error = sanitize_validation_error(provider_error(
+            "LLM provider failed: invalid response: status 401, body: private-key is not configured",
+        ));
+        assert_eq!(error.message, "providerHttpStatus:401");
     }
 
     #[test]

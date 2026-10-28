@@ -5,6 +5,24 @@ export interface ServiceApi {
   enable: (kind: ChannelKind, id: string, enabled: boolean) => Promise<void>;
   activate: (kind: ChannelKind, id: string) => Promise<void>;
 }
+/** Select a configuration candidate without replacing the working service. */
+export async function prepareService(
+  api: ServiceApi,
+  kind: ChannelKind,
+  provider: string,
+  preferredId?: string,
+): Promise<string> {
+  const channels = await api.list(kind);
+  const saved =
+    channels.find((channel) => channel.id === preferredId && channel.providerType === provider) ??
+    channels
+      .filter((channel) => channel.providerType === provider)
+      .sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.order - b.order)[0];
+  if (saved) return saved.id;
+  const id = await api.create(kind, provider, '');
+  await api.enable(kind, id, false);
+  return id;
+}
 /** Keep one channel per service and never delete other saved services. */
 export async function selectService(
   api: ServiceApi,
@@ -41,6 +59,8 @@ export interface CredentialField {
   label: string;
   secret?: boolean;
   placeholder?: string;
+  suggestions?: string[];
+  required?: boolean;
 }
 export function credentialFields(
   kind: ChannelKind,
@@ -90,4 +110,20 @@ export function createWriteQueue() {
     tail = next;
     return next;
   };
+}
+export function localCliSetupHint(result: {
+  installed: boolean;
+  loggedIn: boolean;
+  supported: boolean;
+  errorCode?: string | null;
+}): string {
+  if (!result.installed || result.errorCode === 'cliNotFound')
+    return '未找到本机客户端，请先安装官方 CLI 后重新检查。';
+  if (result.errorCode === 'cliProbeFailed') return '客户端状态检查失败，请稍后重试。';
+  if (!result.supported)
+    return result.errorCode === 'cliUnsupportedVersion'
+      ? '此客户端版本尚不兼容，请使用受支持的版本。'
+      : '客户端缺少所需的安全隔离能力，暂不能用于文字整理。';
+  if (!result.loggedIn) return '请在官方客户端完成登录，然后重新检查。';
+  return '';
 }

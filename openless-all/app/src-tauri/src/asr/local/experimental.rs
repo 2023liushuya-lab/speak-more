@@ -227,6 +227,15 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         let _ = directory;
         true
     }
+    fn check_initialization(&self, model: Model, directory: PathBuf) -> BoxFuture<'static, Result<bool, BackendError>> {
+        if model == Model::SenseVoice {
+            let prepare = self.prepare(model, directory);
+            return Box::pin(async move { prepare.await.map(|()| true) });
+        }
+        // TextStream's existing worker is recording-bound. File/runtime checks
+        // must not masquerade as a completed recognition or GPU-load test.
+        Box::pin(async { Ok(false) })
+    }
     fn prepare(
         &self,
         model: Model,

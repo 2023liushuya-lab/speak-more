@@ -512,6 +512,7 @@ macro_rules! app_invoke_handler_desktop {
             commands::siwc_action,
             commands::experimental_asr_status,
             commands::experimental_asr_set_enabled,
+            commands::experimental_asr_check_ready,
             commands::experimental_asr_delete,
             commands::experimental_asr_acknowledge,
             commands::local_asr_get_settings,

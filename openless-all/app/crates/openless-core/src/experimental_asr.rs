@@ -11,6 +11,8 @@ use crate::credentials::{ChannelKind, ChannelMutation, CredentialStore};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::model_store::{ModelCatalogEntry, ModelFile, ModelFileSelector, ModelStore};
 use crate::{LocalAsrMirror, LocalAsrRuntime, LocalAsrTarget, TaskSpawner};
+mod readiness;
+pub use readiness::ExperimentalAsrReadyCheck;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -132,6 +134,16 @@ pub trait ExperimentalAsrRuntime: Send + Sync {
     fn installed(&self, _model: ExperimentalAsrModel, _directory: &Path) -> bool {
         true
     }
+    /// Optional, explicit load-only self-check. Returning false limits the
+    /// readiness claim to verified files and the installed runtime. Never record,
+    /// download, run recognition, or call a cloud provider here.
+    fn check_initialization(
+        &self,
+        _model: ExperimentalAsrModel,
+        _directory: PathBuf,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
+        Box::pin(async { Ok(false) })
+    }
     fn prepare(
         &self,
         model: ExperimentalAsrModel,
@@ -150,6 +162,24 @@ pub enum ExperimentalAsrPhase {
     Removing,
     Failed,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExperimentalAsrFailureStage {
+    Download,
+    RuntimePreparation,
+    ChannelRegistration,
+    Removal,
+}
+impl ExperimentalAsrFailureStage {
+    fn error_code(self) -> &'static str {
+        match self {
+            Self::Download => "localModelDownloadFailed",
+            Self::RuntimePreparation => "localModelRuntimePreparationFailed",
+            Self::ChannelRegistration => "localModelChannelRegistrationFailed",
+            Self::Removal => "localModelRemovalFailed",
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExperimentalAsrStatus {
@@ -163,6 +193,10 @@ pub struct ExperimentalAsrStatus {
     pub channel_id: Option<String>,
     pub needs_guidance: bool,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<ExperimentalAsrFailureStage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -178,6 +212,7 @@ struct Slot {
     saved: Saved,
     phase: ExperimentalAsrPhase,
     error: Option<String>,
+    operation_stage: ExperimentalAsrFailureStage,
     generation: u64,
     cancel: Option<watch::Sender<bool>>,
 }
@@ -227,6 +262,7 @@ impl ExperimentalAsrService {
                         },
                         saved,
                         error: None,
+                        operation_stage: ExperimentalAsrFailureStage::Download,
                         generation: 0,
                         cancel: None,
                     })
@@ -240,9 +276,19 @@ impl ExperimentalAsrService {
             configuration_gate: OnceLock::new(),
         }))
     }
-    pub(crate) fn bind_configuration_gate(&self, gate: Arc<crate::voice_session::VoiceSessionGate>) { let _ = self.configuration_gate.set(gate); }
-    fn claim_configuration(&self) -> Result<Option<crate::ConfigurationMutationLease>, BackendError> {
-        self.configuration_gate.get().map(|gate| gate.claim_configuration()).transpose()
+    pub(crate) fn bind_configuration_gate(
+        &self,
+        gate: Arc<crate::voice_session::VoiceSessionGate>,
+    ) {
+        let _ = self.configuration_gate.set(gate);
+    }
+    fn claim_configuration(
+        &self,
+    ) -> Result<Option<crate::ConfigurationMutationLease>, BackendError> {
+        self.configuration_gate
+            .get()
+            .map(|gate| gate.claim_configuration())
+            .transpose()
     }
     pub fn set_channel_change_handler(&self, handler: ChannelChangeHandler) {
         *self.channel_change.lock().unwrap() = Some(handler);
@@ -266,18 +312,36 @@ impl ExperimentalAsrService {
             let needed = {
                 let mut slots = self.slots.lock().unwrap();
                 let slot = &mut slots[model.index()];
-                if slot.saved.enabled
+                let missing_stage = if slot.saved.enabled
                     && !slot.saved.download_pending
                     && !slot.saved.install_pending
-                    && (!self.store.is_installed(&model.target()).unwrap_or(false)
-                        || !self
+                {
+                    let model_ready = self.store.is_installed(&model.target()).unwrap_or(false);
+                    let runtime_ready = model_ready
+                        && self
                             .store
                             .runtime_model_dir(&model.target())
-                            .is_ok_and(|dir| self.runtime.installed(model, &dir)))
-                {
+                            .is_ok_and(|dir| self.runtime.installed(model, &dir));
+                    (!model_ready || !runtime_ready).then_some(if model_ready {
+                        ExperimentalAsrFailureStage::RuntimePreparation
+                    } else {
+                        ExperimentalAsrFailureStage::Download
+                    })
+                } else {
+                    None
+                };
+                if let Some(stage) = missing_stage {
                     slot.phase = ExperimentalAsrPhase::Failed;
-                    slot.error =
-                        Some("Model files are missing; explicitly enable/retry to download".into());
+                    slot.operation_stage = stage;
+                    slot.error = Some(
+                        match stage {
+                            ExperimentalAsrFailureStage::RuntimePreparation => {
+                                "Runtime files are missing; explicitly enable/retry to prepare"
+                            }
+                            _ => "Model files are missing; explicitly enable/retry to download",
+                        }
+                        .into(),
+                    );
                     false
                 } else {
                     slot.saved.enabled || slot.saved.cleanup_pending
@@ -296,7 +360,11 @@ impl ExperimentalAsrService {
         enabled: bool,
     ) -> Result<(), BackendError> {
         // An absent package may download independently; it cannot be the runtime of a live session.
-        let configuration = if enabled && !self.store.is_installed(&model.target())? { None } else { self.claim_configuration()? };
+        let configuration = if enabled && !self.store.is_installed(&model.target())? {
+            None
+        } else {
+            self.claim_configuration()?
+        };
         if enabled {
             if let Some(reason) = self.runtime.unavailable_reason(model) {
                 return Err(BackendError::new(BackendErrorCode::Unsupported, reason));
@@ -347,8 +415,14 @@ impl ExperimentalAsrService {
         Ok(())
     }
 
-    fn launch(self: &Arc<Self>, model: ExperimentalAsrModel) { self.launch_guarded(model, None); }
-    fn launch_guarded(self: &Arc<Self>, model: ExperimentalAsrModel, configuration: Option<crate::ConfigurationMutationLease>) {
+    fn launch(self: &Arc<Self>, model: ExperimentalAsrModel) {
+        self.launch_guarded(model, None);
+    }
+    fn launch_guarded(
+        self: &Arc<Self>,
+        model: ExperimentalAsrModel,
+        configuration: Option<crate::ConfigurationMutationLease>,
+    ) {
         let (generation, enabled, rx) = {
             let mut slots = self.slots.lock().unwrap();
             let slot = &mut slots[model.index()];
@@ -359,6 +433,11 @@ impl ExperimentalAsrService {
             let (tx, rx) = watch::channel(false);
             slot.cancel = Some(tx);
             slot.error = None;
+            slot.operation_stage = if slot.saved.enabled {
+                ExperimentalAsrFailureStage::Download
+            } else {
+                ExperimentalAsrFailureStage::Removal
+            };
             slot.phase = if slot.saved.enabled {
                 ExperimentalAsrPhase::Downloading
             } else {
@@ -443,7 +522,7 @@ impl ExperimentalAsrService {
                     if !self.slots.lock().unwrap()[model.index()].saved.download_pending {
                         return Err(error("Model files are missing; explicit download is required"));
                     }
-                    self.store.download_target(model.target(), LocalAsrMirror::Huggingface).await?;
+                    self.store.download_target(model.target(), LocalAsrMirror::Modelscope).await?;
                 }
                 Ok::<(), BackendError>(())
             } => result?,
@@ -460,6 +539,8 @@ impl ExperimentalAsrService {
                 include_bytes!("experimental-gemma-LICENSE.txt"),
             )?;
         }
+        self.slots.lock().unwrap()[model.index()].operation_stage =
+            ExperimentalAsrFailureStage::RuntimePreparation;
         if self.slots.lock().unwrap()[model.index()]
             .saved
             .install_pending
@@ -491,6 +572,8 @@ impl ExperimentalAsrService {
         // Download/enable NEVER prepares the runtime. The transcription start
         // path checks the opt-in lease and loads on the first actual recording.
         // Idempotent and append-only: never activates/reorders an existing route.
+        self.slots.lock().unwrap()[model.index()].operation_stage =
+            ExperimentalAsrFailureStage::ChannelRegistration;
         self.credentials
             .mutate_channel(ChannelMutation::RegisterExperimentalAsr { model })
             .await?;
@@ -544,6 +627,11 @@ impl ExperimentalAsrService {
                     needs_guidance: slot.saved.needs_guidance
                         && slot.phase == ExperimentalAsrPhase::Ready,
                     error: slot.error.clone(),
+                    failure_stage: slot.error.as_ref().map(|_| slot.operation_stage),
+                    error_code: slot
+                        .error
+                        .as_ref()
+                        .map(|_| slot.operation_stage.error_code().into()),
                 })
             })
             .collect()

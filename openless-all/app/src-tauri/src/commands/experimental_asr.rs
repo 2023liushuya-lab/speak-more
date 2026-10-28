@@ -31,6 +31,8 @@ pub async fn experimental_asr_status(
             channel_id: None,
             needs_guidance: false,
             error: None,
+            failure_stage: None,
+            error_code: None,
         })
         .collect())
 }
@@ -45,6 +47,16 @@ pub async fn experimental_asr_set_enabled(
     service(&core)?
         .set_enabled(model, enabled)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn experimental_asr_check_ready(
+    core: CoreState<'_>,
+    window: Window,
+    model: ExperimentalAsrModel,
+) -> Result<openless_core::experimental_asr::ExperimentalAsrReadyCheck, String> {
+    ensure_main_window(&window)?;
+    Ok(service(&core)?.check_ready(model).await)
 }
 #[tauri::command]
 pub async fn experimental_asr_delete(

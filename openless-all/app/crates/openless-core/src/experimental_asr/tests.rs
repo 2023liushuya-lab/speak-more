@@ -60,11 +60,16 @@ impl ModelTransport for Transport {
 struct Runtime {
     unsupported: AtomicBool,
     fail_prepare: AtomicBool,
+    fail_install: AtomicBool,
+    missing_runtime: AtomicBool,
     releases: AtomicUsize,
     prepares: AtomicUsize,
     installs: AtomicUsize,
 }
 impl ExperimentalAsrRuntime for Runtime {
+    fn installed(&self, _: Model, _: &Path) -> bool {
+        !self.missing_runtime.load(Ordering::SeqCst)
+    }
     fn unavailable_reason(&self, _: Model) -> Option<String> {
         self.unsupported
             .load(Ordering::SeqCst)
@@ -72,7 +77,14 @@ impl ExperimentalAsrRuntime for Runtime {
     }
     fn install(&self, _: Model, _: PathBuf) -> BoxFuture<'static, Result<(), BackendError>> {
         self.installs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
+        let fail = self.fail_install.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if fail {
+                Err(error("test runtime install failure"))
+            } else {
+                Ok(())
+            }
+        })
     }
     fn prepare(&self, _: Model, _: PathBuf) -> BoxFuture<'static, Result<(), BackendError>> {
         self.prepares.fetch_add(1, Ordering::SeqCst);
@@ -91,6 +103,187 @@ impl ExperimentalAsrRuntime for Runtime {
     }
 }
 type Model = ExperimentalAsrModel;
+
+struct RegistrationFailure;
+impl CredentialStore for RegistrationFailure {
+    fn status(
+        &self,
+        preferences: crate::UserPreferences,
+    ) -> BoxFuture<'static, Result<crate::CredentialsStatus, BackendError>> {
+        InMemoryCredentialStore::default().status(preferences)
+    }
+    fn read(
+        &self,
+        _: crate::CredentialKey,
+    ) -> BoxFuture<'static, Result<Option<crate::SecretValue>, BackendError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn write(
+        &self,
+        _: crate::CredentialKey,
+        _: crate::SecretValue,
+    ) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn remove(&self, _: crate::CredentialKey) -> BoxFuture<'static, Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn mutate_channel(
+        &self,
+        _: ChannelMutation,
+    ) -> BoxFuture<'static, Result<crate::ChannelMutationResult, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::new(
+                BackendErrorCode::PermissionDenied,
+                "test registration denied",
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn setup_failures_identify_download_runtime_and_channel_registration_stages() {
+    for (stage, code) in [
+        ("download", "localModelDownloadFailed"),
+        ("runtimePreparation", "localModelRuntimePreparationFailed"),
+        ("channelRegistration", "localModelChannelRegistrationFailed"),
+    ] {
+        let mut f = Fixture::new(8, stage == "download");
+        if stage == "runtimePreparation" {
+            f.runtime.fail_install.store(true, Ordering::SeqCst);
+        }
+        if stage == "channelRegistration" {
+            f.service = ExperimentalAsrService::new(
+                f.store.clone(),
+                Arc::new(RegistrationFailure),
+                f.runtime.clone(),
+                Arc::new(Spawner),
+                f.path.clone(),
+            )
+            .unwrap();
+        }
+        f.service.set_enabled(Model::SenseVoice, true).unwrap();
+        f.wait_failed(Model::SenseVoice).await;
+        let status = serde_json::to_value(f.service.status().unwrap()[0].clone()).unwrap();
+        assert_eq!(
+            status["failureStage"], stage,
+            "failed setup should identify which boundary failed"
+        );
+        assert_eq!(status["errorCode"], code);
+        assert!(f
+            .credentials
+            .list_channels(ChannelKind::Asr)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn resume_distinguishes_missing_model_from_missing_runtime_without_fetching() {
+    for missing_runtime in [false, true] {
+        let f = Fixture::new(8, false);
+        f.service.set_enabled(Model::SenseVoice, true).unwrap();
+        f.phase(Model::SenseVoice, ExperimentalAsrPhase::Ready)
+            .await;
+        if missing_runtime {
+            f.runtime.missing_runtime.store(true, Ordering::SeqCst);
+        } else {
+            std::fs::remove_dir_all(f.store.model_dir(&Model::SenseVoice.target()).unwrap())
+                .unwrap();
+        }
+        let calls = f.calls.load(Ordering::SeqCst);
+        let installs = f.runtime.installs.load(Ordering::SeqCst);
+        let resumed = ExperimentalAsrService::new(
+            f.store.clone(),
+            f.credentials.clone(),
+            f.runtime.clone(),
+            Arc::new(Spawner),
+            f.path.clone(),
+        )
+        .unwrap();
+        resumed.resume();
+        tokio::task::yield_now().await;
+        let status = serde_json::to_value(resumed.status().unwrap()[0].clone()).unwrap();
+        assert_eq!(status["phase"], "failed");
+        assert_eq!(
+            status["failureStage"],
+            if missing_runtime {
+                "runtimePreparation"
+            } else {
+                "download"
+            }
+        );
+        assert_eq!(
+            status["errorCode"],
+            if missing_runtime {
+                "localModelRuntimePreparationFailed"
+            } else {
+                "localModelDownloadFailed"
+            }
+        );
+        assert_eq!(
+            f.calls.load(Ordering::SeqCst),
+            calls,
+            "startup checks must not fetch missing files"
+        );
+        assert_eq!(
+            f.runtime.installs.load(Ordering::SeqCst),
+            installs,
+            "startup checks must not reinstall the runtime"
+        );
+    }
+}
+
+#[tokio::test]
+async fn readiness_rejects_missing_or_modified_packages_without_download_or_route_changes() {
+    let f = Fixture::new(8, false);
+    let previous = f
+        .credentials
+        .active_provider(ProviderSlot::Asr)
+        .await
+        .unwrap();
+    let missing = f.service.check_ready(Model::SenseVoice).await;
+    assert!(!missing.ok);
+    assert_eq!(missing.error_code.as_deref(), Some("localModelNotReady"));
+    assert_eq!(f.calls.load(Ordering::SeqCst), 0);
+    f.service.set_enabled(Model::SenseVoice, true).unwrap();
+    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Ready)
+        .await;
+    let calls = f.calls.load(Ordering::SeqCst);
+    let ready = f.service.check_ready(Model::SenseVoice).await;
+    assert!(ready.ok, "{}", ready.message);
+    assert_eq!(ready.checks, ["pinnedFiles", "runtimeFiles"]);
+    let directory = f.store.model_dir(&Model::SenseVoice.target()).unwrap();
+    std::fs::write(directory.join("model.bin"), b"oops").unwrap();
+    let corrupt = f.service.check_ready(Model::SenseVoice).await;
+    assert!(
+        !corrupt.ok,
+        "same-size edits must fail SHA validation even with a ready sentinel"
+    );
+    assert_eq!(
+        corrupt.error_code.as_deref(),
+        Some("localModelIntegrityFailed")
+    );
+    assert_eq!(
+        f.calls.load(Ordering::SeqCst),
+        calls,
+        "checking is never an implicit download"
+    );
+    assert_eq!(
+        f.runtime.prepares.load(Ordering::SeqCst),
+        0,
+        "default readiness never opens capture or inference"
+    );
+    assert_eq!(
+        f.credentials
+            .active_provider(ProviderSlot::Asr)
+            .await
+            .unwrap(),
+        previous,
+        "checking and downloading cannot switch or disable the previous service"
+    );
+}
 struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Self {
@@ -660,23 +853,40 @@ async fn unsupported_models_are_not_downloaded() {
 async fn product_configuration_gate_keeps_live_sensevoice_enabled_and_loaded() {
     let f = Fixture::new(1, false);
     f.service.set_enabled(Model::SenseVoice, true).unwrap();
-    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Ready).await;
+    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Ready)
+        .await;
     let voice = Arc::new(crate::voice_session::VoiceSessionGate::default());
     f.service.bind_configuration_gate(voice.clone());
     let session = crate::SessionId::new();
-    voice.acquire(session, crate::voice_session::VoiceSessionKind::Dictation).unwrap();
+    voice
+        .acquire(session, crate::voice_session::VoiceSessionKind::Dictation)
+        .unwrap();
     let native = voice.hold_resources(session).unwrap();
     let releases = f.runtime.releases.load(Ordering::SeqCst);
     let (_, generation) = f.service.lease(Model::SenseVoice).unwrap();
     for cancelled in [false, true] {
-        if cancelled { voice.release(session); }
-        assert_eq!(f.service.set_enabled(Model::SenseVoice, false).unwrap_err().code, BackendErrorCode::Busy);
-        assert_eq!(f.service.delete_model(Model::SenseVoice).unwrap_err().code, BackendErrorCode::Busy);
-        f.service.check_lease(Model::SenseVoice, generation).unwrap();
+        if cancelled {
+            voice.release(session);
+        }
+        assert_eq!(
+            f.service
+                .set_enabled(Model::SenseVoice, false)
+                .unwrap_err()
+                .code,
+            BackendErrorCode::Busy
+        );
+        assert_eq!(
+            f.service.delete_model(Model::SenseVoice).unwrap_err().code,
+            BackendErrorCode::Busy
+        );
+        f.service
+            .check_lease(Model::SenseVoice, generation)
+            .unwrap();
         assert_eq!(f.runtime.releases.load(Ordering::SeqCst), releases);
     }
     drop(native);
     f.service.set_enabled(Model::SenseVoice, false).unwrap();
-    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Disabled).await;
+    f.phase(Model::SenseVoice, ExperimentalAsrPhase::Disabled)
+        .await;
     assert!(voice.claim_configuration().is_ok());
 }
