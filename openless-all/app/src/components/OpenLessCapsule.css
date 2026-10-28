@@ -4,13 +4,22 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  width: 232px;
-  height: 44px;
+  width: 160px;
+  height: 36px;
   flex: 0 0 auto;
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  color: #343536;
+  padding: 0;
+  border: 1px solid oklch(0.9 0.008 230 / 0.17);
+  border-radius: 18px;
+  background: linear-gradient(
+    180deg,
+    oklch(0.348 0.015 235),
+    oklch(0.276 0.016 235) 48%,
+    oklch(0.244 0.015 235)
+  );
+  box-shadow:
+    0 4px 10px oklch(0.18 0.018 240 / 0.18),
+    inset 0 1px 0 oklch(0.95 0.006 230 / 0.09);
+  color: oklch(0.91 0.012 230);
   transition: opacity 150ms ease;
   isolation: isolate;
   overflow: visible;
@@ -23,17 +32,21 @@
   height: 44px;
   padding: 0;
   border: 0;
-  border-radius: 0;
+  border-radius: 22px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  filter: drop-shadow(0 0 1.5px #fff);
   transition:
-    opacity 100ms ease,
-    transform 100ms ease;
+    opacity 180ms ease-out,
+    background-color 120ms ease-out,
+    transform 100ms ease-out;
+}
+.sm-recording-action svg {
+  width: 14px;
+  height: 14px;
 }
 .sm-recording-action:hover:enabled {
-  color: #161718;
+  background: oklch(0.95 0.006 230 / 0.07);
 }
 .sm-recording-action:active:enabled {
   transform: scale(0.92);
@@ -43,15 +56,12 @@
   cursor: default;
 }
 .sm-recording-action:focus-visible {
-  outline: 2px solid #6287e8;
+  outline: 2px solid oklch(0.79 0.065 230);
   outline-offset: -3px;
-  border-radius: 6px;
 }
 .sm-recording-wave {
-  flex: 0 0 128px;
+  flex: 0 0 64px;
   overflow: visible;
-  color: #343536;
-  filter: drop-shadow(0 0 1.5px #fafafa);
   pointer-events: none;
 }
 .sm-recording-notice {
@@ -60,13 +70,12 @@
   left: 50%;
   transform: translateX(-50%);
   max-width: 420px;
+  width: max-content;
   font-size: 11px;
   line-height: 1.4;
   text-align: center;
-  width: max-content;
   white-space: normal;
-  color: inherit;
-  filter: drop-shadow(0 0 1px #fff);
+  color: var(--ol-ink, oklch(0.3 0.01 235));
   pointer-events: none;
 }
 .sm-recording-sr {
@@ -77,17 +86,6 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-[data-theme='dark'] .sm-borderless-capsule {
-  color: #efefef;
-}
-[data-theme='dark'] .sm-recording-wave {
-  color: #efefef;
-  filter: drop-shadow(0 0 1.5px #161718);
-}
-[data-theme='dark'] .sm-recording-action,
-[data-theme='dark'] .sm-recording-notice {
-  filter: drop-shadow(0 0 1.5px #16191e);
-}
 @media (prefers-reduced-motion: reduce) {
   .sm-borderless-capsule,
   .sm-recording-action {
@@ -95,33 +93,14 @@
   }
 }
 
-.sm-processing-track {
-  flex: 0 0 128px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 18%, transparent);
-  box-shadow: 0 0 0 1px #fafafa80;
+/* Compact visual shell, generous independent pointer targets. */
+.sm-recording-action {
+  position: absolute;
+  top: -5px;
 }
-.sm-processing-track > span {
-  display: block;
-  width: 36px;
-  height: 100%;
-  background: currentColor;
-  border-radius: inherit;
-  animation: sm-processing 1.25s ease-in-out infinite alternate;
+.sm-recording-action:first-child {
+  left: -3px;
 }
-@keyframes sm-processing {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(92px);
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .sm-processing-track > span {
-    animation: none;
-    transform: translateX(46px);
-  }
+.sm-recording-action:nth-of-type(2) {
+  right: -3px;
 }

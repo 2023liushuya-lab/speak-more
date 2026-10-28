@@ -174,7 +174,7 @@ function SelectionPolishNotice({ state, message }: SelectionPolishNoticeProps) {
 
 // ───────── Classic pill (Openless default style) ────────────────────────
 // Preserve the native Classic host/rail geometry; OpenLessPill owns the new
-// white-and-blue recording/processing surface inside that stable host.
+// smoke-silver recording/processing surface inside that stable host.
 
 interface ClassicCapsuleProps {
   os: OS;
@@ -194,7 +194,7 @@ interface ClassicCapsuleProps {
 }
 
 /**
- * Borderless product recorder. Call native dictation commands without activating
+ * Smoke-silver product recorder. Call native dictation commands without activating
  * the overlay, leaving keyboard focus with the original input target.
  */
 function ClassicCapsule({

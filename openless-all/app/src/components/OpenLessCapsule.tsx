@@ -4,7 +4,7 @@ import { Icon } from './Icon';
 import { useReducedMotion } from '../lib/motion';
 import type { OS } from './WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../lib/types';
-import { capsuleControls, waveformPoints } from '../lib/borderlessCapsule';
+import { capsuleControls, silverBars, settleSilver } from '../lib/borderlessCapsule';
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
 export const DEFAULT_CAPSULE_EXIT_MS = 150;
@@ -18,61 +18,58 @@ export function CapsuleWaveform({
   processing?: boolean;
 }) {
   const root = useRef<SVGSVGElement>(null);
-  const input = useRef(level);
-  input.current = level;
+  const input = useRef({ level, active, processing });
+  input.current = { level, active, processing };
+  const animation = useRef({ smoothed: 0, blend: processing ? 1 : 0, time: 0 });
   const reduced = useReducedMotion();
+  const running = active || processing;
   useEffect(() => {
     let frame = 0,
-      previous = 0,
-      smoothed = 0;
+      previous = 0;
     const draw = (now: number) => {
-      const dt = previous ? Math.min(50, now - previous) : 16;
+      const dt = previous ? Math.min(0.05, (now - previous) / 1000) : 0.016;
       previous = now;
-      const target =
-        Number.isFinite(input.current) && active ? Math.max(0, Math.min(1, input.current)) : 0;
-      smoothed = reduced
-        ? target
-        : smoothed + (target - smoothed) * (1 - Math.exp(-dt / (target > smoothed ? 35 : 90)));
-      const paths = root.current?.children;
-      if (paths)
-        Array.from(paths).forEach((path, index) => {
-          const points = waveformPoints(smoothed, now / 1000, index, reduced, processing);
-          path.setAttribute(
-            'd',
-            points
-              .map(([x, y], i) => `${i ? 'L' : 'M'}${(x + 64).toFixed(2)},${(y + 18).toFixed(2)}`)
-              .join(' '),
-          );
-        });
+      const { level, active, processing } = input.current;
+      const state = animation.current;
+      const target = Number.isFinite(level) && active ? Math.max(0, Math.min(1, level)) : 0;
+      // Keep the last speech envelope while it morphs; do not remount on phase changes.
+      if (!processing)
+        state.smoothed = reduced
+          ? target
+          : state.smoothed +
+            (target - state.smoothed) *
+              (1 - Math.exp(-dt / (target > state.smoothed ? 0.035 : 0.09)));
+      state.blend = settleSilver(state.blend, processing ? 1 : 0, dt, reduced);
+      if (!reduced) state.time += dt;
+      const bars = silverBars(state.smoothed, state.time, state.blend, reduced);
+      Array.from(root.current?.children ?? []).forEach((bar, i) => {
+        bar.setAttribute('y', String(12 - bars[i].height / 2));
+        bar.setAttribute('height', String(bars[i].height));
+        bar.setAttribute('opacity', String(bars[i].opacity));
+      });
       if (!reduced && (active || processing)) frame = requestAnimationFrame(draw);
     };
     draw(performance.now());
     return () => cancelAnimationFrame(frame);
-  }, [active, processing, reduced, reduced ? level : undefined]);
+  }, [running, reduced, reduced ? level : undefined, reduced ? processing : undefined]);
   return (
     <svg
       ref={root}
       className="sm-recording-wave"
-      width="128"
-      height="36"
-      viewBox="0 0 128 36"
+      width="64"
+      height="24"
+      viewBox="0 0 64 24"
       role={processing ? 'progressbar' : undefined}
       aria-label={processing ? '正在整理' : undefined}
       aria-hidden={processing ? undefined : true}
     >
-      {Array.from({ length: 3 }, (_, i) => (
-        <path
-          key={i}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={i === 0 ? 1.8 : 1.25}
-          opacity={1 - i * 0.24}
-          strokeLinecap="round"
-        />
+      {Array.from({ length: 31 }, (_, i) => (
+        <rect key={i} x={1.25 + i * 2} y="11" width="1.5" height="2" rx="1" fill="currentColor" />
       ))}
     </svg>
   );
 }
+
 interface OpenLessPillProps {
   os?: OS;
   state: CapsuleState;
@@ -146,23 +143,20 @@ export function OpenLessPill({
       >
         <Icon name="close" size={23} strokeWidth={1.7} />
       </button>
-      {processing || committing || warming ? (
-        <div
-          className="sm-processing-track"
-          role="progressbar"
-          aria-label={committing ? '填入文字' : '处理语音'}
-        >
-          <span />
-        </div>
-      ) : (
-        <CapsuleWaveform level={level} active={state === 'recording' && !leaving} />
-      )}
+      <CapsuleWaveform
+        level={level}
+        active={state === 'recording' && !warming && !leaving}
+        processing={processing || committing || warming || (submitted && state === 'recording')}
+      />
       <button
         type="button"
         className="sm-recording-action"
         aria-label="完成录音"
         aria-hidden={processing || committing}
-        style={{ visibility: processing || committing ? 'hidden' : undefined }}
+        style={{
+          opacity: processing || committing || submitted ? 0 : undefined,
+          pointerEvents: processing || committing || submitted ? 'none' : undefined,
+        }}
         disabled={!controls.confirm || preview || submitted || cancelled}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {

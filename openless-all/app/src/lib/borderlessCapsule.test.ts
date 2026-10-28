@@ -1,4 +1,4 @@
-import { capsuleControls, waveformPoints } from './borderlessCapsule';
+import { capsuleControls, waveformPoints, silverBars, settleSilver } from './borderlessCapsule';
 const assert = (value: unknown, message: string) => {
   if (!value) throw new Error(message);
 };
@@ -55,3 +55,28 @@ assert(
   capsuleControls('polishing', false, false, false).cancel,
   'precommit processing stays cancellable',
 );
+
+const barsPeak = (level: number) =>
+  Math.max(...silverBars(level, 0, 0, false).map((b) => b.height));
+assert(barsPeak(0.8) > barsPeak(0) * 3, 'silver bars follow actual RMS');
+assert(
+  JSON.stringify(silverBars(0, 1, 1, false)) === JSON.stringify(silverBars(1, 1, 1, false)),
+  'settled processing ignores audio',
+);
+assert(
+  JSON.stringify(silverBars(0.5, 1, 1, true)) === JSON.stringify(silverBars(0.5, 99, 1, true)),
+  'reduce motion freezes processing',
+);
+assert(
+  silverBars(NaN, 1, 0, false).every((b) => Number.isFinite(b.height)),
+  'invalid RMS is sanitized',
+);
+let mix = 0;
+for (let i = 0; i < 18; i++) {
+  const next = settleSilver(mix, 1, 1 / 60, false);
+  assert(next > mix && next - mix < 0.14, 'phase transition has no sudden jump');
+  mix = next;
+}
+assert(mix > 0.9 && mix < 1, 'transition settles within 300ms');
+assert(settleSilver(0, 1, 0.016, true) === 1, 'reduce motion switches immediately');
+console.log('silver capsule motion passed');

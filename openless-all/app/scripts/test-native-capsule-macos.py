@@ -15,6 +15,13 @@ import threading
 import time
 
 
+# Read the owning protocol rather than silently testing stale v1 messages.
+PROTOCOL_VERSION = int(re.search(
+    r"pub const PROTOCOL_VERSION: u16 = (\d+)",
+    (Path(__file__).resolve().parents[1] / "crates/openless-capsule/src/lib.rs").read_text(),
+).group(1))
+PHASES = ["recording", "transcribing", "polishing", "inserting", "done"]
+
 def lsappinfo(*args):
     return subprocess.check_output(
         ["/usr/bin/lsappinfo", *args], text=True, timeout=3
@@ -24,7 +31,7 @@ def lsappinfo(*args):
 def frame(sequence, style, phase="recording"):
     return {
         "type": "frame",
-        "version": 1,
+        "version": PROTOCOL_VERSION,
         "frame": {
             "session_id": "native-macos-regression",
             "sequence": sequence,
@@ -81,16 +88,16 @@ def run_cycle(helper, style, ending):
             if not ready:
                 errors.seek(0)
                 raise AssertionError(f"helper exited before Ready ({child.poll()}): {errors.read()}")
-            assert json.loads(ready) == {"type": "ready", "version": 1}, ready
-            for sequence, phase in enumerate(["recording", "thinking", "done"], 1):
+            assert json.loads(ready) == {"type": "ready", "version": PROTOCOL_VERSION}, ready
+            for sequence, phase in enumerate(PHASES, 1):
                 child.stdin.write(json.dumps(frame(sequence, style, phase)) + "\n")
                 child.stdin.flush()
                 time.sleep(0.15)
             if ending == "shutdown":
-                child.stdin.write('{"type":"shutdown","version":1}\n')
+                child.stdin.write(json.dumps({"type": "shutdown", "version": PROTOCOL_VERSION}) + "\n")
                 child.stdin.flush()
             elif ending == "idle":
-                child.stdin.write(json.dumps(frame(4, style, "idle")) + "\n")
+                child.stdin.write(json.dumps(frame(len(PHASES) + 1, style, "idle")) + "\n")
                 child.stdin.flush()
             # Keep the pipe open for explicit messages so EOF cannot mask a
             # broken Shutdown/Idle handler.
