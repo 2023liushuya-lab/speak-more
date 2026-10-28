@@ -98,9 +98,15 @@ fn silver_renderer_draws_shell_and_finishes_only_once() {
             .any(|shape| matches!(&shape.shape, Shape::Mesh(_))),
         "silver capsule paints its material shell"
     );
-    let shell = output.shapes.iter().find(|shape| matches!(shape.shape, Shape::Mesh(_))).unwrap().shape.visual_bounding_rect();
-    assert!((shell.width() - 160.0).abs() < 0.1);
-    assert!((shell.height() - 36.0).abs() < 0.1);
+    let shell = output
+        .shapes
+        .iter()
+        .find(|shape| matches!(shape.shape, Shape::Mesh(_)))
+        .unwrap()
+        .shape
+        .visual_bounding_rect();
+    assert!((shell.width() - 136.0).abs() < 0.1);
+    assert!((shell.height() - 30.0).abs() < 0.1);
     let click = || {
         vec![
             egui::Event::PointerMoved(pos2(290.0, 120.0)),
@@ -256,17 +262,69 @@ fn renderer_uses_one_stable_shell_and_bars_in_all_active_phases() {
             .shapes
             .iter()
             .any(|s| matches!(s.shape, Shape::Mesh(_))));
-        assert_eq!(
-            output
-                .shapes
-                .iter()
-                .filter(|s| match &s.shape {
-                    Shape::Rect(r) => (r.rect.width() - 1.5).abs() < 0.1,
+        if phase == "recording" {
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|s| match &s.shape {
+                        Shape::Rect(r) => (r.rect.width() - 1.5).abs() < 0.1,
+                        _ => false,
+                    })
+                    .count(),
+                31
+            );
+        } else {
+            assert!(
+                output.shapes.iter().any(|s| match &s.shape {
+                    Shape::Rect(r) =>
+                        (r.rect.width() - 76.0).abs() < 0.1 && (r.rect.height() - 2.5).abs() < 0.1,
                     _ => false,
-                })
-                .count(),
-            31,
-            "{phase} keeps the same 31 bars"
-        );
+                }),
+                "{phase} paints a continuous progress track"
+            );
+        }
     }
+}
+
+#[test]
+fn progress_is_left_anchored_monotonic_and_completes_only_on_success() {
+    let ctx = egui::Context::default();
+    let mut capsule = BorderlessCapsule::default();
+    let mut frame = sample_frame();
+    let mut previous = 0.0;
+    for phase in ["transcribing", "polishing", "inserting", "completed"] {
+        frame.state.phase = phase.into();
+        for _ in 0..3 {
+            let output = openless_capsule::run_pass(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    capsule.show(ui, &frame, false, true);
+                },
+            );
+            assert!(capsule.progress >= previous);
+            assert_eq!(capsule.progress, processing_progress(phase));
+            assert_eq!(capsule.progress == 1.0, phase == "completed");
+            assert!(output.shapes.iter().any(|s| match &s.shape {
+                Shape::Rect(r) =>
+                    (r.rect.left() - 204.0).abs() < 0.1
+                        && (r.rect.width() - 76.0 * capsule.progress).abs() < 0.1
+                        && (r.rect.height() - 2.5).abs() < 0.1,
+                _ => false,
+            }));
+            previous = capsule.progress;
+        }
+    }
+    frame.session_id = "next".into();
+    frame.state.phase = "recording".into();
+    openless_capsule::run_pass(&ctx, Default::default(), |ui| {
+        capsule.show(ui, &frame, false, true);
+    });
+    assert_eq!(capsule.progress, 0.0);
+    assert_eq!(processing_progress("failed"), 0.0);
+    assert_eq!(processing_progress("cancelled"), 0.0);
 }

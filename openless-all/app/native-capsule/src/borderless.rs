@@ -21,8 +21,8 @@ fn presentation(phase: &str, warming: bool, leaving: bool) -> Presentation {
 }
 fn targets(center: egui::Pos2) -> (Rect, Rect) {
     (
-        Rect::from_center_size(center - vec2(60.0, 0.0), vec2(44.0, 44.0)),
-        Rect::from_center_size(center + vec2(60.0, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center - vec2(48.0, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center + vec2(48.0, 0.0), vec2(44.0, 44.0)),
     )
 }
 /// A single set of bars morphs between RMS and indeterminate activity.
@@ -58,13 +58,23 @@ fn approach(value: f32, target: f32, dt: f32, reduced: bool) -> f32 {
         value + (target - value) * (1.0 - (-dt / 0.12).exp())
     }
 }
+/// Workflow milestones: advancing requires a backend phase change, never a clock.
+fn processing_progress(phase: &str) -> f32 {
+    match phase {
+        "transcribing" => 0.18,
+        "polishing" => 0.65,
+        "inserting" => 0.9,
+        "completed" => 1.0,
+        _ => 0.0,
+    }
+}
 fn paint_shell(painter: &egui::Painter, center: egui::Pos2, opacity: f32) {
-    let rect = Rect::from_center_size(center, vec2(160.0, 36.0));
+    let rect = Rect::from_center_size(center, vec2(136.0, 30.0));
     // Small concentric shadows stay inside the existing transparent host window.
     for (spread, alpha) in [(6.0, 3), (4.0, 5), (2.0, 8)] {
         painter.rect_filled(
             rect.translate(vec2(0.0, 3.0)).expand(spread),
-            18.0 + spread,
+            15.0 + spread,
             Color32::from_black_alpha(alpha).gamma_multiply(opacity),
         );
     }
@@ -76,13 +86,13 @@ fn paint_shell(painter: &egui::Painter, center: egui::Pos2, opacity: f32) {
     let mut outline = Vec::new();
     // Rounded capsule perimeter with a quiet vertical material gradient.
     for (cx, start) in [
-        (62.0, -std::f32::consts::FRAC_PI_2),
-        (-62.0, std::f32::consts::FRAC_PI_2),
+        (53.0, -std::f32::consts::FRAC_PI_2),
+        (-53.0, std::f32::consts::FRAC_PI_2),
     ] {
         for i in 0..=24 {
             let angle = start + std::f32::consts::PI * i as f32 / 24.0;
-            let point = center + vec2(cx + 18.0 * angle.cos(), 18.0 * angle.sin());
-            let f = ((point.y - center.y + 18.0) / 36.0).clamp(0.0, 1.0);
+            let point = center + vec2(cx + 15.0 * angle.cos(), 15.0 * angle.sin());
+            let f = ((point.y - center.y + 15.0) / 30.0).clamp(0.0, 1.0);
             let color = Color32::from_rgb(
                 (52.0 - 24.0 * f) as u8,
                 (59.0 - 25.0 * f) as u8,
@@ -103,7 +113,7 @@ fn paint_shell(painter: &egui::Painter, center: egui::Pos2, opacity: f32) {
         Stroke::new(0.8, Color32::from_white_alpha(30).gamma_multiply(opacity)),
     ));
     painter.line_segment(
-        [center + vec2(-60.0, -16.8), center + vec2(60.0, -16.8)],
+        [center + vec2(-48.0, -13.8), center + vec2(48.0, -13.8)],
         Stroke::new(0.8, Color32::from_white_alpha(22).gamma_multiply(opacity)),
     );
 }
@@ -115,6 +125,7 @@ pub struct BorderlessCapsule {
     smoothed: f32,
     processing_mix: f32,
     motion_time: f32,
+    progress: f32,
     confirm_sent: bool,
     cancel_sent: bool,
 }
@@ -128,8 +139,10 @@ impl BorderlessCapsule {
     ) -> CapsuleAction {
         let now = ui.input(|i| i.time);
         let phase = frame.state.phase.as_str();
-        let busy =
-            matches!(phase, "transcribing" | "polishing" | "inserting") || frame.state.warming;
+        let busy = matches!(
+            phase,
+            "transcribing" | "polishing" | "inserting" | "completed"
+        ) || frame.state.warming;
         if self.session != frame.session_id {
             *self = Self {
                 session: frame.session_id.clone(),
@@ -208,11 +221,35 @@ impl BorderlessCapsule {
         .enumerate()
         {
             let bar = Rect::from_center_size(
-                center + vec2(-30.0 + i as f32 * 2.0, 0.0),
+                center + vec2(-24.0 + i as f32 * 1.6, 0.0),
                 vec2(1.5, height),
             );
+            ui.painter().rect_filled(
+                bar,
+                1.0,
+                ink.gamma_multiply(alpha * (1.0 - self.processing_mix)),
+            );
+        }
+        let goal = self.progress.max(processing_progress(phase));
+        self.progress = if phase == "completed" {
+            1.0
+        } else {
+            approach(self.progress, goal, dt, reduced)
+        };
+        let mix = self.processing_mix;
+        if mix > 0.001 {
+            let track =
+                Rect::from_min_size(center + vec2(-26.0, -1.25), vec2(52.0 + 24.0 * mix, 2.5));
             ui.painter()
-                .rect_filled(bar, 1.0, ink.gamma_multiply(alpha));
+                .rect_filled(track, 1.25, ink.gamma_multiply(0.18 * mix));
+            if self.progress > 0.0 {
+                let segment = Rect::from_min_max(
+                    pos2(track.left(), track.top()),
+                    pos2(track.left() + track.width() * self.progress, track.bottom()),
+                );
+                ui.painter()
+                    .rect_filled(segment, 1.25, ink.gamma_multiply(0.94 * mix));
+            }
         }
         let mut action = CapsuleAction::None;
         let cancel_enabled = frame.interactive && state.cancel && !self.cancel_sent;
@@ -222,13 +259,15 @@ impl BorderlessCapsule {
             (cancel, "取消录音", cancel_enabled, false),
             (confirm, "完成录音", confirm_enabled, true),
         ] {
-            if confirm_icon && (phase == "inserting" || ((processing || self.confirm_sent) && self.processing_mix > 0.99))
+            if confirm_icon
+                && (matches!(phase, "inserting" | "completed")
+                    || ((processing || self.confirm_sent) && self.processing_mix > 0.99))
             {
                 continue;
             }
             // Native insertion cannot be withdrawn: remove the cancel glyph
             // and its hit target entirely for the explicit commit phase.
-            if phase == "inserting" && !confirm_icon {
+            if matches!(phase, "inserting" | "completed") && !confirm_icon {
                 continue;
             }
             let response = ui.interact(
@@ -325,7 +364,7 @@ impl BorderlessCapsule {
             && !frame.leaving
             && matches!(
                 phase,
-                "recording" | "transcribing" | "polishing" | "inserting"
+                "recording" | "transcribing" | "polishing" | "inserting" | "completed"
             )
         {
             ui.ctx()

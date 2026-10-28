@@ -80,3 +80,19 @@ for (let i = 0; i < 18; i++) {
 assert(mix > 0.9 && mix < 1, 'transition settles within 300ms');
 assert(settleSilver(0, 1, 0.016, true) === 1, 'reduce motion switches immediately');
 console.log('silver capsule motion passed');
+
+const { processingProgress } = await import('./borderlessCapsule');
+const milestones = ['transcribing', 'polishing', 'inserting', 'done'].map(processingProgress);
+assert(
+  milestones.every((v, i) => v > (milestones[i - 1] ?? 0)),
+  'real stages advance monotonically',
+);
+assert(
+  milestones.slice(0, -1).every((v) => v < 1),
+  'never complete before successful insertion',
+);
+assert(processingProgress('done') === 1, 'success fills the whole track');
+assert(
+  processingProgress('cancelled') === 0 && processingProgress('error') === 0,
+  'failure/cancel never manufacture completion',
+);

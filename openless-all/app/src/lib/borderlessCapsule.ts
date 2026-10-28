@@ -55,3 +55,20 @@ export function silverBars(level: number, time: number, blend: number, reduced: 
 export function settleSilver(value: number, target: number, dt: number, reduced: boolean) {
   return reduced ? target : value + (target - value) * (1 - Math.exp(-dt / 0.12));
 }
+
+/** Workflow milestones, not a time estimate or provider completion percentage. */
+export function processingProgress(phase: string): number {
+  switch (phase) {
+    case 'transcribing':
+      return 0.18;
+    case 'polishing':
+      return 0.65;
+    case 'inserting':
+      return 0.9;
+    case 'done':
+    case 'completed':
+      return 1;
+    default:
+      return 0;
+  }
+}

@@ -10,6 +10,8 @@ use openless_core::{
 };
 #[path = "experimental/compute_policy.rs"]
 mod compute_policy;
+#[path = "experimental/chunked_capture.rs"]
+mod chunked_capture;
 
 use std::path::PathBuf;
 use std::sync::{
@@ -107,15 +109,20 @@ impl ExperimentalNativeRuntime {
         let work = Arc::clone(&self.work);
         Box::pin(async move {
             let timeout_cancelled = Arc::clone(&cancelled);
-            let timeout = openless_core::provider_rules::experimental_transcribe_timeout(pcm.len() as u64 / 32);
+            // SenseVoice prefetch runs during capture. Its complete remaining
+            // ASR budget is enforced once by chunked_capture::Capture::finish,
+            // rather than multiplying or shortening it at chunk boundaries.
+            let timeout = if model == Model::SenseVoice {
+                std::time::Duration::from_secs(180)
+            } else {
+                openless_core::provider_rules::experimental_transcribe_timeout(pcm.len() as u64 / 32)
+            };
             let task = tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
-                let _work = work.try_lock().map_err(|_| {
-                    BackendError::new(
-                        BackendErrorCode::Busy,
-                        "Another local model is computing; retry shortly",
-                    )
-                })?;
+                // A preceding recording may still be draining a native chunk.
+                // Serialize off the UI/audio threads instead of dropping the
+                // next recording with a transient Busy error.
+                let _work = work.lock().map_err(failure)?;
                 let budget = compute_policy::Budget::capture();
                 let pacer = compute_policy::Pacer::new(budget);
                 let mut guard = loaded.lock().map_err(failure)?;
@@ -235,12 +242,10 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
             }
             tokio::task::spawn_blocking(move || {
                 let _background = compute_policy::BackgroundScope::enter();
-                let _work = work.try_lock().map_err(|_| {
-                    BackendError::new(
-                        BackendErrorCode::Busy,
-                        "Another local model is computing; retry shortly",
-                    )
-                })?;
+                // A preceding recording may still be draining a native chunk.
+                // Serialize off the UI/audio threads instead of dropping the
+                // next recording with a transient Busy error.
+                let _work = work.lock().map_err(failure)?;
                 let budget = compute_policy::Budget::capture();
                 let mut slot = loaded.lock().map_err(failure)?;
                 if generation.load(Ordering::Acquire) != expected {
@@ -355,14 +360,34 @@ impl TranscriptionEngine for ExperimentalTranscriptionEngine {
             }
             runtime.prepare(model, directory.clone()).await?;
             models.check_lease(model, generation)?;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let chunked = if model == Model::SenseVoice {
+                let decode_runtime = runtime.clone();
+                let decode_models = models.clone();
+                let decode_directory = directory.clone();
+                let decode_cancelled = cancelled.clone();
+                Some(chunked_capture::Capture::new(Arc::new(move |pcm| {
+                    let runtime = decode_runtime.clone();
+                    let models = decode_models.clone();
+                    let directory = decode_directory.clone();
+                    let cancelled = decode_cancelled.clone();
+                    Box::pin(async move {
+                        models.check_lease(model, generation)?;
+                        let text = runtime.transcribe(model, directory, pcm, cancelled).await?;
+                        models.check_lease(model, generation)?;
+                        Ok(text)
+                    })
+                }), cancelled.clone()))
+            } else { None };
             Ok(Arc::new(ExperimentalSession {
+                chunked,
                 model,
                 generation,
                 directory,
                 models,
                 runtime,
                 pcm: Mutex::new(Vec::new()),
-                cancelled: Arc::new(AtomicBool::new(false)),
+                cancelled,
                 overflowed: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
             }) as Arc<dyn TranscriptionSession>)
@@ -370,6 +395,7 @@ impl TranscriptionEngine for ExperimentalTranscriptionEngine {
     }
 }
 struct ExperimentalSession {
+    chunked: Option<chunked_capture::Capture>,
     model: Model,
     generation: u64,
     directory: PathBuf,
@@ -383,6 +409,10 @@ struct ExperimentalSession {
 impl AudioConsumer for ExperimentalSession {
     fn consume_pcm_chunk(&self, pcm: &[u8]) {
         if self.cancelled.load(Ordering::Acquire) || self.finished.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(capture) = &self.chunked {
+            capture.push(pcm);
             return;
         }
         let mut buffer = self.pcm.lock().unwrap();
@@ -403,6 +433,7 @@ impl TranscriptionSession for ExperimentalSession {
     fn finish(&self) -> BoxFuture<'static, Result<TranscriptOutput, BackendError>> {
         let invalid =
             self.finished.swap(true, Ordering::AcqRel) || self.overflowed.load(Ordering::Acquire);
+        let chunked = self.chunked.as_ref().map(|capture| capture.finish());
         let pcm = std::mem::take(&mut *self.pcm.lock().unwrap());
         let cancelled = Arc::clone(&self.cancelled);
         let models = Arc::clone(&self.models);
@@ -420,6 +451,14 @@ impl TranscriptionSession for ExperimentalSession {
                 return Err(failure("Transcription cancelled"));
             }
             models.check_lease(model, generation)?;
+            if let Some(finish) = chunked {
+                let output = finish.await?;
+                models.check_lease(model, generation)?;
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(BackendError::new(BackendErrorCode::Cancelled, "Transcription cancelled"));
+                }
+                return Ok(output);
+            }
             let duration_ms = pcm.len() as u64 / 32;
             if pcm.is_empty() {
                 return Ok(TranscriptOutput {
@@ -442,6 +481,7 @@ impl TranscriptionSession for ExperimentalSession {
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
+        if let Some(capture) = &self.chunked { capture.cancel(); }
         self.pcm.lock().unwrap().clear();
         Box::pin(async { Ok(()) })
     }

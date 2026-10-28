@@ -4,7 +4,12 @@ import { Icon } from './Icon';
 import { useReducedMotion } from '../lib/motion';
 import type { OS } from './WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../lib/types';
-import { capsuleControls, silverBars, settleSilver } from '../lib/borderlessCapsule';
+import {
+  capsuleControls,
+  silverBars,
+  settleSilver,
+  processingProgress,
+} from '../lib/borderlessCapsule';
 import './CapsuleStyles.css';
 import './OpenLessCapsule.css';
 export const DEFAULT_CAPSULE_EXIT_MS = 150;
@@ -12,15 +17,17 @@ export function CapsuleWaveform({
   level,
   active = true,
   processing = false,
+  phase = 'recording',
 }: {
   level: number;
   active?: boolean;
   processing?: boolean;
+  phase?: string;
 }) {
   const root = useRef<SVGSVGElement>(null);
-  const input = useRef({ level, active, processing });
-  input.current = { level, active, processing };
-  const animation = useRef({ smoothed: 0, blend: processing ? 1 : 0, time: 0 });
+  const input = useRef({ level, active, processing, phase });
+  input.current = { level, active, processing, phase };
+  const animation = useRef({ smoothed: 0, blend: processing ? 1 : 0, time: 0, progress: 0 });
   const reduced = useReducedMotion();
   const running = active || processing;
   useEffect(() => {
@@ -29,8 +36,9 @@ export function CapsuleWaveform({
     const draw = (now: number) => {
       const dt = previous ? Math.min(0.05, (now - previous) / 1000) : 0.016;
       previous = now;
-      const { level, active, processing } = input.current;
+      const { level, active, processing, phase } = input.current;
       const state = animation.current;
+      if (active && !processing) state.progress = 0;
       const target = Number.isFinite(level) && active ? Math.max(0, Math.min(1, level)) : 0;
       // Keep the last speech envelope while it morphs; do not remount on phase changes.
       if (!processing)
@@ -42,16 +50,27 @@ export function CapsuleWaveform({
       state.blend = settleSilver(state.blend, processing ? 1 : 0, dt, reduced);
       if (!reduced) state.time += dt;
       const bars = silverBars(state.smoothed, state.time, state.blend, reduced);
-      Array.from(root.current?.children ?? []).forEach((bar, i) => {
+      Array.from(root.current?.querySelectorAll('[data-wavebar]') ?? []).forEach((bar, i) => {
         bar.setAttribute('y', String(12 - bars[i].height / 2));
         bar.setAttribute('height', String(bars[i].height));
-        bar.setAttribute('opacity', String(bars[i].opacity));
+        bar.setAttribute('opacity', String(bars[i].opacity * (1 - state.blend)));
       });
+      const track = root.current?.querySelector('[data-progress-track]');
+      const segment = root.current?.querySelector('[data-progress-segment]');
+      const trackWidth = 62 + 30 * state.blend;
+      track?.setAttribute('opacity', String(0.18 * state.blend));
+      track?.setAttribute('width', String(trackWidth));
+      // Only real workflow transitions advance the target; elapsed time never does.
+      const goal = Math.max(state.progress, processingProgress(phase));
+      state.progress = phase === 'done' ? 1 : settleSilver(state.progress, goal, dt, reduced);
+      segment?.setAttribute('x', '1');
+      segment?.setAttribute('width', String(trackWidth * state.progress));
+      segment?.setAttribute('opacity', String(0.94 * state.blend));
       if (!reduced && (active || processing)) frame = requestAnimationFrame(draw);
     };
     draw(performance.now());
     return () => cancelAnimationFrame(frame);
-  }, [running, reduced, reduced ? level : undefined, reduced ? processing : undefined]);
+  }, [running, reduced, reduced ? level : undefined, reduced ? processing : undefined, phase]);
   return (
     <svg
       ref={root}
@@ -60,12 +79,52 @@ export function CapsuleWaveform({
       height="24"
       viewBox="0 0 64 24"
       role={processing ? 'progressbar' : undefined}
-      aria-label={processing ? '正在整理' : undefined}
+      aria-label={
+        processing
+          ? phase === 'done'
+            ? '已完成'
+            : phase === 'polishing'
+              ? '正在整理'
+              : phase === 'inserting'
+                ? '正在填入'
+                : '正在识别'
+          : undefined
+      }
+      aria-valuetext={processing ? '识别、整理、回填的阶段进度' : undefined}
       aria-hidden={processing ? undefined : true}
     >
       {Array.from({ length: 31 }, (_, i) => (
-        <rect key={i} x={1.25 + i * 2} y="11" width="1.5" height="2" rx="1" fill="currentColor" />
+        <rect
+          data-wavebar
+          key={i}
+          x={1.25 + i * 2}
+          y="11"
+          width="1.5"
+          height="2"
+          rx="1"
+          fill="currentColor"
+        />
       ))}
+      <rect
+        data-progress-track
+        x="1"
+        y="10.5"
+        width="62"
+        height="3"
+        rx="1.5"
+        fill="currentColor"
+        opacity="0"
+      />
+      <rect
+        data-progress-segment
+        x="1"
+        y="10.5"
+        width="0"
+        height="3"
+        rx="1.5"
+        fill="currentColor"
+        opacity="0"
+      />
     </svg>
   );
 }
@@ -124,7 +183,7 @@ export function OpenLessPill({
   return (
     <div
       className="sm-borderless-capsule"
-      data-processing={processing}
+      data-processing={processing || committing || state === 'done'}
       data-leaving={leaving}
       style={{ opacity: leaving ? 0 : 1 }}
     >
@@ -132,8 +191,8 @@ export function OpenLessPill({
         type="button"
         className="sm-recording-action"
         aria-label="取消录音"
-        aria-hidden={committing}
-        style={{ visibility: committing ? 'hidden' : undefined }}
+        aria-hidden={committing || state === 'done'}
+        style={{ visibility: committing || state === 'done' ? 'hidden' : undefined }}
         disabled={!controls.cancel || preview || cancelled}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => {
@@ -146,16 +205,24 @@ export function OpenLessPill({
       <CapsuleWaveform
         level={level}
         active={state === 'recording' && !warming && !leaving}
-        processing={processing || committing || warming || (submitted && state === 'recording')}
+        processing={
+          processing ||
+          committing ||
+          state === 'done' ||
+          warming ||
+          (submitted && state === 'recording')
+        }
+        phase={committing ? 'inserting' : state}
       />
       <button
         type="button"
         className="sm-recording-action"
         aria-label="完成录音"
-        aria-hidden={processing || committing}
+        aria-hidden={processing || committing || state === 'done'}
         style={{
-          opacity: processing || committing || submitted ? 0 : undefined,
-          pointerEvents: processing || committing || submitted ? 'none' : undefined,
+          opacity: processing || committing || submitted || state === 'done' ? 0 : undefined,
+          pointerEvents:
+            processing || committing || submitted || state === 'done' ? 'none' : undefined,
         }}
         disabled={!controls.confirm || preview || submitted || cancelled}
         onMouseDown={(e) => e.preventDefault()}

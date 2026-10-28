@@ -4,12 +4,12 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  width: 160px;
-  height: 36px;
+  width: 136px;
+  height: 30px;
   flex: 0 0 auto;
   padding: 0;
   border: 1px solid oklch(0.9 0.008 230 / 0.17);
-  border-radius: 18px;
+  border-radius: 15px;
   background: linear-gradient(
     180deg,
     oklch(0.348 0.015 235),
@@ -42,8 +42,8 @@
     transform 100ms ease-out;
 }
 .sm-recording-action svg {
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
 }
 .sm-recording-action:hover:enabled {
   background: oklch(0.95 0.006 230 / 0.07);
@@ -60,7 +60,9 @@
   outline-offset: -3px;
 }
 .sm-recording-wave {
-  flex: 0 0 64px;
+  flex: 0 0 52px;
+  width: 52px;
+  height: 22px;
   overflow: visible;
   pointer-events: none;
 }
@@ -96,11 +98,11 @@
 /* Compact visual shell, generous independent pointer targets. */
 .sm-recording-action {
   position: absolute;
-  top: -5px;
+  top: -7px;
 }
 .sm-recording-action:first-child {
-  left: -3px;
+  left: -2px;
 }
 .sm-recording-action:nth-of-type(2) {
-  right: -3px;
+  right: -2px;
 }
