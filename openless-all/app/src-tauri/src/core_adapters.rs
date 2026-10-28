@@ -1,5 +1,8 @@
 //! Thin Tauri implementations of the framework-independent core ports.
 
+#[path = "insertion_preflight.rs"]
+pub(crate) mod insertion_preflight;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -4165,6 +4168,22 @@ impl CoreTextInserter for TauriTextInserter {
         #[cfg(target_os = "windows")]
         let windows_ime = Arc::clone(&self.windows_ime);
         Box::pin(async move {
+            #[cfg(target_os = "macos")]
+            insertion_preflight::validate_start(
+                insertion_preflight::StartChecks {
+                    target_available: macos_target.is_some(),
+                    capture_error: macos_capture_error.as_deref(),
+                    sticky_target_error: macos_target.as_ref().and_then(|target| target.rejection_cause()),
+                    accessibility_granted: crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
+                    microphone_blocked: context.audio_source == openless_core::DictationAudioSource::Microphone
+                        && matches!(crate::permissions::check_microphone(), crate::permissions::PermissionStatus::Denied | crate::permissions::PermissionStatus::Restricted),
+                },
+                |reason| {
+                    crate::product_metrics::record_target_failure(reason, Some(session_id));
+                    crate::failure_cases::record(crate::failure_cases::Phase::Capture, reason,
+                        Some(session_id.as_uuid()), insertion_target.as_ref().and_then(crate::selection::bundle_id_for_target).as_deref());
+                },
+            )?;
             // Retain the target captured before context/credential awaits in
             // the insertion resource. Every later write must reactivate it; a
             // failed restore becomes an explicit error instead of typing into
@@ -5538,8 +5557,8 @@ impl HostActions for TauriHostActions {
                     .map_err(|message| BackendError::new(BackendErrorCode::Platform, message))?;
             }
             HostAction::RequestRestart => {
-                crate::prepare_for_restart();
-                app.restart();
+                crate::prepare_for_restart(crate::restart_preparation::RestartIntent::Ordinary);
+                crate::restart_on_main_thread(app);
             }
             HostAction::Notify(message) => {
                 app.emit("core:notification", message)

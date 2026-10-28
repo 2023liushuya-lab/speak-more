@@ -8174,21 +8174,26 @@ impl OpenLessBackend {
                         .expect("text insertion registry lock poisoned")
                         .remove(&session_id);
                     self.mark_dictation_failed(session_id, &error);
-                    self.persist_failed_dictation(
-                        &context,
-                        session_id,
-                        "insertFailed",
-                        String::new(),
-                        String::new(),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                        None,
-                        None,
-                    );
+                    // A rejected preflight did not start audio or recognition.
+                    // Keep its Starting failure event, without inventing an
+                    // empty "recorded, then failed to insert" history item.
+                    if !error.is_recording_not_started() {
+                        self.persist_failed_dictation(
+                            &context,
+                            session_id,
+                            "insertFailed",
+                            String::new(),
+                            String::new(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            None,
+                            None,
+                        );
+                    }
                     let _ = self.hide_dictation_feedback(session_id);
                     self.schedule_pending_audio_capture_discard(pending_capture.take());
                     self.reset_dictation_session(session_id);

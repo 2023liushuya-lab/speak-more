@@ -577,7 +577,9 @@ fn map_dictation_state(
         DictationPhase::Failed => CapsuleState::Error,
     };
     let message = match snapshot.phase {
-        DictationPhase::Failed => Some(match snapshot.message.as_deref() {
+        DictationPhase::Failed => crate::core_adapters::insertion_preflight::failure_message_for_start(&snapshot)
+            .map(str::to_owned)
+            .or_else(|| Some(match snapshot.message.as_deref() {
             Some("PermissionDenied") => "请允许麦克风权限后重试".to_string(),
             Some("Busy") => "另一个语音任务正在进行".to_string(),
             Some("Cancelled") => "已取消".to_string(),
@@ -593,7 +595,7 @@ fn map_dictation_state(
             Some("Internal") => "处理遇到内部错误，请重试".to_string(),
             Some(message) if !message.trim().is_empty() => message.to_string(),
             _ => "处理失败，请重试".to_string(),
-        }),
+        })),
         DictationPhase::Cancelled => Some("已取消".to_string()),
         _ => snapshot.message,
     };

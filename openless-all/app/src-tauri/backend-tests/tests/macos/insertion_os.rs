@@ -27,7 +27,9 @@ impl SendableElement {
     }
 }
 #[derive(Clone)]
-pub struct StrictDictationTarget;
+pub struct StrictDictationTarget {
+    guard: Arc<dictation_guard::CommitGuard>,
+}
 struct DictationTargetWatch {
     stop: Arc<AtomicBool>,
 }

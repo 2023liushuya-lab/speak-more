@@ -15,6 +15,7 @@ mod product_logging;
 mod product_metrics;
 mod failure_cases;
 mod product_window;
+mod restart_preparation;
 
 // ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────
 // 用户在 Linux 上已使用 egui 前端（`openless-all/app/linux-egui`），Tauri 版的 Linux
@@ -1871,9 +1872,7 @@ fn restart_app(app: AppHandle) {
     if let Some(coordinator) = app.try_state::<Arc<coordinator::Coordinator>>() {
         coordinator.tauri_host().stop_native_capsule();
     }
-    prepare_for_restart();
-    #[cfg(target_os = "macos")]
-    reset_tcc_for_beta_restart();
+    prepare_for_restart(restart_preparation::RestartIntent::Ordinary);
     restart_on_main_thread(app);
 }
 
@@ -1888,34 +1887,30 @@ fn restart_on_main_thread(app: AppHandle) {
 
 #[tauri::command]
 fn reset_accessibility_permission_and_restart_app(app: AppHandle) {
-    prepare_for_restart();
-    #[cfg(target_os = "macos")]
-    reset_tcc_service_for_restart("Accessibility", "accessibility recovery");
-    app.restart();
+    prepare_for_restart(restart_preparation::RestartIntent::AccessibilityRecovery);
+    restart_on_main_thread(app);
 }
 
-fn prepare_for_restart() {
-    // macOS: auto-updates leave the newly installed .app with com.apple.quarantine (no
-    // matter how the Tauri updater unpacks, the download stream goes through LaunchServices
-    // and the output may still carry the xattr). Without stripping it, Gatekeeper blocks
-    // the relaunch with "OpenLess is damaged / from an unidentified developer", forcing the
-    // user to run xattr -cr manually — violating "auto-update must be zero-friction".
-    //
-    // Clear the xattr once, blocking, before restart. Tolerate failures (bad PATH, missing
-    // xattr, read-only disk, etc.); never block the restart itself.
+fn prepare_for_restart(intent: restart_preparation::RestartIntent) {
+    // Preserve security state on ordinary restarts, including beta builds.
+    // Only the explicit permission-recovery command may revoke Accessibility.
+    // Quarantine remains under macOS control; signing/notarization owns distribution trust.
     #[cfg(target_os = "macos")]
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bundle) = exe
-            .ancestors()
-            .find(|p| p.extension().map(|e| e == "app").unwrap_or(false))
-        {
-            let _ = std::process::Command::new("/usr/bin/xattr")
-                .arg("-cr")
-                .arg(bundle)
-                .status();
-            log::info!("[updater] stripped xattr on {:?} before restart", bundle);
+    restart_preparation::prepare(intent, OPENLESS_BUNDLE_ID, |program, arguments| {
+        match std::process::Command::new(program).args(arguments).status() {
+            Ok(status) if status.success() => {
+                log::info!("[tcc] reset Accessibility for explicitly requested recovery");
+            }
+            Ok(status) => {
+                log::warn!("[tcc] explicit Accessibility recovery exited with {status}");
+            }
+            Err(error) => {
+                log::warn!("[tcc] explicit Accessibility recovery failed: {error}");
+            }
         }
-    }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = intent;
 }
 
 /// Forwards critical frontend errors (e.g. auto-update install failures) to the Rust file
@@ -1937,42 +1932,6 @@ fn log_client_error(message: String) {
         sanitized.push_str("…(truncated)");
     }
     log::error!("[client] {sanitized}");
-}
-
-#[cfg(target_os = "macos")]
-fn reset_tcc_for_beta_restart() {
-    if !is_beta_build() {
-        log::info!("[updater] skipping TCC reset before stable restart");
-        return;
-    }
-
-    // Beta builds are currently ad-hoc signed. Their code hash changes across builds, so
-    // old TCC rows can leave System Settings checked while AXIsProcessTrusted() is false.
-    reset_tcc_service_for_restart("Accessibility", "beta ad-hoc identity refresh");
-    reset_tcc_service_for_restart("Microphone", "beta ad-hoc identity refresh");
-}
-
-#[cfg(target_os = "macos")]
-fn is_beta_build() -> bool {
-    env!("CARGO_PKG_VERSION").contains('-')
-}
-
-#[cfg(target_os = "macos")]
-fn reset_tcc_service_for_restart(service: &str, reason: &str) {
-    match std::process::Command::new("/usr/bin/tccutil")
-        .args(["reset", service, OPENLESS_BUNDLE_ID])
-        .status()
-    {
-        Ok(status) if status.success() => {
-            log::info!("[tcc] reset {service} before restart ({reason})");
-        }
-        Ok(status) => {
-            log::warn!("[tcc] reset {service} before restart ({reason}) exited with {status}");
-        }
-        Err(e) => {
-            log::warn!("[tcc] reset {service} before restart ({reason}) failed: {e}");
-        }
-    }
 }
 
 /// Writes logs to stderr and the isolated ~/Library/Logs/Voice Input Dev/openless.log.

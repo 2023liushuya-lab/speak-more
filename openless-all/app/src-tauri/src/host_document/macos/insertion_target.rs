@@ -9,6 +9,16 @@ pub(crate) enum DictationTarget {
     Focus(FocusTarget),
 }
 
+impl DictationTarget {
+    /// Existing observer state only: no focus query, document read or commit.
+    pub(crate) fn rejection_cause(&self) -> Option<&'static str> {
+        match self {
+            Self::Strict(target) => target.guard.rejection_cause(),
+            Self::Focus(target) => target.guard.rejection_cause(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FocusTarget {
     anchor: FocusAnchor,
