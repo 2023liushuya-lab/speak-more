@@ -305,6 +305,7 @@ pub use model_store::{
 pub use ports::PreparedTranscription;
 pub use ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,
+    CommitTargetCapture,
     DictationEngine, DirectoryResourceResolver, EditObservationAdapter, EditObservationSink,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,

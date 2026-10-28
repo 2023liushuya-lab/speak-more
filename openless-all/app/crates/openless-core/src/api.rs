@@ -25,7 +25,7 @@ use crate::events::{
     BackendEventKind, BackendEventPublisher, EventBus, EventReplay, EventSubscription,
 };
 use crate::ports::{
-    ActiveRecording, AudioConsumer, CaptureStartRequest, CapturedPcm, EditObservationSink,
+    ActiveRecording, AudioConsumer, CaptureStartRequest, CapturedPcm, CommitTargetCapture, EditObservationSink,
     EngineFailureStage, EngineProgress, EngineProgressSink, EngineStage, HostAction,
     HostContextAdapter, InsertOutcome, PendingAudioCapture, StopTargetCapture, TextInserter, TextInsertionSession,
     TextStreamChunk, TextStreamSink, TranscriptionSession,
@@ -158,11 +158,9 @@ impl Drop for StopRequestAbortGuard<'_> {
                 state.dictation_stop_claim = None;
                 return;
             }
-            if state.dictation.phase == DictationPhase::Inserting {
-                // An already posted native commit has its existing owner and
-                // cancellation barrier; dropping a waiter must not reset it.
-                return;
-            }
+            // While binding_in_progress is true even Inserting is pre-commit:
+            // no native final write has been posted and an abandoned caller
+            // must release preparation. Posted writes set it false first.
             true
         };
         if !owns_claim { return; }
@@ -8423,10 +8421,13 @@ impl OpenLessBackend {
         }));
         // Native capture is synchronous and may block briefly. Never hold the
         // state lock: cancellation must remain able to revoke this session.
+        let commit_target_capture = capture_final_target
+            .then(|| self.deps.text_inserter.commit_target_capture(session_id)).flatten();
         let stop_target = if capture_final_target {
             self.deps.text_inserter.capture_target_at_stop(session_id)
         } else { StopTargetCapture::KeepExisting };
-        abort_guard.rebound = !matches!(&stop_target, StopTargetCapture::KeepExisting);
+        abort_guard.rebound = !matches!(&stop_target, StopTargetCapture::KeepExisting)
+            || commit_target_capture.is_some();
         {
             let state = self.state.read().expect("backend state lock poisoned");
             ensure_active_session(&state, session_id)?;
@@ -8442,6 +8443,7 @@ impl OpenLessBackend {
             output_target,
             processing_deadline,
             stop_target,
+            commit_target_capture,
             early_stop,
             binding_in_progress,
         );
@@ -8512,6 +8514,7 @@ impl OpenLessBackend {
         output_target: Option<DictationOutputTarget>,
         processing_deadline: tokio::time::Instant,
         stop_target: StopTargetCapture,
+        mut commit_target_capture: Option<CommitTargetCapture>,
         early_stop: futures_util::future::BoxFuture<'static, Result<bool, BackendError>>,
         binding_in_progress: Arc<AtomicBool>,
     ) -> Result<DictationResult, BackendError> {
@@ -8644,10 +8647,12 @@ impl OpenLessBackend {
             changed.await;
         };
 
+        let mut prior_insertion_cleanup_error = None;
         if context.insertion.enabled && !matches!(&stop_target, StopTargetCapture::KeepExisting) {
             // Revocation of the old destination is unconditional. Failure to
             // bind the stop target is deferred until the transcript is safe.
             let old_cleanup = self.cancel_text_insertion(session_id).await;
+            prior_insertion_cleanup_error = old_cleanup.as_ref().err().cloned();
             {
                 let state = self.state.read().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;
@@ -8739,7 +8744,15 @@ impl OpenLessBackend {
             }
         }
 
-        binding_in_progress.store(false, Ordering::Release);
+        // Only hosts that paste once may defer their final destination. Other
+        // output modes and already-visible compositions keep their old contract.
+        if context.output_target != DictationOutputTarget::ForegroundApp
+            || context.insertion.streaming || context.insertion.composition_input
+            || context.polish.selection_input || context.polish.edit_plan_input
+        {
+            commit_target_capture = None;
+        }
+        binding_in_progress.store(commit_target_capture.is_some(), Ordering::Release);
         let progress = self.engine_progress_sink();
         let resources = self.voice_sessions.hold_resources(session_id)?;
         let finishing = self.deps.dictation_engine.finish(session_id, progress);
@@ -8941,12 +8954,30 @@ impl OpenLessBackend {
                 crate::output_cleaning::privacy_text_hash(&engine_result.polished_text),
                 engine_result.polish_failed,
             );
-            match self
-                .finish_text_insertion(session_id, engine_result.polished_text.clone())
-                .await
-            {
+            let insertion_result = async {
+                if let Some(capture) = commit_target_capture.take() {
+                    if let Some(error) = prior_insertion_cleanup_error.take() { return Err(error); }
+                    self.rebind_text_insertion_for_commit(session_id, &mut context, capture).await?;
+                }
+                // From this point ActiveTextInsertion owns the final native
+                // effect. No later focus sample can redirect this write.
+                binding_in_progress.store(false, Ordering::Release);
+                self.finish_text_insertion(session_id, engine_result.polished_text.clone()).await
+            }.await;
+            match insertion_result {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
+                    if error.code == BackendErrorCode::Cancelled
+                        || self.ensure_inserting_session(session_id).is_err()
+                    {
+                        if self.ensure_inserting_session(session_id).is_ok() {
+                            let _ = self.cancel_session_adapters(session_id).await;
+                            let _ = self.hide_dictation_feedback(session_id);
+                            self.reset_dictation_session(session_id);
+                        }
+                        self.cleanup_voice_activation_after_dictation(session_id).await;
+                        return Err(VoiceCaptureLifecycle::cancelled_error());
+                    }
                     self.mark_dictation_failed(session_id, &error);
                     self.persist_failed_dictation(
                         &context,
@@ -9074,7 +9105,7 @@ impl OpenLessBackend {
         }
         let preferences = self.get_preferences();
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let pipeline_mode = match context.pipeline_mode {
             crate::shared_types::PipelineMode::Traditional => "traditional",
             crate::shared_types::PipelineMode::Multimodal => "multimodal",
@@ -9201,7 +9232,7 @@ impl OpenLessBackend {
             }
         };
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let insert_status = match insert_outcome {
             Some(InsertOutcome::Inserted) => HistoryInsertStatus::Inserted,
             Some(InsertOutcome::PasteSent) => HistoryInsertStatus::PasteSent,
@@ -9290,7 +9321,7 @@ impl OpenLessBackend {
         }
         let preferences = self.get_preferences();
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let pipeline_mode = match context.pipeline_mode {
             crate::shared_types::PipelineMode::Traditional => "traditional",
             crate::shared_types::PipelineMode::Multimodal => "multimodal",
@@ -9413,6 +9444,110 @@ impl OpenLessBackend {
         )
     }
 
+    fn ensure_inserting_session(&self, session_id: SessionId) -> Result<(), BackendError> {
+        let state = self.state.read().expect("backend state lock poisoned");
+        ensure_active_session(&state, session_id)?;
+        if state.dictation.phase != DictationPhase::Inserting {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
+        }
+        Ok(())
+    }
+
+    async fn rebind_text_insertion_for_commit(
+        &self,
+        session_id: SessionId,
+        context: &mut Arc<DictationContext>,
+        capture: CommitTargetCapture,
+    ) -> Result<(), BackendError> {
+        self.ensure_inserting_session(session_id)?;
+        let resources = self.voice_sessions.hold_resources(session_id)?;
+        let previous = self
+            .text_insertions
+            .lock()
+            .expect("text insertion registry lock poisoned")
+            .get(&session_id)
+            .cloned();
+        if let Some(previous) = previous {
+            let initialized = previous.await;
+            self.ensure_inserting_session(session_id)?;
+            if initialized
+                .as_ref()
+                .is_ok_and(|insertion| insertion.has_written_text())
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "cannot retarget text that is already visible",
+                ));
+            }
+            let cleanup = self.cancel_text_insertion(session_id).await;
+            self.ensure_inserting_session(session_id)?;
+            // A failed begin produced no native resource. Its old target error
+            // must not prevent a valid current caret. Real cleanup errors do.
+            if initialized.is_ok() {
+                cleanup?;
+            }
+        }
+
+        // A failed current-target capture is not a delivery attempt to the
+        // old stop-time app. Preserve unknown attribution until capture succeeds.
+        *context = Arc::new(context.with_commit_front_app(None));
+        let captured = capture();
+        self.ensure_inserting_session(session_id)?;
+        let captured = captured?;
+        // Formatting has finished. Request only app metadata here, without
+        // collecting or sending new LLM context. Native input guards still
+        // retain their local baseline checks on the captured destination.
+        let host = captured.host_context.capture(false).await;
+        self.ensure_inserting_session(session_id)?;
+        let front_app = host.ok().and_then(|capture| capture.front_app);
+        *context = Arc::new(context.with_commit_front_app(front_app));
+        let insertion_context = Arc::clone(context);
+        let spawner = Arc::clone(&self.deps.task_spawner);
+        let preparing = Box::pin(async move {
+            if resources.cancel.is_cancelled() {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            let platform = captured
+                .inserter
+                .begin(session_id, Arc::clone(&insertion_context))
+                .await?;
+            if resources.cancel.is_cancelled() {
+                platform.cancel().await?;
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            Ok(ActiveTextInsertion::new(
+                session_id,
+                platform,
+                &insertion_context,
+                spawner,
+                resources,
+            ))
+        })
+            as futures_util::future::BoxFuture<
+                'static,
+                Result<Arc<ActiveTextInsertion>, BackendError>,
+            >;
+        let preparation = futures_util::FutureExt::shared(preparing);
+        {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            ensure_active_session(&state, session_id)?;
+            if state.dictation.phase != DictationPhase::Inserting {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            state.dictation_context = Some(Arc::clone(context));
+            // Register before polling begin so cancellation and an abandoned
+            // stop request own the same native cleanup and resource hold.
+            self.text_insertions
+                .lock()
+                .expect("text insertion registry lock poisoned")
+                .insert(session_id, preparation.clone());
+        }
+        let prepared = preparation.await;
+        self.ensure_inserting_session(session_id)?;
+        prepared?;
+        Ok(())
+    }
+
     async fn finish_text_insertion(
         &self,
         session_id: SessionId,
@@ -9482,7 +9617,7 @@ impl OpenLessBackend {
                     {
                         insertions.remove(&session_id);
                     }
-                    return Err(error);
+                    return if error.code == BackendErrorCode::Cancelled { Ok(()) } else { Err(error) };
                 }
             };
             let result = insertion.cancel().await;

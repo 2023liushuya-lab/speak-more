@@ -45,6 +45,12 @@ pub struct CapturedTextTarget {
     pub host_context: Arc<dyn HostContextAdapter>,
 }
 
+/// Deferred destination capture for hosts that paste once into the current input.
+/// Creating this action must not sample focus. Core invokes it only after
+/// recognition/polishing and old insertion cleanup have completed.
+pub type CommitTargetCapture =
+    Box<dyn FnOnce() -> Result<CapturedTextTarget, BackendError> + Send>;
+
 /// A synchronous stop-time snapshot. `Unavailable` revokes the old destination
 /// but must not discard the recording: final recognition is still recoverable.
 pub enum StopTargetCapture {
@@ -815,6 +821,12 @@ pub trait TextInserter: Send + Sync {
     /// any stop-time await. Other platforms retain their existing contract.
     fn capture_target_at_stop(&self, _session_id: SessionId) -> StopTargetCapture {
         StopTargetCapture::KeepExisting
+    }
+
+    /// Opt in to final-only foreground delivery at the current caret. Streaming,
+    /// composition, and selection-edit sessions retain their original target.
+    fn commit_target_capture(&self, _session_id: SessionId) -> Option<CommitTargetCapture> {
+        None
     }
 
     fn begin(

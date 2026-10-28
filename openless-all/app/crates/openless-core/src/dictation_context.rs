@@ -218,6 +218,9 @@ pub struct DictationContext {
     pub insertion: DictationInsertionContext,
     pub(crate) stop_cursor_context_enabled: bool,
     pub(crate) configured_macos_newline_mode: MacosNewlineMode,
+    /// Delivery attribution is independent of the context already sent to the LLM.
+    /// Some(None) means the final target had no app metadata, never reuse the old app.
+    pub(crate) delivery_front_app: Option<Option<String>>,
 }
 
 impl Default for DictationContext {
@@ -333,6 +336,7 @@ impl DictationContext {
         Self {
             stop_cursor_context_enabled: preferences.cursor_context_enabled,
             configured_macos_newline_mode: preferences.macos_newline_mode,
+            delivery_front_app: None,
             audio_source: options.audio_source,
             output_target: options.output_target,
             normal_archive_successful_recording: !single_prompt && preferences.record_audio_for_debug,
@@ -467,6 +471,23 @@ impl DictationContext {
         next.insertion.macos_newline_mode = crate::streaming_insert::resolve_macos_newline_mode(
             self.configured_macos_newline_mode, next.polish.front_app.as_deref());
         next
+    }
+
+    pub(crate) fn with_commit_front_app(&self, front_app: Option<String>) -> Self {
+        let mut next = self.clone();
+        next.insertion.macos_newline_mode = crate::streaming_insert::resolve_macos_newline_mode(
+            self.configured_macos_newline_mode,
+            front_app.as_deref(),
+        );
+        next.delivery_front_app = Some(front_app);
+        next
+    }
+
+    pub(crate) fn history_front_app(&self) -> Option<&str> {
+        match &self.delivery_front_app {
+            Some(app) => app.as_deref(),
+            None => self.polish.front_app.as_deref(),
+        }
     }
 
     pub fn with_output_target(&self, target: DictationOutputTarget) -> Self {

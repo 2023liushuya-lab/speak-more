@@ -15,8 +15,8 @@ use std::time::Instant;
 use futures_util::future::BoxFuture;
 use openless_core::{
     ActiveRecording, AudioConsumer as CoreAudioConsumer, AudioRecorder, AudioRecorderRouter,
-    BackendError, BackendErrorCode, CaptureStartRequest, CapturedTextTarget, DictationContext,
-    DictationEngine, EditObservationAdapter, EditObservationSink, ExternalAudioRecorder,
+    BackendError, BackendErrorCode, CaptureStartRequest, CapturedTextTarget, CommitTargetCapture,
+    DictationContext, DictationEngine, EditObservationAdapter, EditObservationSink, ExternalAudioRecorder,
     HostAction, HostActions, InsertOutcome, InsertWriteResult, PendingAudioCapture,
     RecordingArchive, RecordingProgressSink, SessionId, StopTargetCapture, TextInserter as CoreTextInserter,
     TextInsertionSession, TextPolisher, TextStreamChunk, TextStreamSink, TranscriptOutput,
@@ -4199,6 +4199,31 @@ impl CoreTextInserter for TauriTextInserter {
         }
     }
 
+    fn commit_target_capture(&self, session_id: SessionId) -> Option<CommitTargetCapture> {
+        #[cfg(target_os = "macos")]
+        {
+            // Constructing the hook only retains the factory. Observe focus once
+            // when Core is ready to commit, using the same guarded native capture
+            // as stop-time context capture, then freeze that destination.
+            let factory = self.clone();
+            Some(Box::new(move || {
+                match factory.capture_target_at_stop(session_id) {
+                    StopTargetCapture::Captured(target) => Ok(target),
+                    StopTargetCapture::Unavailable(error) => Err(error),
+                    StopTargetCapture::KeepExisting => Err(BackendError::new(
+                        BackendErrorCode::Internal,
+                        "macOS commit target capture did not return a destination",
+                    )),
+                }
+            }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = session_id;
+            None
+        }
+    }
+
     fn begin(
         &self,
         session_id: SessionId,
@@ -4242,8 +4267,9 @@ impl CoreTextInserter for TauriTextInserter {
                     insertion_preflight::validate_start(checks, rejection)?;
                 }
             }
-            // Retain this factory's frozen destination, including a stop-time
-            // replacement. Finalization validates it without recapturing focus.
+            // Start/stop captures serve admission and polishing context. Core may
+            // replace this factory once immediately before commit; finalization
+            // validates that frozen destination without recapturing focus.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
             #[cfg(target_os = "macos")]

@@ -11,6 +11,8 @@ Approved folded S ribbon + three voice bars. The AI-assisted transparent master 
 
 After submission, bars settle into a centered 64×3-point track that accumulates at recognition, cleanup and insertion milestones. The track represents workflow stages, not an exact provider percentage or ETA; only successful completion fills it. Preserve 35ms attack / 90ms release, immediate submit disable, pre-commit cancellation, focus-safe native window behavior, reduced motion, and readable error text above the shell. The geometry exporter at `openless-all/app/native-capsule/examples/visual-reference.rs` renders the actual painter's shapes for review without opening a microphone.
 
+录音和整理期间可以换应用、输入框或移动光标；文字准备好后，在实际回填前绑定当前输入位置一次，随后保持目标校验。整理上下文保留结束录音时的快照，不因最终输入位置变化追加读取或发送。
+
 ## First run
 A standalone four-step setup workspace owns the initial window: permissions, recognition, cleanup, shortcut/first-use instructions. It reuses the real service forms and saved channels. Permissions and local-model activation or provider checks gate progress. Users can defer setup and reopen it in Settings. No background download or chargeable validation happens just by opening the guide.
 
