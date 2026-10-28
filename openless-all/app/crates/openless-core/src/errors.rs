@@ -32,6 +32,8 @@ impl BackendError {
         match self.message.as_str() {
             "处理超过 30 秒，已停止；请复制已有文字或重试。" | "处理超过本次时限，已停止；请重试。" => "processingDeadlineExceeded",
             "Experimental transcription timed out" => "localAsrTimeout",
+            "Experimental chunk drain timed out" => "localAsrChunkDrainTimeout",
+            "Experimental native task timed out" => "localAsrNativeTaskTimeout",
             "Unable to load SenseVoice" => "localAsrLoadFailed",
             "Experimental model was unloaded; enable it again" => "localAsrUnloaded",
             "Experimental model is not enabled and ready" => "localAsrNotReady",

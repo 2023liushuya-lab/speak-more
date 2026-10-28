@@ -16,6 +16,10 @@ use parking_lot::Mutex;
 
 use crate::types::{InsertStatus, PasteShortcut};
 
+#[cfg(target_os = "macos")]
+#[path = "insertion_dispatch.rs"]
+mod macos_dispatch;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(750);
 
@@ -126,56 +130,30 @@ impl TextInserter {
         &self,
         text: &str,
         restore_clipboard_after_paste: bool,
-        _paste_shortcut: PasteShortcut,
+        paste_shortcut: PasteShortcut,
         target_current: impl Fn() -> bool,
     ) -> InsertStatus {
-        if !target_current() {
-            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "dictationTargetChanged", None, None);
-            return InsertStatus::Failed;
-        }
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        if !matches!(
-            crate::permissions::check_accessibility(),
-            crate::permissions::PermissionStatus::Granted
-        ) {
-            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "accessibilityDenied", None, None);
-            return InsertStatus::Failed;
-        }
-        if crate::unicode_keystroke::is_secure_input_enabled() {
-            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "secureInputActive", None, None);
-            return InsertStatus::Failed;
-        }
+        self.insert_guarded_with_diagnostics(text, restore_clipboard_after_paste,
+            paste_shortcut, target_current, None, None)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn insert_guarded_with_diagnostics(
+        &self,
+        text: &str,
+        restore_clipboard_after_paste: bool,
+        paste_shortcut: PasteShortcut,
+        target_current: impl Fn() -> bool,
+        session_id: Option<uuid::Uuid>,
+        target_bundle: Option<&str>,
+    ) -> InsertStatus {
         // issue #525: record the user's original clipboard first and restore it only after the
         // paste succeeds and the "restore clipboard" switch is on, so user-copied content is not
         // overwritten. macOS previously implemented no restore at all (the mechanism was
         // excluded by cfg), which made the settings switch a no-op on macOS — the clipboard was
         // left as the transcribed text regardless of the switch.
-        let restore_plan = match copy_to_clipboard_with_restore_plan(text) {
-            Ok(plan) => plan,
-            Err(err) => {
-                crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "clipboardWriteFailed", None, None);
-                log::error!("[insertion] clipboard write failed: {}", err);
-                return InsertStatus::Failed;
-            }
-        };
-        if let Err(err) = simulate_paste_with_target(target_current) {
-            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "pasteDispatchFailed", None, None);
-            log::warn!("[insertion] simulated paste failed: {}", err);
-            let (restore_id, original) = remember_pending_clipboard_restore_generation(
-                restore_plan.previous_text.clone(),
-                restore_plan.previous_generation,
-                restore_plan.generation,
-                true,
-            );
-            restore_clipboard_after_delay(restore_plan, original, restore_id, Duration::ZERO);
-            return InsertStatus::Failed;
-        }
-        if restore_clipboard_after_paste {
-            schedule_clipboard_restore(restore_plan);
-        }
-        insertion_success_status()
+        macos_dispatch::insert_guarded(text, restore_clipboard_after_paste, paste_shortcut,
+            target_current, session_id, target_bundle)
     }
 
     /// Android: cross-app input is handled by the dictation flow per user policy; generic

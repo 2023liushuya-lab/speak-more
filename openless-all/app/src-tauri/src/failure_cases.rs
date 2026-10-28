@@ -21,6 +21,7 @@ pub(crate) enum Phase {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum AppFamily {
+    Unknown,
     Codex,
     Terminal,
     TextEdit,
@@ -29,6 +30,7 @@ enum AppFamily {
 }
 fn app_family(bundle: Option<&str>) -> AppFamily {
     match bundle {
+        None => AppFamily::Unknown,
         Some("com.openai.codex") => AppFamily::Codex,
         Some("com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty") => {
             AppFamily::Terminal
@@ -75,9 +77,13 @@ fn reason_code(reason: &str) -> &'static str {
         "dictationCaptureApplicationUnavailable" => "capture_application_unavailable",
         "dictationCaptureFocusTimeout" => "capture_focus_timeout",
         "electronAccessibilityInitialized" => "electron_accessibility_initialized",
-        "electronAccessibilityInitializationFailed" => "electron_accessibility_initialization_failed",
+        "electronAccessibilityInitializationFailed" => {
+            "electron_accessibility_initialization_failed"
+        }
         "chromiumAccessibilityInitialized" => "chromium_accessibility_initialized",
-        "chromiumAccessibilityInitializationFailed" => "chromium_accessibility_initialization_failed",
+        "chromiumAccessibilityInitializationFailed" => {
+            "chromium_accessibility_initialization_failed"
+        }
         "chromiumAccessibilityAlreadyEnabled" => "chromium_accessibility_already_enabled",
         "dictationTargetProcessChanged" => "process_changed",
         "dictationTargetTextChanged" => "document_changed",
@@ -96,6 +102,8 @@ fn reason_code(reason: &str) -> &'static str {
         "PermissionDenied" => "permission_denied",
         "processingDeadlineExceeded" => "processing_deadline_exceeded",
         "localAsrTimeout" => "local_asr_timeout",
+        "localAsrChunkDrainTimeout" => "local_asr_chunk_drain_timeout",
+        "localAsrNativeTaskTimeout" => "local_asr_native_task_timeout",
         "localAsrLoadFailed" => "local_asr_load_failed",
         "localAsrUnloaded" => "local_asr_unloaded",
         "localAsrNotReady" => "local_asr_not_ready",
@@ -228,6 +236,17 @@ pub(crate) fn record_pipeline(
     case.recording_ms = Some(recording_ms);
     case.recording_ready = Some(ready);
     enqueue(case);
+}
+pub(crate) fn pipeline_failure_stage(phase: Option<openless_core::DictationPhase>) -> &'static str {
+    use openless_core::DictationPhase;
+    match phase {
+        Some(DictationPhase::Starting) => "starting",
+        Some(DictationPhase::Recording) => "recording",
+        Some(DictationPhase::Transcribing) => "transcribing",
+        Some(DictationPhase::Polishing) => "polishing",
+        Some(DictationPhase::Inserting) => "inserting",
+        _ => "unknown",
+    }
 }
 fn enqueue(case: Case) {
     let sender = QUEUE.get_or_init(|| {

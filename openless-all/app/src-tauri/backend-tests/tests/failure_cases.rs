@@ -33,6 +33,13 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
         120_000,
         true,
     );
+    failure_cases::record_pipeline(
+        "Platform",
+        Some(session),
+        failure_cases::pipeline_failure_stage(Some(openless_core::DictationPhase::Inserting)),
+        67_365,
+        true,
+    );
     let path = directory.path().join("failure-cases.jsonl");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -41,7 +48,7 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        if events.len() == 3 {
+        if events.len() == 4 {
             assert_eq!(events[0]["reason"], "provider_failure");
             assert_eq!(events[0]["session_id"], session.to_string());
             assert_eq!(events[1]["native_error"], -25207);
@@ -49,6 +56,13 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
             assert_eq!(events[2]["failure_stage"], "transcribing");
             assert_eq!(events[2]["recording_ms"], 120_000);
             assert_eq!(events[2]["recording_ready"], true);
+            assert_eq!(
+                events[2]["target_app"], "unknown",
+                "a pipeline event without a frozen application identity must not claim another app"
+            );
+            assert_eq!(events[3]["failure_stage"], "inserting");
+            assert_eq!(events[3]["session_id"], session.to_string());
+            assert_eq!(events[3]["target_app"], "unknown");
             break;
         }
         assert!(

@@ -195,7 +195,7 @@ impl ExperimentalNativeRuntime {
                 .await
                 .map_err(|_| {
                     timeout_cancelled.store(true, Ordering::Release);
-                    failure("Experimental transcription timed out")
+                    failure("Experimental native task timed out")
                 })?
                 .map_err(failure)?
         })

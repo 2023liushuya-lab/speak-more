@@ -4938,9 +4938,10 @@ impl TauriTextInsertionSession {
                     || observe_edits && backend.lock().as_ref().and_then(|weak| weak.upgrade())
                         .is_some_and(|backend| backend.get_preferences().vocabulary_learning_enabled),
                     || crate::host_document::apply_dictation_target(&target, &text, |still_current| {
-                        crate::insertion::TextInserter::new().insert_guarded(
+                        crate::insertion::TextInserter::new().insert_guarded_with_diagnostics(
                             &text, restore, shortcut,
                             || !cancelled.load(Ordering::Acquire) && still_current(),
+                            Some(session_id.as_uuid()), target_bundle.as_deref(),
                         )
                     }),
                 )

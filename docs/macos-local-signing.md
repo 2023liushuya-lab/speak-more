@@ -4,7 +4,7 @@
 
 ## 当前状态与授权边界
 
-- 仓库只准备了流程代码；没有因此创建或导入证书、生成私钥、签名、安装或重启应用。
+- 仓库脚本只消费明确指定的现有身份，不创建或导入证书、不生成私钥、不安装或重启应用。实际执行状态另记在本机工作目录，本文不代表用户当前的钥匙串库存。
 - **创建一个专用于 Speak More 的本地私钥和自签代码签名证书，需要用户明确同意。** 脚本不创建身份、不扫描 Keychain、不选择“第一个可用证书”。若用户选择免费 Apple Account / Xcode Personal Team，也应由用户本人登录并授权 Xcode 管理开发证书。
 - 本地自签不需要购买开发者会员。Apple 将它定位为内部开发测试；它不等于 Apple Development，也不等于 Developer ID，不应作为正式发行签名宣传。
 - 不把自签证书自动设成可信根，不使用“Always Trust”，不修改 trust、TCC、Keychain 条目 ACL、quarantine 或 Gatekeeper 设置，不自动处理密码或 Touch ID。

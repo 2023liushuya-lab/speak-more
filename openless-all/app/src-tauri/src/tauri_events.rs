@@ -214,13 +214,7 @@ async fn forward_legacy_event(
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
             if snapshot.phase == DictationPhase::Failed {
-                let stage = match snapshot.failure_stage {
-                    Some(DictationPhase::Starting) => "starting",
-                    Some(DictationPhase::Recording) => "recording",
-                    Some(DictationPhase::Transcribing) => "transcribing",
-                    Some(DictationPhase::Polishing) => "polishing",
-                    _ => "unknown",
-                };
+                let stage = crate::failure_cases::pipeline_failure_stage(snapshot.failure_stage);
                 crate::failure_cases::record_pipeline(
                     snapshot.failure_reason.as_deref().or(snapshot.message.as_deref()).unwrap_or("pipelineFailed"),
                     snapshot.session_id.map(|id| id.as_uuid()), stage, snapshot.elapsed_ms, snapshot.recording_ready);
