@@ -10073,7 +10073,7 @@ mod tests {
     #[test]
     fn vocabulary_learning_settings_migrate_normalize_and_roundtrip() {
         let old: UserPreferences = serde_json::from_str("{}").unwrap();
-        assert!(!old.vocabulary_learning_enabled);
+        assert!(old.vocabulary_learning_enabled);
         assert_eq!(old.vocabulary_learning_settings, Default::default());
         let prefs: UserPreferences = serde_json::from_value(serde_json::json!({
             "vocabularyLearningSettings": {
@@ -10097,6 +10097,7 @@ mod tests {
         let (backend, _) = backend();
         let mut prefs = backend.get_preferences();
         prefs.vocabulary_learning_enabled = true;
+        prefs.vocabulary_learning_settings.auto_add = false;
         prefs.vocabulary_learning_settings.observation_seconds = 20;
         prefs.vocabulary_learning_settings.suggestion_seconds = 30;
         prefs.vocabulary_learning_settings.max_phrase_chars = 16;
@@ -10200,6 +10201,9 @@ mod tests {
     #[test]
     fn observed_spelling_correction_saves_only_the_complete_confirmed_word() {
         let (backend, _) = backend();
+        let mut preferences = backend.get_preferences();
+        preferences.vocabulary_learning_settings.auto_add = false;
+        backend.set_preferences(preferences).unwrap();
         let sink = CoreEditObservationSink {
             session_id: SessionId::new(),
             vocabulary: Arc::clone(&backend.vocabulary),
@@ -10255,6 +10259,9 @@ mod tests {
     #[test]
     fn vocabulary_learning_explicit_collection_is_confirmed_and_idempotent() {
         let (backend, _) = backend();
+        let mut preferences = backend.get_preferences();
+        preferences.vocabulary_learning_enabled = false;
+        backend.set_preferences(preferences).unwrap();
         assert!(!backend.get_preferences().vocabulary_learning_enabled);
         let word = backend
             .add_learned_vocabulary(" Codex ".into())
@@ -14246,6 +14253,7 @@ mod tests {
         .unwrap();
         let mut preferences = backend.get_preferences();
         preferences.vocabulary_learning_enabled = true;
+        preferences.vocabulary_learning_settings.auto_add = false;
         preferences.cursor_context_enabled = false;
         assert!(
             !preferences.cursor_context_enabled,

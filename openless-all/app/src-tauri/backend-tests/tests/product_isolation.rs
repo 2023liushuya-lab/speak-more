@@ -9,8 +9,10 @@ fn automatic_learning_toggle_persists_through_native_store_and_restart() {
     let store = openless_core::PreferencesStore::open(&path).unwrap();
     store.bind_host_projection(product_isolation::project_preferences).unwrap();
     let mut prefs = store.get();
-    prefs.vocabulary_learning_enabled = true;
-    prefs.vocabulary_learning_settings.auto_add = true;
+    assert!(prefs.vocabulary_learning_enabled);
+    assert!(prefs.vocabulary_learning_settings.auto_add);
+    #[cfg(target_os = "macos")]
+    assert_eq!(prefs.dictation_hotkey.primary, "Fn");
     store.set(prefs).unwrap();
     let reopened = openless_core::PreferencesStore::open(&path).unwrap();
     reopened.bind_host_projection(product_isolation::project_preferences).unwrap();
@@ -18,8 +20,17 @@ fn automatic_learning_toggle_persists_through_native_store_and_restart() {
     assert!(reopened.get().vocabulary_learning_settings.auto_add);
     let mut prefs = reopened.get();
     prefs.vocabulary_learning_enabled = false;
+    prefs.vocabulary_learning_settings.auto_add = false;
+    prefs.dictation_hotkey = openless_core::shared_types::ShortcutBinding {
+        primary: "D".into(), modifiers: vec!["cmd".into(), "shift".into()],
+    };
+    let custom = prefs.dictation_hotkey.clone();
     reopened.set(prefs).unwrap();
-    assert!(!reopened.get().vocabulary_learning_enabled);
+    let restored = openless_core::PreferencesStore::open(&path).unwrap();
+    restored.bind_host_projection(product_isolation::project_preferences).unwrap();
+    assert!(!restored.get().vocabulary_learning_enabled);
+    assert!(!restored.get().vocabulary_learning_settings.auto_add);
+    assert_eq!(restored.get().dictation_hotkey, custom);
 }
 
 #[test]

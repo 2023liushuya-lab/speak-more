@@ -168,6 +168,20 @@ export function Vocab() {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMessage(current.length ? '词典已下载' : '词典为空，已下载空 TXT 文件');
     });
+  const downloadTemplate = () =>
+    run(async () => {
+      if (isTauriNow()) {
+        if (await exportVocabularyTemplate()) setMessage('模板已下载');
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = '/templates/词典模板.txt';
+      link.download = 'Speak-More-词典模板.txt';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setMessage('模板已下载');
+    });
   return (
     <section className="sm-content-page sm-vocab-page" style={{ minHeight: 0 }}>
       <PageHeader
@@ -182,8 +196,21 @@ export function Vocab() {
             >
               下载词典
             </Btn>
-            <Btn icon="upload" disabled={busy || loading || loadError} onClick={choose}>
+            <Btn
+              icon="upload"
+              title="UTF-8 TXT，每行一个词，文件不超过 2 MB。"
+              disabled={busy || loading || loadError}
+              onClick={choose}
+            >
               导入词典
+            </Btn>
+            <Btn
+              icon="download"
+              title="下载 TXT 模板，按每行一个词填写。"
+              disabled={busy}
+              onClick={() => void downloadTemplate()}
+            >
+              下载模板
             </Btn>
           </>
         }
@@ -198,27 +225,6 @@ export function Vocab() {
           event.currentTarget.value = '';
         }}
       />
-      <details className="sm-import-help">
-        <summary>导入格式与模板</summary>
-        <p>
-          使用 UTF-8 编码的 .txt 文件，每行一个词。支持中英文，空行和重复词会自动跳过；单词条最多
-          100 字，文件不超过 2 MB。
-        </p>
-        <a
-          href="/templates/词典模板.txt"
-          download="Speak-More-词典模板.txt"
-          onClick={(event) => {
-            if (isTauriNow()) {
-              event.preventDefault();
-              void run(async () => {
-                if (await exportVocabularyTemplate()) setMessage('模板已下载');
-              });
-            }
-          }}
-        >
-          下载词典模板 ↓
-        </a>
-      </details>
       <form
         onSubmit={(event) => {
           event.preventDefault();
