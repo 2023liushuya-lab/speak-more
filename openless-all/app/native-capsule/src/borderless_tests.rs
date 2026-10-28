@@ -61,6 +61,192 @@ fn sample_frame() -> Frame {
     }
 }
 #[test]
+fn transparent_host_margin_and_rounded_corners_do_not_own_mouse_clicks() {
+    let ctx = egui::Context::default();
+    let mut capsule = BorderlessCapsule::default();
+    let frame = sample_frame();
+    openless_capsule::run_pass(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+            ..Default::default()
+        },
+        |ui| {
+            capsule.show(ui, &frame, false, true);
+        },
+    );
+    let passes = |point| {
+        crate::pointer_region::mouse_passthrough(&frame, Some(point), capsule.pointer_region())
+    };
+    assert!(
+        !passes(pos2(230.0, 120.0)),
+        "visible shell accepts the original OS click"
+    );
+    assert!(
+        passes(pos2(20.0, 20.0)),
+        "transparent window margin lets the lower app receive the click"
+    );
+    assert!(
+        passes(pos2(178.0, 97.0)),
+        "a rounded corner is transparent even inside the shell bounding box"
+    );
+    assert!(
+        passes(pos2(290.0, 120.0)),
+        "collapsed shell must not claim the maximum expanded area"
+    );
+}
+#[test]
+fn polled_hover_expands_without_window_events_and_never_synthesizes_a_click() {
+    let ctx = egui::Context::default();
+    let mut capsule = BorderlessCapsule::default();
+    let frame = sample_frame();
+    let mut input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+        ..Default::default()
+    };
+    crate::pointer_region::refresh_hover(&mut input, Some(pos2(230.0, 120.0)));
+    let mut action = CapsuleAction::None;
+    openless_capsule::run_pass(&ctx, input, |ui| {
+        action = capsule.show(ui, &frame, false, true);
+    });
+    assert_eq!(
+        action,
+        CapsuleAction::None,
+        "observing a pointer must never create a button press"
+    );
+    assert_eq!(
+        capsule.pointer_region().unwrap().rect.width(),
+        164.0,
+        "hover still works while AppKit is passing real events through"
+    );
+    let mut outside = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+        ..Default::default()
+    };
+    crate::pointer_region::refresh_hover(&mut outside, None);
+    openless_capsule::run_pass(&ctx, outside, |ui| {
+        capsule.show(ui, &frame, false, true);
+    });
+    assert_eq!(
+        capsule.pointer_region().unwrap().rect.width(),
+        104.0,
+        "moving away clears stale hover even without a real MouseExited event"
+    );
+}
+#[test]
+fn polled_pointer_only_expands_from_the_current_visible_rounded_shell() {
+    for reduced in [false, true] {
+        for outside in [pos2(286.0, 120.0), pos2(178.0, 97.0)] {
+            let ctx = egui::Context::default();
+            let mut capsule = BorderlessCapsule::default();
+            let frame = sample_frame();
+            let mut time = 0.0;
+            let mut render = |point, capsule: &mut BorderlessCapsule| {
+                time += 0.016;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                crate::pointer_region::refresh_hover(&mut input, point);
+                openless_capsule::run_pass(&ctx, input, |ui| {
+                    assert_eq!(
+                        capsule.show(ui, &frame, false, reduced),
+                        CapsuleAction::None
+                    );
+                });
+            };
+            render(None, &mut capsule);
+            for _ in 0..64 {
+                render(Some(outside), &mut capsule);
+                assert_eq!(capsule.pointer_region().unwrap().rect.width(), 104.0,
+                    "hovering transparent margin or rounded corner must never expand into the lower app's click area");
+                assert!(crate::pointer_region::mouse_passthrough(
+                    &frame,
+                    Some(outside),
+                    capsule.pointer_region()
+                ));
+            }
+            for _ in 0..64 {
+                render(Some(pos2(230.0, 120.0)), &mut capsule);
+            }
+            assert!(
+                capsule.pointer_region().unwrap().rect.width() > 163.9,
+                "entering the visible shell still expands the controls"
+            );
+            for _ in 0..64 {
+                render(Some(pos2(314.0, 120.0)), &mut capsule);
+            }
+            assert!(capsule.pointer_region().unwrap().rect.width() < 104.1,
+                "leaving the visible expanded shell collapses it even inside the old hover rectangle");
+        }
+    }
+}
+#[test]
+fn native_mouse_ownership_follows_the_shell_during_expansion_and_terminal_states() {
+    let ctx = egui::Context::default();
+    let mut capsule = BorderlessCapsule::default();
+    let frame = sample_frame();
+    let input = |time, hover| egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+        time: Some(time),
+        events: if hover {
+            vec![egui::Event::PointerMoved(pos2(230.0, 120.0))]
+        } else {
+            vec![]
+        },
+        ..Default::default()
+    };
+    openless_capsule::run_pass(&ctx, input(0.0, false), |ui| {
+        capsule.show(ui, &frame, false, false);
+    });
+    openless_capsule::run_pass(&ctx, input(0.016, true), |ui| {
+        capsule.show(ui, &frame, false, false);
+    });
+    assert!(!crate::pointer_region::mouse_passthrough(
+        &frame,
+        Some(pos2(284.0, 120.0)),
+        capsule.pointer_region()
+    ));
+    assert!(
+        crate::pointer_region::mouse_passthrough(
+            &frame,
+            Some(pos2(286.0, 120.0)),
+            capsule.pointer_region()
+        ),
+        "future expanded width does not intercept clicks before it is painted"
+    );
+    openless_capsule::run_pass(&ctx, input(0.032, true), |ui| {
+        capsule.show(ui, &frame, false, true);
+    });
+    assert!(
+        !crate::pointer_region::mouse_passthrough(
+            &frame,
+            Some(pos2(311.0, 120.0)),
+            capsule.pointer_region()
+        ),
+        "newly visible expanded edge accepts the OS event"
+    );
+    for state in 0..3 {
+        let mut inactive = frame.clone();
+        match state {
+            0 => inactive.interactive = false,
+            1 => inactive.leaving = true,
+            _ => inactive.state.selection_polish = true,
+        }
+        assert!(crate::pointer_region::mouse_passthrough(
+            &inactive,
+            Some(pos2(230.0, 120.0)),
+            capsule.pointer_region()
+        ));
+    }
+    assert!(crate::pointer_region::mouse_passthrough(
+        &frame,
+        None,
+        capsule.pointer_region()
+    ));
+}
+#[test]
 fn compact_renderer_draws_flat_shell_and_finishes_only_once() {
     let ctx = egui::Context::default();
     let mut capsule = BorderlessCapsule::default();
@@ -87,7 +273,7 @@ fn compact_renderer_draws_flat_shell_and_finishes_only_once() {
     }));
     openless_capsule::run_pass(
         &ctx,
-        input(vec![egui::Event::PointerMoved(pos2(290.0, 120.0))]),
+        input(vec![egui::Event::PointerMoved(pos2(230.0, 120.0))]),
         |ui| {
             capsule.show(ui, &frame, false, true);
         },
@@ -187,12 +373,13 @@ fn actual_renderer_hides_cancel_and_rejects_both_click_targets_during_commit() {
             ],
             ..Default::default()
         };
-        // egui registers hit rectangles on its first layout pass.
+        // Enter the currently visible shell to reveal controls, while egui
+        // registers their hit rectangles on its first layout pass.
         openless_capsule::run_pass(
             &ctx,
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
-                events: vec![egui::Event::PointerMoved(pos2(x, 120.0))],
+                events: vec![egui::Event::PointerMoved(pos2(230.0, 120.0))],
                 ..Default::default()
             },
             |ui| {

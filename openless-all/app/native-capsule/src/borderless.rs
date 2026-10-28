@@ -63,8 +63,14 @@ fn processing_progress(phase: &str) -> f32 {
 const COMPACT_WIDTH: f32 = 104.0;
 const EXPANDED_WIDTH: f32 = 164.0;
 const SHELL_HEIGHT: f32 = 46.0;
+fn shell_region(center: egui::Pos2, width: f32) -> crate::pointer_region::PointerRegion {
+    crate::pointer_region::PointerRegion {
+        rect: Rect::from_center_size(center, vec2(width, SHELL_HEIGHT)),
+        radius: 23.0,
+    }
+}
 fn paint_shell(painter: &egui::Painter, center: egui::Pos2, width: f32, opacity: f32) {
-    let rect = Rect::from_center_size(center, vec2(width, SHELL_HEIGHT));
+    let rect = shell_region(center, width).rect;
     painter.rect_filled(
         rect.translate(vec2(0.0, 1.0)).expand(1.0),
         24.0,
@@ -96,8 +102,13 @@ pub struct BorderlessCapsule {
     progress: f32,
     confirm_sent: bool,
     cancel_sent: bool,
+    pointer_region: Option<crate::pointer_region::PointerRegion>,
 }
 impl BorderlessCapsule {
+    pub fn pointer_region(&self) -> Option<crate::pointer_region::PointerRegion> {
+        self.pointer_region
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -160,9 +171,16 @@ impl BorderlessCapsule {
             .last_time
             .map_or(0.016, |before| ((now - before) as f32).clamp(0.0, 0.05));
         self.last_time = Some(now);
-        let hovering = ui.input(|i| i.pointer.hover_pos()).is_some_and(|point| {
-            Rect::from_center_size(center, vec2(EXPANDED_WIDTH + 8.0, 52.0)).contains(point)
-        });
+        // Hover may be sampled even where AppKit is passing events through.
+        // Only the shell already visible before this animation step can open
+        // controls; a transparent future expansion area belongs to the app below.
+        let current_shell = shell_region(
+            center,
+            COMPACT_WIDTH + (EXPANDED_WIDTH - COMPACT_WIDTH) * self.controls_mix,
+        );
+        let hovering = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|point| current_shell.contains(point));
         self.controls_mix = approach(
             self.controls_mix,
             if frame.interactive && (hovering || self.controls_focused) {
@@ -175,6 +193,7 @@ impl BorderlessCapsule {
         );
         self.controls_focused = false;
         let width = COMPACT_WIDTH + (EXPANDED_WIDTH - COMPACT_WIDTH) * self.controls_mix;
+        self.pointer_region = (opacity > 0.0).then_some(shell_region(center, width));
         let (cancel, confirm) = targets(center, width);
         let pointer_ready = self.controls_mix >= 0.95;
         paint_shell(ui.painter(), center, width, opacity);

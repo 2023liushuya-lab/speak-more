@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 mod borderless;
 mod platform;
+mod pointer_region;
 
 struct CapsuleApp {
     incoming: mpsc::Receiver<Option<HostMessage>>,
@@ -22,9 +23,32 @@ struct CapsuleApp {
     capsule: DefaultCapsule,
     borderless: borderless::BorderlessCapsule,
     reduce_motion: bool,
+    #[cfg(target_os = "macos")]
+    mouse_passthrough: Option<bool>,
+}
+
+#[cfg(target_os = "macos")]
+impl CapsuleApp {
+    fn sync_pointer_region(&mut self, point: Option<egui::Pos2>) {
+        let passthrough = self.frame.as_ref().is_none_or(|frame| {
+            pointer_region::mouse_passthrough(frame, point, self.borderless.pointer_region())
+        });
+        if self.mouse_passthrough != Some(passthrough)
+            && self.window.set_cursor_hittest(!passthrough).is_ok()
+        {
+            self.mouse_passthrough = Some(passthrough);
+        }
+    }
 }
 
 impl eframe::App for CapsuleApp {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let point = platform::pointer_position(&self.window, ctx);
+        self.sync_pointer_region(point);
+        pointer_region::refresh_hover(raw_input, point);
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
@@ -47,6 +71,7 @@ impl eframe::App for CapsuleApp {
                     if let Some(bounds) = frame.bounds {
                         platform::place(&self.window, bounds);
                     }
+                    #[cfg(not(target_os = "macos"))]
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
                             !frame.interactive || frame.leaving || frame.state.selection_polish,
@@ -67,6 +92,11 @@ impl eframe::App for CapsuleApp {
         let Some(frame) = &self.frame else {
             return;
         };
+        // MouseExited is unavailable during native passthrough. Poll even when
+        // reduced motion has otherwise stopped the renderer's animation timer.
+        #[cfg(target_os = "macos")]
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
         let dark = match frame.theme {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
@@ -95,6 +125,8 @@ impl eframe::App for CapsuleApp {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
+        #[cfg(target_os = "macos")]
+        self.sync_pointer_region(platform::pointer_position(&self.window, ui.ctx()));
     }
 }
 
@@ -324,6 +356,8 @@ fn main() -> eframe::Result<()> {
                 capsule: DefaultCapsule::default(),
                 borderless: borderless::BorderlessCapsule::default(),
                 reduce_motion: platform::reduce_motion(),
+                #[cfg(target_os = "macos")]
+                mouse_passthrough: None,
             }))
         }),
     )

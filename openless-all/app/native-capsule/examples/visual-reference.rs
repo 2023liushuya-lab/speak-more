@@ -1,6 +1,8 @@
 //! Export the real painter's geometry for visual review, without a window or microphone.
 #[path = "../src/borderless.rs"]
 mod borderless;
+#[path = "../src/pointer_region.rs"]
+mod pointer_region;
 use eframe::egui::{self, vec2, Color32, Rect, Shape};
 use openless_capsule::{CapsulePopupState, Frame};
 fn color(c: Color32) -> String {
