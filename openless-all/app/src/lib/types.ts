@@ -572,6 +572,7 @@ export interface UserPreferences {
   cursorContextEnabled: boolean;
   vocabularyLearningEnabled: boolean;
   vocabularyLearningSettings: {
+    autoAdd?: boolean;
     observationSeconds: number;
     suggestionSeconds: number;
     maxPhraseChars: number;

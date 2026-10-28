@@ -50,7 +50,9 @@ pub(crate) fn project_preferences(preferences: &mut openless_core::shared_types:
     preferences.record_audio_for_debug = false;
     preferences.stable_transcription_enabled = false;
     preferences.low_latency_dictation_enabled = false;
-    preferences.vocabulary_learning_enabled = false;
+    // The product now exposes automatic word learning. Legacy hidden/manual
+    // learning remains disabled unless the user explicitly selects auto-add.
+    preferences.vocabulary_learning_enabled &= preferences.vocabulary_learning_settings.auto_add;
     preferences.streaming_insert = false;
     preferences.capsule_transcript_enabled = false;
     preferences.show_capsule = true;
@@ -109,5 +111,19 @@ mod tests {
             super::require_cloud_sync().unwrap_err().code,
             openless_core::BackendErrorCode::Unsupported
         );
+    }
+
+    #[test]
+    fn explicit_automatic_word_learning_survives_product_projection() {
+        let mut prefs = openless_core::shared_types::UserPreferences::default();
+        assert!(!prefs.vocabulary_learning_enabled);
+        prefs.vocabulary_learning_enabled = true;
+        prefs.vocabulary_learning_settings.auto_add = true;
+        super::project_preferences(&mut prefs);
+        assert!(prefs.vocabulary_learning_enabled);
+        assert!(prefs.vocabulary_learning_settings.auto_add);
+        prefs.vocabulary_learning_enabled = false;
+        super::project_preferences(&mut prefs);
+        assert!(!prefs.vocabulary_learning_enabled);
     }
 }

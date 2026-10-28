@@ -193,6 +193,32 @@ export function ProductSettings({
         <p className="sm-note">
           开启后，仅将必要的局部上下文提供给文字整理服务；安全输入框始终排除。
         </p>
+        <label className="sm-row">
+          自动学习改词
+          <input
+            type="checkbox"
+            checked={
+              !!prefs?.vocabularyLearningEnabled && !!prefs?.vocabularyLearningSettings?.autoAdd
+            }
+            disabled={!prefs || pending}
+            onChange={(e) => {
+              const enabled = e.target.checked;
+              void perform(() =>
+                updatePrefs((current) => ({
+                  ...current,
+                  vocabularyLearningEnabled: enabled,
+                  vocabularyLearningSettings: {
+                    ...current.vocabularyLearningSettings,
+                    autoAdd: enabled,
+                  },
+                })),
+              );
+            }}
+          />
+        </label>
+        <p className="sm-note">
+          成功回填后，短暂观察本次文字的修改；可确认的词语修正自动加入个人词典，可在词典中删除。整句改写、数字变化及检测到敏感标记的内容不自动学习；终端和安全输入框不观察。
+        </p>
         <div className="sm-row">
           <span>麦克风权限 · {mic === 'granted' ? '已授权' : (mic ?? '检查中')}</span>
           <button

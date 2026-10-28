@@ -2672,6 +2672,10 @@ struct HistoryProviderAttribution {
 }
 
 struct CoreEditObservationSink {
+    session_id: SessionId,
+    vocabulary: Arc<DictionaryStore>,
+    vocabulary_revision: Arc<AtomicU64>,
+    settings_write_gate: Arc<Mutex<()>>,
     settings: crate::shared_types::VocabularyLearningSettings,
     expected_generation: u64,
     generation: Arc<AtomicU64>,
@@ -2681,6 +2685,10 @@ struct CoreEditObservationSink {
 }
 
 impl EditObservationSink for CoreEditObservationSink {
+    fn session_id(&self) -> Option<SessionId> {
+        Some(self.session_id)
+    }
+
     fn observation_duration(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.settings.observation_seconds as u64)
     }
@@ -2692,16 +2700,56 @@ impl EditObservationSink for CoreEditObservationSink {
         if self.generation.load(Ordering::Acquire) != self.expected_generation {
             return false;
         }
+        if crate::host_document::learning_contains_sensitive_context(&edit) {
+            return false;
+        }
         let rules = crate::host_document::learned_rules_with_max_chars(
             &edit,
             self.settings.max_phrase_chars as usize,
         );
+        let single_word_change = rules.len() == 1;
         let mut published = false;
         for rule in rules {
             // Validate the recovered word, not a lone changed character (or
             // an empty spelling insertion). Reject words absent from this insertion.
             if !self.typed_text.contains(&rule.pattern) {
                 log::debug!("observed vocabulary candidate outside inserted text");
+                continue;
+            }
+            if self.settings.auto_add
+                && single_word_change
+                && crate::host_document::automatic_learning_is_safe(&edit, &rule)
+            {
+                // Serialize auto-save with opt-out/settings changes, and recheck
+                // the stale-session barrier immediately before persistence.
+                let _settings = self
+                    .settings_write_gate
+                    .lock()
+                    .expect("settings write gate poisoned");
+                if self.generation.load(Ordering::Acquire) != self.expected_generation {
+                    return published;
+                }
+                match self
+                    .vocabulary
+                    .add_if_absent(rule.replacement, Some(LEARNED_VOCAB_NOTE.to_owned()))
+                {
+                    Ok(added) => {
+                        published = true;
+                        if added.is_some() {
+                            let revision =
+                                self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
+                            self.events.publish(
+                                None,
+                                BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
+                            );
+                        }
+                    }
+                    Err(_) => log::warn!("automatic vocabulary persistence failed"),
+                }
+                continue;
+            }
+            if self.settings.auto_add {
+                // Ambiguous rewrites are not collected or silently converted into rules.
                 continue;
             }
             match queue_pending_correction_state(
@@ -7561,6 +7609,10 @@ impl OpenLessBackend {
         }
         let expected_generation = self.edit_observation_generation.load(Ordering::Acquire);
         let sink = Arc::new(CoreEditObservationSink {
+            session_id,
+            vocabulary: Arc::clone(&self.vocabulary),
+            vocabulary_revision: Arc::clone(&self.vocabulary_revision),
+            settings_write_gate: Arc::clone(&self.settings_write_gate),
             settings: self
                 .get_preferences()
                 .vocabulary_learning_settings
@@ -9895,6 +9947,10 @@ mod tests {
             )
             .unwrap();
         let sink = CoreEditObservationSink {
+            session_id: SessionId::new(),
+            vocabulary: Arc::clone(&backend.vocabulary),
+            vocabulary_revision: Arc::clone(&backend.vocabulary_revision),
+            settings_write_gate: Arc::clone(&backend.settings_write_gate),
             settings: backend.get_preferences().vocabulary_learning_settings,
             expected_generation: backend.edit_observation_generation.load(Ordering::Acquire),
             generation: Arc::clone(&backend.edit_observation_generation),
@@ -9940,9 +9996,54 @@ mod tests {
     }
 
     #[test]
+    fn auto_learning_adds_correct_word_once_and_rejects_stale_edits() {
+        let (backend, _) = backend();
+        let mut prefs = backend.get_preferences();
+        prefs.vocabulary_learning_enabled = true;
+        prefs.vocabulary_learning_settings = serde_json::from_value(serde_json::json!({"autoAdd":true})).unwrap();
+        backend.update_settings(prefs, crate::SettingsUpdateOptions::STRICT, &crate::NoopSettingsRuntime).unwrap();
+        let sink = CoreEditObservationSink {
+            session_id: SessionId::new(),
+            vocabulary: Arc::clone(&backend.vocabulary),
+            vocabulary_revision: Arc::clone(&backend.vocabulary_revision),
+            settings_write_gate: Arc::clone(&backend.settings_write_gate),
+            settings: backend.get_preferences().vocabulary_learning_settings,
+            expected_generation: backend.edit_observation_generation.load(Ordering::Acquire),
+            generation: Arc::clone(&backend.edit_observation_generation),
+            typed_text: "打开 codx".into(),
+            pending: Arc::clone(&backend.pending_corrections),
+            events: Arc::clone(&backend.events),
+        };
+        let edit = crate::host_document::minimal_edit("打开 codx", "打开 Codex").unwrap();
+        assert!(sink.publish(edit.clone()));
+        let entries = backend.list_vocabulary().unwrap();
+        assert_eq!(entries.iter().filter(|entry| entry.phrase=="Codex").count(),1);
+        assert!(backend.pending_corrections().is_empty());
+        assert!(sink.publish(edit.clone()));
+        assert_eq!(backend.list_vocabulary().unwrap().len(),entries.len());
+        let sensitive = crate::host_document::EditPair {
+            source: "codx".into(), target: "Codex".into(), before: "API Key: ".into(), after: String::new(),
+        };
+        assert!(!sink.publish(sensitive));
+        assert!(!sink.publish(crate::host_document::minimal_edit("打开 codx", "不要打开 codx").unwrap()));
+        assert!(!sink.publish(crate::host_document::minimal_edit("打开 codx", "打开 Typeless").unwrap()));
+        assert_eq!(backend.list_vocabulary().unwrap().len(),entries.len());
+        assert!(backend.pending_corrections().is_empty());
+        assert!(backend.list_correction_rules().unwrap().is_empty());
+        let mut prefs = backend.get_preferences();
+        prefs.vocabulary_learning_enabled = false;
+        backend.update_settings(prefs, crate::SettingsUpdateOptions::STRICT, &crate::NoopSettingsRuntime).unwrap();
+        assert!(!sink.publish(edit));
+    }
+
+    #[test]
     fn observed_spelling_correction_saves_only_the_complete_confirmed_word() {
         let (backend, _) = backend();
         let sink = CoreEditObservationSink {
+            session_id: SessionId::new(),
+            vocabulary: Arc::clone(&backend.vocabulary),
+            vocabulary_revision: Arc::clone(&backend.vocabulary_revision),
+            settings_write_gate: Arc::clone(&backend.settings_write_gate),
             settings: backend.get_preferences().vocabulary_learning_settings,
             expected_generation: backend.edit_observation_generation.load(Ordering::Acquire),
             generation: Arc::clone(&backend.edit_observation_generation),
@@ -19095,7 +19196,8 @@ mod tests {
             .expect("Starting must obey the processing deadline")
             .unwrap()
             .unwrap_err();
-        assert!(error.message.contains("30"));
+        assert_eq!(error.code, BackendErrorCode::Provider);
+        assert!(error.message.contains("处理超过本次时限"));
         assert_eq!(backend.snapshot().dictation.phase, DictationPhase::Idle);
         assert!(start_task.await.unwrap().is_err());
         // The shared cancellation flag is polled every 20ms by native-effect owners.

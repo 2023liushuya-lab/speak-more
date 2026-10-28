@@ -3915,11 +3915,29 @@ impl EditObservationAdapter for TauriEditObservationAdapter {
         typed_text: String,
         sink: Arc<dyn EditObservationSink>,
     ) -> Result<(), BackendError> {
-        *self.watcher.lock() = crate::host_document::watch_for_edits(
-            typed_text,
-            sink.observation_duration(),
-            move |edit| sink.publish(edit),
-        );
+        #[cfg(target_os = "macos")]
+        {
+            let session_id = sink.session_id().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorCode::InvalidArgument,
+                    "edit observation has no session",
+                )
+            })?;
+            *self.watcher.lock() = crate::host_document::watch_for_delivered_edits(
+                session_id,
+                typed_text,
+                sink.observation_duration(),
+                move |edit| sink.publish(edit),
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            *self.watcher.lock() = crate::host_document::watch_for_edits(
+                typed_text,
+                sink.observation_duration(),
+                move |edit| sink.publish(edit),
+            );
+        }
         Ok(())
     }
 
@@ -4887,6 +4905,8 @@ impl TauriTextInsertionSession {
             let cancelled = Arc::clone(&self.cancel_requested);
             let session_id = self.session_id;
             let target_bundle = crate::selection::bundle_id_for_target(&self.insertion_target);
+            let observe_edits = self.context.insertion.observe_edits;
+            let backend = self.backend.clone();
             return tauri::async_runtime::spawn_blocking(move || {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(BackendError::new(
@@ -4894,13 +4914,22 @@ impl TauriTextInsertionSession {
                         "dictation insertion cancelled",
                     ));
                 }
-                crate::host_document::apply_dictation_target(&target, &text, |still_current| {
-                    crate::insertion::TextInserter::new().insert_guarded(
-                        &text,
-                        restore,
-                        shortcut,
-                        || !cancelled.load(Ordering::Acquire) && still_current(),
-                    )
+                crate::host_document::insert_with_delivery_check(
+                    session_id, &target, &text,
+                    || observe_edits && backend.lock().as_ref().and_then(|weak| weak.upgrade())
+                        .is_some_and(|backend| backend.get_preferences().vocabulary_learning_enabled),
+                    || crate::host_document::apply_dictation_target(&target, &text, |still_current| {
+                        crate::insertion::TextInserter::new().insert_guarded(
+                            &text, restore, shortcut,
+                            || !cancelled.load(Ordering::Acquire) && still_current(),
+                        )
+                    }),
+                )
+                .inspect(|status| {
+                    if observe_edits && *status == crate::types::InsertStatus::PasteSent {
+                        crate::failure_cases::record(crate::failure_cases::Phase::Learning,
+                            "vocabularyDeliveryUnconfirmed", Some(session_id.as_uuid()), target_bundle.as_deref());
+                    }
                 })
                 .map_err(|reason| {
                     crate::product_metrics::record_target_failure(&reason, Some(session_id));

@@ -704,3 +704,16 @@ pub(crate) fn run_native_dictation_acceptance() {
 
 #[cfg(target_os = "macos")]
 mod focus_path;
+
+#[cfg(target_os = "macos")]
+pub(crate) use macos::insert_with_delivery_check;
+
+#[cfg(target_os = "macos")]
+mod delivery_receipts;
+#[cfg(target_os = "macos")]
+pub(crate) fn watch_for_delivered_edits<F>(session_id: openless_core::SessionId, typed_text: String,
+    lifetime: std::time::Duration, on_edit: F) -> Option<EditWatcher>
+where F: Fn(EditPair)->bool + Send + Sync + 'static {
+    macos::spawn_delivered_edit_watcher(session_id, typed_text, lifetime, Box::new(on_edit))
+        .map(|stop| EditWatcher { stop })
+}

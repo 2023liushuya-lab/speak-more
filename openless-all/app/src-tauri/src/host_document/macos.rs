@@ -30,7 +30,7 @@ use core_foundation::runloop::{
 };
 
 use super::{
-    evaluate_gate, minimal_edit, plan_window, utf16_offset_to_char_offset, window_around_cursor,
+    evaluate_gate, plan_window, utf16_offset_to_char_offset, window_around_cursor,
     EditPair, GateInputs, ReadOutcome, AX_MESSAGING_TIMEOUT_SECS,
 };
 
@@ -89,13 +89,6 @@ const CARET_MOVE_QUIET: Duration = Duration::from_millis(300);
 /// may be rejected or polluted.
 const EDIT_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long to wait for our own inserted text to land before anchoring the
-/// baseline to the current document state.
-///
-/// When the target app transforms inserted text (smart quotes, autocomplete,
-/// glyph conversion), the exact text never appears; waiting forever would
-/// silently disable the feature — a slightly off baseline is preferable.
-const BASELINE_ANCHOR_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[repr(C)]
 struct OpaqueAxRef(c_void);
@@ -1146,6 +1139,8 @@ impl Drop for SendableElement {
 
 /// All state held by the watch thread. The callback receives it via `refcon`.
 struct WatchContext {
+    session_id: Option<openless_core::SessionId>,
+    edit_seen: std::cell::Cell<bool>,
     element: SendableElement,
     /// Stop flag, the same one [`run_edit_watch_loop`] holds.
     ///
@@ -1156,23 +1151,10 @@ struct WatchContext {
     /// cover. This is the earliest, cheapest defense: a mismatch skips the
     /// cross-process AX full-text read and diff entirely.
     stop: Arc<AtomicBool>,
-    /// Comparison baseline: the control's full text **after our insertion
-    /// lands**.
-    ///
-    /// It cannot be fixed at arm time: `inserter.insert()` returning only
-    /// means the events were sent; the target app applies them tens to
-    /// hundreds of ms later, so a baseline read then is pre-insertion. The
-    /// first diff would then be our own inserted text, discarded as a "pure
-    /// insertion", and the user's real edit would never be seen. Hence the
-    /// baseline anchors only after the typed text lands.
-    baseline: std::cell::RefCell<String>,
-    /// Whether the baseline has anchored to the post-insertion state.
-    anchored: std::cell::Cell<bool>,
-    /// Arm time, backing the anchor with a deadline.
-    armed_at: Instant,
-    /// The text actually typed this time. Only edits landing inside this span
-    /// count as "the user changed what we inserted".
-    typed_text: String,
+    /// Unambiguous insertion span, maintained entirely in memory.
+    observed: std::cell::RefCell<openless_core::host_document::ObservedInsertion>,
+    focus_lost: std::cell::Cell<bool>,
+    deadline: Instant,
     on_edit: Box<dyn Fn(EditPair) -> bool + Send + Sync>,
     /// Number of edits reported during this armed window.
     reports: std::cell::Cell<u64>,
@@ -1235,40 +1217,47 @@ unsafe extern "C" fn value_changed_shim(
     }
     // Every early return must log. Otherwise "callback never ran" and
     // "callback ran but was filtered" look identical in the logs.
-    let Some(current) = copy_string_attr(ctx.element.as_ref(), b"AXValue\0") else {
-        log::debug!("[cursor-context] notified but AXValue is unreadable");
+    let Some(current) = read_watch_text(ctx) else {
+        ctx.focus_lost.set(true);
         return;
     };
-    // Phase 1: wait for our own inserted text to land, then anchor the baseline.
-    if !ctx.anchored.get() {
-        // Normal path: the typed text appears in the document — insertion
-        // landed. Fallback: the target app may transform the text (smart
-        // quotes, autocomplete) so `contains` never matches; at the deadline
-        // take the current state as-is.
-        let inserted = current.contains(&ctx.typed_text);
-        if inserted || ctx.armed_at.elapsed() >= BASELINE_ANCHOR_TIMEOUT {
-            log::debug!(
-                "[cursor-context] baseline anchored at {} chars ({})",
-                current.chars().count(),
-                if inserted {
-                    "insertion landed"
-                } else {
-                    "timeout"
-                }
-            );
-            // Both must advance together: `baseline` is the diff start,
-            // `last_text` is "last seen". Updating only the former would make
-            // the first post-anchor notification report the insertion itself
-            // as a user edit.
-            *ctx.last_text.borrow_mut() = current.clone();
-            *ctx.baseline.borrow_mut() = current;
-            ctx.anchored.set(true);
-        }
+    note_edit_snapshot(ctx, current, is_caret_notification(notification));
+}
+
+/// Every read is gated, bounded and fenced to the original live editor.
+unsafe fn read_watch_text(ctx: &WatchContext) -> Option<String> {
+    if ctx.stop.load(Ordering::Acquire) || ctx.focus_lost.get() || Instant::now() >= ctx.deadline {
+        return None;
+    }
+    let current = canonical_focused_element(&ctx.element).ok()?;
+    if CFEqual(
+        current.as_ref() as CFTypeRef,
+        ctx.element.as_ref() as CFTypeRef,
+    ) == 0
+    {
+        return None;
+    }
+    let text = checked_voice_edit_text(current.as_ref()).ok()?;
+    let after = canonical_focused_element(&ctx.element).ok()?;
+    if ctx.stop.load(Ordering::Acquire)
+        || Instant::now() >= ctx.deadline
+        || CFEqual(after.as_ref() as CFTypeRef, current.as_ref() as CFTypeRef) == 0
+    {
+        return None;
+    }
+    Some(text)
+}
+unsafe fn note_edit_snapshot(ctx: &WatchContext, current: String, caret_notification: bool) {
+    // A send/reset ends this draft. Settle only the last safely observed edit,
+    // never start learning a subsequent message from an old insertion anchor.
+    if current.is_empty() && !ctx.last_text.borrow().is_empty() {
+        settle_pending_edit(ctx, true);
+        ctx.focus_lost.set(true);
         return;
     }
-
     // Phase 2: separate "typing" from "caret moved away" — record only, analyze at the boundary.
     if *ctx.last_text.borrow() != current {
+        ctx.edit_seen.set(true);
         // Still editing. Record, do not judge: intermediate states can still change.
         *ctx.last_text.borrow_mut() = current;
         ctx.last_value_change.set(Some(Instant::now()));
@@ -1279,7 +1268,7 @@ unsafe extern "C" fn value_changed_shim(
     // Text unchanged: either the user moved the caret away (boundary) or this
     // is the paired notification from the last keystroke — the latter must be
     // blocked or every keystroke triggers a verdict.
-    if !is_caret_notification(notification) || ctx.pending_since.get().is_none() {
+    if !caret_notification || ctx.pending_since.get().is_none() {
         return;
     }
     let quiet = ctx
@@ -1312,28 +1301,22 @@ unsafe fn settle_pending_edit(ctx: &WatchContext, force: bool) {
     }
     ctx.pending_since.set(None);
 
-    let Some(current) = copy_string_attr(ctx.element.as_ref(), b"AXValue\0") else {
-        return;
-    };
-    let baseline = ctx.baseline.borrow().clone();
-    let Some(edit) = minimal_edit(&baseline, &current) else {
-        log::debug!(
-            "[cursor-context] settled but no minimal edit (baseline={} chars, current={} chars)",
-            baseline.chars().count(),
-            current.chars().count()
-        );
-        return;
-    };
-    // Core decides whether this edit belongs to the just-inserted text and can
-    // become a lexicon suggestion. On rejection the old baseline is kept on
-    // purpose: delete-then-type must still merge into one replacement, not
-    // split into two unlearnable half-edits. AX owns native watch timing, not
-    // lexicon business rules.
-    if !(ctx.on_edit)(edit) {
+    if ctx.stop.load(Ordering::Acquire) || crate::unicode_keystroke::is_secure_input_enabled() {
         return;
     }
-    *ctx.baseline.borrow_mut() = current;
-    ctx.reports.set(ctx.reports.get() + 1);
+    let current = ctx.last_text.borrow().clone();
+    let accepted = std::cell::Cell::new(false);
+    let valid = ctx.observed.borrow_mut().observe(&current, |edit| {
+        let published = (ctx.on_edit)(edit);
+        accepted.set(published);
+        published
+    });
+    if !valid {
+        ctx.focus_lost.set(true);
+    }
+    if accepted.get() {
+        ctx.reports.set(ctx.reports.get() + 1);
+    }
 }
 
 /// Largest document the observer will watch (UTF-16 code units).
@@ -1365,12 +1348,49 @@ pub(super) fn spawn_edit_watcher(
     lifetime: std::time::Duration,
     on_edit: Box<dyn Fn(EditPair) -> bool + Send + Sync>,
 ) -> Option<Arc<AtomicBool>> {
+    spawn_edit_watcher_at(typed_text, lifetime, on_edit, None, None)
+}
+pub(super) fn spawn_delivered_edit_watcher(
+    session_id: openless_core::SessionId,
+    typed_text: String,
+    lifetime: Duration,
+    on_edit: Box<dyn Fn(EditPair) -> bool + Send + Sync>,
+) -> Option<Arc<AtomicBool>> {
+    let receipt = delivery_receipts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take(&session_id, Instant::now());
+    let Some(receipt) = receipt else {
+        crate::failure_cases::record(crate::failure_cases::Phase::Learning,
+            "vocabularyReceiptMissing", Some(session_id.as_uuid()),
+            crate::selection::current_front_app_parts().1.as_deref());
+        return None;
+    };
+    spawn_edit_watcher_at(typed_text, lifetime, on_edit, Some(receipt), Some(session_id))
+}
+fn spawn_edit_watcher_at(
+    typed_text: String,
+    lifetime: Duration,
+    on_edit: Box<dyn Fn(EditPair) -> bool + Send + Sync>,
+    receipt: Option<VoiceEditTarget>,
+    session_id: Option<openless_core::SessionId>,
+) -> Option<Arc<AtomicBool>> {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let spawn_result = std::thread::Builder::new()
         .name("openless-cursor-edit-watch".into())
         .spawn(move || {
-            let Some((element, baseline, pid)) = grab_focused_element() else {
+            let captured = match receipt {
+                Some(target) => unsafe {
+                    let mut pid = 0;
+                    if AXUIElementGetPid(target.element.as_ref(), &mut pid) != AX_ERROR_SUCCESS { None }
+                    else { Some((target.element, target.text, pid)) }
+                },
+                None => grab_focused_element(),
+            };
+            let Some((element, baseline, pid)) = captured else {
+                crate::failure_cases::record(crate::failure_cases::Phase::Learning, "vocabularyWatchUnavailable", None,
+                    crate::selection::current_front_app_parts().1.as_deref());
                 return;
             };
             // Backstop. The primary check lives in `grab_focused_element` via
@@ -1384,21 +1404,25 @@ pub(super) fn spawn_edit_watcher(
                 );
                 return;
             }
+            let Some(observed) = openless_core::host_document::ObservedInsertion::new(baseline.clone(), &typed_text) else {
+                crate::failure_cases::record(crate::failure_cases::Phase::Learning, "vocabularyAmbiguousInsertion", None,
+                    crate::selection::current_front_app_parts().1.as_deref());
+                return;
+            };
             let (_, bundle_id) = crate::selection::current_front_app_parts();
             let baseline_for_last_text = baseline.clone();
             run_edit_watch_loop(
                 WatchContext {
+                    session_id,
+                    edit_seen: std::cell::Cell::new(false),
                     element,
                     stop: Arc::clone(&thread_stop),
-                    // If the inserted text is already in the document at arm
-                    // time, insertion landed and the baseline is usable as-is.
-                    anchored: std::cell::Cell::new(baseline.contains(&typed_text)),
-                    baseline: std::cell::RefCell::new(baseline),
-                    armed_at: Instant::now(),
+                    observed: std::cell::RefCell::new(observed),
+                    focus_lost: std::cell::Cell::new(false),
+                    deadline: Instant::now() + lifetime,
                     last_text: std::cell::RefCell::new(baseline_for_last_text),
                     last_value_change: std::cell::Cell::new(None),
                     pending_since: std::cell::Cell::new(None),
-                    typed_text,
                     on_edit,
                     reports: std::cell::Cell::new(0),
                     notifications: std::cell::Cell::new(0),
@@ -1436,68 +1460,16 @@ pub(super) fn spawn_edit_watcher(
 /// paths must answer identically. Hence the same
 /// [`focused_element_passing_the_gate`], no separate route.
 fn grab_focused_element() -> Option<(SendableElement, String, i32)> {
-    let (_, bundle_id) = crate::selection::current_front_app_parts();
-    let gate = GateInputs {
-        secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
-        bundle_id,
-        role: None,
-        subrole: None,
-    };
-
+    let (_, _, target) = capture_voice_edit_target().ok()?;
     unsafe {
-        let focused = match focused_element_passing_the_gate(gate) {
-            GatedElement::Ready(el) => el,
-            GatedElement::Blocked(reason) => {
-                log::info!("[cursor-context] edit watch blocked: {reason:?}");
-                return None;
-            }
-            GatedElement::Unavailable(why) => {
-                log::info!("[cursor-context] edit watch skipped: {why}");
-                return None;
-            }
-        };
-
-        // Ask the length before deciding on a full copy — same approach as
-        // `read_document`. `AXValue` copies the whole document cross-process;
-        // on a 100k-character file marshalling alone can hit the timeout, and
-        // over-limit documents are not watched anyway (see
-        // `EDIT_WATCH_MAX_UTF16`), so the copy would be pure waste.
-        match classify_document_length(
-            copy_index_attr(focused, b"AXNumberOfCharacters\0"),
-            EDIT_WATCH_MAX_UTF16,
-        ) {
-            DocumentLength::Unknown => {
-                log::info!(
-                    "[cursor-context] edit watch skipped: AXNumberOfCharacters unavailable; refusing an unbounded AXValue read"
-                );
-                CFRelease(focused as CFTypeRef);
-                return None;
-            }
-            DocumentLength::OverLimit(total) => {
-                log::info!(
-                    "[cursor-context] edit watch skipped: document is {total} UTF-16 units (limit {EDIT_WATCH_MAX_UTF16})"
-                );
-                CFRelease(focused as CFTypeRef);
-                return None;
-            }
-            DocumentLength::WithinLimit(_) => {}
-        }
-
-        let baseline = copy_string_attr(focused, b"AXValue\0");
-        let mut pid: i32 = 0;
-        let pid_err = AXUIElementGetPid(focused, &mut pid);
-        let element = SendableElement::retained(focused);
-        CFRelease(focused as CFTypeRef);
-
-        let Some(baseline) = baseline else {
-            log::info!("[cursor-context] edit watch skipped: focused element has no AXValue");
-            return None;
-        };
-        if pid_err != AX_ERROR_SUCCESS || pid <= 0 {
-            log::info!("[cursor-context] edit watch skipped: AXUIElementGetPid failed");
+        if !dictation_editable(target.element.as_ref()) {
             return None;
         }
-        Some((element, baseline, pid))
+        let mut pid = 0;
+        if AXUIElementGetPid(target.element.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
+            return None;
+        }
+        Some((target.element, target.text, pid))
     }
 }
 
@@ -1512,6 +1484,8 @@ fn run_edit_watch_loop(
         let mut observer: AxObserverRef = std::ptr::null_mut();
         let err = AXObserverCreate(pid, value_changed_shim, &mut observer);
         if err != AX_ERROR_SUCCESS || observer.is_null() {
+            crate::failure_cases::record(crate::failure_cases::Phase::Learning,
+                "vocabularyWatchUnavailable", ctx.session_id.map(|id| id.as_uuid()), bundle_id.as_deref());
             log::warn!("[cursor-context] AXObserverCreate failed: AXError={err}");
             return;
         }
@@ -1546,13 +1520,6 @@ fn run_edit_watch_loop(
                 );
                 CFRelease(notification);
             }
-        }
-        if registered.is_empty() {
-            log::info!(
-                "[cursor-context] no usable AX notification on this element; edit watch off"
-            );
-            CFRelease(observer as CFTypeRef);
-            return;
         }
 
         // Use core_foundation's wrapper for the runloop part instead of
@@ -1591,22 +1558,32 @@ fn run_edit_watch_loop(
                 end_reason = "front app changed";
                 break;
             }
-            let result = CFRunLoop::run_in_mode(mode, Duration::from_secs(1), false);
+            let result = CFRunLoop::run_in_mode(mode, Duration::from_millis(250), false);
             // The disarm signal may arrive exactly within this 1s. Check
             // before judging — otherwise an edit from the previous round gets
             // reported (see the long comment at the loop's exit).
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            if ctx.focus_lost.get() {
+                end_reason = "original editor unavailable";
+                break;
+            }
+            if let Some(current) = read_watch_text(&ctx) {
+                note_edit_snapshot(&ctx, current, false);
+            } else {
+                ctx.focus_lost.set(true);
+            }
+            if ctx.focus_lost.get() {
+                end_reason = "original editor unavailable";
+                break;
+            }
             // Ask once per rotation whether typing has been quiet long enough.
             // Judging happens here, not in the callback.
             settle_pending_edit(&ctx, false);
-            // Finished means the runloop has no input source — the observer's
-            // source is installed, so this normally cannot happen; if it does,
-            // the focused element is gone. Stop.
+            // Missing notification support falls back to bounded polling.
             if matches!(result, CFRunLoopRunResult::Finished) {
-                end_reason = "focused element gone";
-                break;
+                std::thread::sleep(Duration::from_millis(250));
             }
         }
 
@@ -1646,6 +1623,12 @@ fn run_edit_watch_loop(
             CFRelease(notification);
         }
         CFRelease(observer as CFTypeRef);
+        let outcome = if ctx.reports.get() > 0 { "vocabularyLearned" }
+            else if ctx.edit_seen.get() { "vocabularyEditRejected" }
+            else if ctx.focus_lost.get() { "vocabularyWatchTargetLost" }
+            else { "vocabularyNoEditObserved" };
+        crate::failure_cases::record(crate::failure_cases::Phase::Learning,
+            outcome, ctx.session_id.map(|id| id.as_uuid()), bundle_id.as_deref());
         log::info!(
             "[cursor-context] edit watch disarmed after {}ms ({end_reason}, {} notifications, {} edits)",
             started.elapsed().as_millis(),
@@ -1801,13 +1784,15 @@ fn dictation_fingerprint(
 /// Some accessibility implementations report an editor's enclosing object as
 /// focus while the live editor itself remains focused. Resolve only a proven
 /// ancestor of that original control, never a sibling or a replacement by text.
-unsafe fn focused_dictation_element(target: &VoiceEditTarget) -> Result<SendableElement, String> {
+unsafe fn canonical_focused_element(
+    original_element: &SendableElement,
+) -> Result<SendableElement, String> {
     let GatedElement::Ready(raw) = focused_element_passing_the_gate(voice_edit_gate()) else {
         return Err("dictationTargetUnavailable".into());
     };
     let reported = SendableElement::retained(raw);
     CFRelease(raw as CFTypeRef);
-    let original = target.element.as_ref();
+    let original = original_element.as_ref();
     if CFEqual(reported.as_ref() as CFTypeRef, original as CFTypeRef) != 0 {
         return Ok(reported);
     }
@@ -1816,7 +1801,8 @@ unsafe fn focused_dictation_element(target: &VoiceEditTarget) -> Result<Sendable
     if AXUIElementGetPid(original, &mut original_pid) != AX_ERROR_SUCCESS
         || AXUIElementGetPid(reported.as_ref(), &mut reported_pid) != AX_ERROR_SUCCESS
         || original_pid != reported_pid
-        || crate::selection::current_front_app_pid() != Some(original_pid) {
+        || crate::selection::current_front_app_pid() != Some(original_pid)
+    {
         return Err("dictationTargetProcessChanged".into());
     }
     let mut gate = voice_edit_gate();
@@ -1828,50 +1814,67 @@ unsafe fn focused_dictation_element(target: &VoiceEditTarget) -> Result<Sendable
     if !dictation_editable(original) {
         return Err("dictationTargetNotEditable".into());
     }
-    let original_is_focused = || copy_attr(original, b"AXFocused\0").is_some_and(|value| {
-        let focused = CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0;
-        CFRelease(value);
-        focused
-    });
+    let original_is_focused = || {
+        copy_attr(original, b"AXFocused\0").is_some_and(|value| {
+            let focused =
+                CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value) != 0;
+            CFRelease(value);
+            focused
+        })
+    };
     let focused = original_is_focused();
-    if !focused { return Err("dictationOriginalFocusUnconfirmed".into()); }
-    let Some(original_window) = copy_element_attr(original, b"AXWindow\0") else { return Err("dictationTargetUnavailable".into()); };
-    let window_matches = copy_element_attr(reported.as_ref(), b"AXWindow\0").is_some_and(|window| {
-        let same = CFEqual(original_window as CFTypeRef, window as CFTypeRef) != 0;
-        CFRelease(window as CFTypeRef);
-        same
-    });
+    if !focused {
+        return Err("dictationOriginalFocusUnconfirmed".into());
+    }
+    let Some(original_window) = copy_element_attr(original, b"AXWindow\0") else {
+        return Err("dictationTargetUnavailable".into());
+    };
+    let window_matches =
+        copy_element_attr(reported.as_ref(), b"AXWindow\0").is_some_and(|window| {
+            let same = CFEqual(original_window as CFTypeRef, window as CFTypeRef) != 0;
+            CFRelease(window as CFTypeRef);
+            same
+        });
     CFRelease(original_window as CFTypeRef);
-    if !window_matches { return Err("dictationTargetWindowChanged".into()); }
+    if !window_matches {
+        return Err("dictationTargetWindowChanged".into());
+    }
     let wraps = super::focus_path::reported_focus_wraps_original(
-        &target.element, &reported, focused,
+        original_element,
+        &reported,
+        focused,
         |element| {
             let raw = copy_element_attr(element.as_ref(), b"AXParent\0")?;
             AXUIElementSetMessagingTimeout(raw, AX_MESSAGING_TIMEOUT_SECS);
             let retained = SendableElement::retained(raw);
             CFRelease(raw as CFTypeRef);
             let mut pid = 0;
-            (AXUIElementGetPid(retained.as_ref(), &mut pid) == AX_ERROR_SUCCESS && pid == original_pid)
+            (AXUIElementGetPid(retained.as_ref(), &mut pid) == AX_ERROR_SUCCESS
+                && pid == original_pid)
                 .then_some(retained)
         },
-        |a,b| CFEqual(a.as_ref() as CFTypeRef, b.as_ref() as CFTypeRef) != 0,
+        |a, b| CFEqual(a.as_ref() as CFTypeRef, b.as_ref() as CFTypeRef) != 0,
     );
     // Refresh ownership and secure-input state after walking the metadata path.
     gate = voice_edit_gate();
     gate.role = copy_string_attr(original, b"AXRole\0");
     gate.subrole = copy_string_attr(original, b"AXSubrole\0");
-    if wraps && original_is_focused()
+    if wraps
+        && original_is_focused()
         && crate::selection::current_front_app_pid() == Some(original_pid)
-        && evaluate_gate(&gate).is_none() {
-        Ok(target.element.clone())
-    } else { Err("dictationTargetElementChanged".into()) }
+        && evaluate_gate(&gate).is_none()
+    {
+        Ok(original_element.clone())
+    } else {
+        Err("dictationTargetElementChanged".into())
+    }
 }
 
 fn current_dictation_fingerprint(
     target: &VoiceEditTarget,
 ) -> Result<(super::dictation_guard::Fingerprint, bool), String> {
     unsafe {
-        let current = focused_dictation_element(target)?;
+        let current = canonical_focused_element(&target.element)?;
         let same = CFEqual(
             current.as_ref() as CFTypeRef,
             target.element.as_ref() as CFTypeRef,
@@ -1886,7 +1889,7 @@ fn current_dictation_fingerprint(
         if AXUIElementGetPid(current.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
             return Err("dictationTargetUnavailable".into());
         }
-        let after = focused_dictation_element(target)?;
+        let after = canonical_focused_element(&target.element)?;
         let stable = CFEqual(after.as_ref() as CFTypeRef, current.as_ref() as CFTypeRef) != 0
             && copy_selected_range(after.as_ref()) == Some(range);
         if !stable {
@@ -2073,6 +2076,132 @@ pub(crate) fn apply_strict_dictation_target(
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+type ReceiptStore = std::sync::Mutex<
+    super::delivery_receipts::DeliveryReceipts<openless_core::SessionId, VoiceEditTarget>,
+>;
+fn delivery_receipts() -> &'static ReceiptStore {
+    static STORE: std::sync::OnceLock<ReceiptStore> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(Default::default()))
+}
+fn remember_delivery(session_id: openless_core::SessionId, target: VoiceEditTarget) {
+    delivery_receipts()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(session_id, target, Instant::now());
+    // Release unconsumed text/control references even if Core opts out before arm.
+    if std::thread::Builder::new()
+        .name("speak-more-receipt-expiry".into())
+        .spawn(|| {
+            std::thread::sleep(super::delivery_receipts::RECEIPT_TTL);
+            delivery_receipts()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .prune(Instant::now());
+        })
+        .is_err()
+    {
+        let _ = delivery_receipts()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(&session_id, Instant::now());
+    }
+}
+
+/// Learning requires an observed delivery receipt, not merely a posted Cmd+V.
+/// The clipboard-only / read-blocked path remains PasteSent and never arms learning.
+pub(crate) fn insert_with_delivery_check(
+    session_id: openless_core::SessionId,
+    target: &DictationTarget,
+    text: &str,
+    should_observe: impl Fn() -> bool,
+    insert: impl FnOnce() -> Result<crate::types::InsertStatus, String>,
+) -> Result<crate::types::InsertStatus, String> {
+    if !should_observe() {
+        return insert();
+    }
+    // Reuse the original, privacy-gated control. A renderer may report its
+    // ancestor as focused while the original editable control remains live.
+    // Strict insertion already canonicalizes that case; a fresh focus capture
+    // here would silently lose learning despite confirmed insertion.
+    let bound = match target { DictationTarget::Strict(strict) => Some(strict), _ => None };
+    let before = super::delivery_receipts::capture_learning_anchor(bound, |strict| {
+        current_dictation_fingerprint(&strict.original)
+            .ok()
+            .filter(|(current, same)| strict.guard.validate(current, *same, true).is_ok())
+            .map(|(current, _)| VoiceEditTarget {
+                element: strict.original.element.clone(),
+                text: current.text,
+                selection_utf16: CFRange { location: current.selection.0, length: current.selection.1 },
+            })
+    }, || capture_voice_edit_target().ok().map(|(_, _, target)| target));
+    let status = insert()?;
+    if !matches!(
+        status,
+        crate::types::InsertStatus::PasteSent | crate::types::InsertStatus::Inserted
+    ) {
+        return Ok(status);
+    }
+    let Some(before) = before else {
+        return Ok(status);
+    };
+    let Some(expected) = super::dictation_guard::expected_text(
+        &before.text,
+        (
+            before.selection_utf16.location,
+            before.selection_utf16.length,
+        ),
+        text,
+    ) else {
+        return Ok(status);
+    };
+    let chars: Vec<char> = before.text.chars().collect();
+    let caret = utf16_offset_to_char_offset(&before.text, before.selection_utf16.location as usize);
+    let end = utf16_offset_to_char_offset(
+        &before.text,
+        (before.selection_utf16.location + before.selection_utf16.length) as usize,
+    );
+    let context = EditPair {
+        source: text.to_owned(),
+        target: String::new(),
+        before: chars[caret.saturating_sub(64)..caret].iter().collect(),
+        after: chars[end..(end + 64).min(chars.len())].iter().collect(),
+    };
+    if openless_core::host_document::learning_contains_sensitive_context(&context) {
+        return Ok(status);
+    }
+    let started = Instant::now();
+    while should_observe() {
+        if let Ok((current, same)) = current_dictation_fingerprint(&before) {
+            if same
+                && current.text == expected
+                && openless_core::host_document::ObservedInsertion::delivered(
+                    &before.text,
+                    &current.text,
+                    text,
+                )
+            {
+                remember_delivery(
+                    session_id,
+                    VoiceEditTarget {
+                        element: before.element.clone(),
+                        text: current.text,
+                        selection_utf16: CFRange {
+                            location: current.selection.0,
+                            length: current.selection.1,
+                        },
+                    },
+                );
+                return Ok(crate::types::InsertStatus::Inserted);
+            }
+        }
+        if started.elapsed() >= Duration::from_millis(500) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Ok(status)
 }
 
 #[path = "macos/insertion_target.rs"]

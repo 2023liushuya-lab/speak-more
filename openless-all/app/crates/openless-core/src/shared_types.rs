@@ -323,6 +323,8 @@ pub const VOCAB_SUGGESTION_TTL_MS: u64 = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VocabularyLearningSettings {
+    /// Off for existing installations: retain explicit-confirmation learning.
+    pub auto_add: bool,
     pub observation_seconds: u32,
     pub suggestion_seconds: u32,
     pub max_phrase_chars: u32,
@@ -331,6 +333,7 @@ pub struct VocabularyLearningSettings {
 impl Default for VocabularyLearningSettings {
     fn default() -> Self {
         Self {
+            auto_add: false,
             observation_seconds: 60,
             suggestion_seconds: 10,
             max_phrase_chars: 12,
@@ -341,6 +344,7 @@ impl Default for VocabularyLearningSettings {
 impl VocabularyLearningSettings {
     pub fn normalized(self) -> Self {
         Self {
+            auto_add: self.auto_add,
             observation_seconds: self.observation_seconds.clamp(10, 60),
             suggestion_seconds: self.suggestion_seconds.clamp(5, 60),
             max_phrase_chars: self.max_phrase_chars.clamp(2, 32),

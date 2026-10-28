@@ -463,6 +463,7 @@ pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> V
     let mut seen = std::collections::HashSet::new();
     let mut selected = Vec::new();
     let mut chars = 0;
+    let mut near_candidates = Vec::new();
     for word in hotwords {
         if selected.len() == 200 {
             break;
@@ -482,9 +483,116 @@ pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> V
         if related && chars + cost <= 4000 {
             chars += cost;
             selected.push(word);
+        } else if !related && word.chars().count() <= 32 {
+            near_candidates.push((word, needle));
+        }
+    }
+    // A learned spelling must still be available when ASR misses a character.
+    // Keep exact matches first; add at most eight close, bounded candidates.
+    if selected.len() == 200 || chars >= 3996 || near_candidates.is_empty() {
+        return selected;
+    }
+    let mut tokens = Vec::new();
+    let mut token_start = None;
+    for (offset, ch) in raw.char_indices().chain(std::iter::once((raw.len(), ' '))) {
+        if technical_word_char(ch) {
+            token_start.get_or_insert(offset);
+        } else if let Some(start) = token_start.take() {
+            let token = &raw[start..offset];
+            if (4..=32).contains(&token.len())
+                && token.bytes().all(|c| c.is_ascii_alphabetic())
+                && left_term_boundary(&raw[..start])
+                && right_term_boundary(&raw[offset..])
+                && tokens.len() < 128
+                && !selected.iter().any(|word| word.eq_ignore_ascii_case(token))
+            {
+                tokens.push(token.as_bytes());
+            }
+        }
+    }
+    let han_lengths: std::collections::HashSet<usize> = near_candidates
+        .iter()
+        .filter_map(|(_, needle)| {
+            let len = needle.chars().count();
+            ((2..=6).contains(&len) && needle.chars().all(is_han)).then_some(len)
+        })
+        .collect();
+    let raw_chars: Vec<char> = raw.chars().take(4096).collect();
+    let exact_han: std::collections::HashSet<Vec<char>> = selected.iter()
+        .filter(|word| word.chars().all(is_han)).map(|word| word.chars().collect()).collect();
+    let mut han_signatures = std::collections::HashSet::new();
+    for len in han_lengths {
+        for window in raw_chars.windows(len) {
+            if exact_han.contains(window) || !window.iter().all(|c| is_han(*c))
+                || window
+                    .iter()
+                    .any(|c| matches!(c, '不' | '没' | '未' | '无' | '非'))
+            {
+                continue;
+            }
+            for i in 0..len {
+                let mut key = window.to_vec();
+                key[i] = '\0';
+                han_signatures.insert(key);
+            }
+        }
+    }
+    let mut added = 0;
+    for (word, needle) in near_candidates {
+        if added == 8 || selected.len() == 200 {
+            break;
+        }
+        let ascii =
+            (4..=32).contains(&needle.len()) && needle.bytes().all(|c| c.is_ascii_alphabetic());
+        let nearby = if ascii {
+            tokens
+                .iter()
+                .any(|token| one_spelling_error(needle.as_bytes(), token))
+        } else {
+            let chars: Vec<char> = needle.chars().collect();
+            let semantic = [
+                "不", "没", "未", "无", "非", "昨天", "今天", "明天", "可能", "必须", "可以",
+                "应该", "之前", "之后",
+            ];
+            (2..=6).contains(&chars.len())
+                && chars.iter().all(|c| is_han(*c))
+                && !semantic.iter().any(|word| needle.contains(word))
+                && (0..chars.len()).any(|i| {
+                    let mut key = chars.clone();
+                    key[i] = '\0';
+                    han_signatures.contains(&key)
+                })
+        };
+        let cost = word.chars().count() + 2 + usize::from(!selected.is_empty());
+        if nearby && chars + cost <= 4000 {
+            chars += cost;
+            selected.push(word);
+            added += 1;
         }
     }
     selected
+}
+fn one_spelling_error(a: &[u8], b: &[u8]) -> bool {
+    if a.len() == b.len() {
+        return a.iter().zip(b).filter(|(a, b)| a != b).count() == 1;
+    }
+    if a.len().abs_diff(b.len()) != 1 || a.first() != b.first() || a.last() != b.last() {
+        return false;
+    }
+    let (long, short) = if a.len() > b.len() { (a, b) } else { (b, a) };
+    let (mut i, mut j, mut skipped) = (0, 0, false);
+    while i < long.len() && j < short.len() {
+        if long[i] == short[j] {
+            i += 1;
+            j += 1;
+        } else if skipped {
+            return false;
+        } else {
+            skipped = true;
+            i += 1;
+        }
+    }
+    true
 }
 
 fn is_han(ch: char) -> bool {
@@ -650,6 +758,26 @@ mod relevant_hotword_tests {
             .strip_suffix(&format!("\n\n{}", prompts::polish_injection_defense()))
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn learned_terms_are_available_for_near_miss_transcriptions_without_version_changes() {
+        let words = ["Codex", "GPT4", "React", "GitHub"].map(str::to_owned);
+        assert!(request_block("请用 codx 检查代码", &words).contains("- Codex"));
+        assert_eq!(request_block("GPT5 Reacts GitHubber", &words), "");
+        assert_eq!(request_block("转变今天", &["不变".into(), "昨天".into()]), "");
+        let chinese = ["转录", "词典"].map(str::to_owned);
+        assert!(request_block("检查这次转路结果", &chinese).contains("- 转录"));
+    }
+
+    #[test]
+    fn near_miss_hints_are_bounded_and_exact_terms_keep_priority() {
+        let mut words: Vec<String> = (b'a'..=b'z').filter(|letter| *letter!=b'd')
+            .map(|letter| format!("Co{}ex",letter as char)).collect();
+        words.push("GitHub".into());
+        let block = request_block("GitHub codex", &words);
+        assert!(block.starts_with("- GitHub\n"));
+        assert_eq!(block.lines().count(),9);
     }
 
     #[test]

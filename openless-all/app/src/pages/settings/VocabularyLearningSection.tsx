@@ -6,7 +6,12 @@ import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { Card } from '../_atoms';
 import { btnGhostStyle, ExperimentalSectionTitle, SettingRow, Toggle } from './shared';
 
-const defaults = { observationSeconds: 60, suggestionSeconds: 10, maxPhraseChars: 12 };
+const defaults = {
+  autoAdd: false,
+  observationSeconds: 60,
+  suggestionSeconds: 10,
+  maxPhraseChars: 12,
+};
 const parameters = [
   { key: 'observationSeconds', min: 10, max: 60, unit: 'seconds' },
   { key: 'suggestionSeconds', min: 5, max: 60, unit: 'seconds' },
@@ -50,6 +55,22 @@ export function VocabularyLearningSection() {
           disabled={busy}
           onToggle={(enabled) =>
             void save((current) => ({ ...current, vocabularyLearningEnabled: enabled }))
+          }
+        />
+      </SettingRow>
+      <SettingRow
+        label="自动保存可确认的改词"
+        desc="只保存正确词语，不创建全局替换规则。关闭后保留逐条确认方式。"
+      >
+        <Toggle
+          label="自动保存可确认的改词"
+          on={settings.autoAdd ?? false}
+          disabled={busy || !prefs.vocabularyLearningEnabled}
+          onToggle={(autoAdd) =>
+            void save((current) => ({
+              ...current,
+              vocabularyLearningSettings: { ...current.vocabularyLearningSettings, autoAdd },
+            }))
           }
         />
       </SettingRow>

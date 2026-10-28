@@ -3,6 +3,26 @@
 mod product_isolation;
 
 #[test]
+fn automatic_learning_toggle_persists_through_native_store_and_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("preferences.json");
+    let store = openless_core::PreferencesStore::open(&path).unwrap();
+    store.bind_host_projection(product_isolation::project_preferences).unwrap();
+    let mut prefs = store.get();
+    prefs.vocabulary_learning_enabled = true;
+    prefs.vocabulary_learning_settings.auto_add = true;
+    store.set(prefs).unwrap();
+    let reopened = openless_core::PreferencesStore::open(&path).unwrap();
+    reopened.bind_host_projection(product_isolation::project_preferences).unwrap();
+    assert!(reopened.get().vocabulary_learning_enabled);
+    assert!(reopened.get().vocabulary_learning_settings.auto_add);
+    let mut prefs = reopened.get();
+    prefs.vocabulary_learning_enabled = false;
+    reopened.set(prefs).unwrap();
+    assert!(!reopened.get().vocabulary_learning_enabled);
+}
+
+#[test]
 fn product_host_projects_existing_ghost_keys_and_omni_without_rewriting_private_data() {
     use openless_core::shared_types::{HotkeyMode, PipelineMode, ShortcutBinding, UserPreferences};
     let directory = tempfile::tempdir().unwrap();

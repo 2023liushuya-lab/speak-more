@@ -16,6 +16,7 @@ pub(crate) enum Phase {
     Guard,
     Dispatch,
     Pipeline,
+    Learning,
 }
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +60,14 @@ fn reason_code(reason: &str) -> &'static str {
         "dictationTargetObserverTimeout" => "observer_start_timeout",
         "dictationTargetElementChanged" => "element_changed",
         "dictationTargetWindowChanged" => "window_changed",
+        "vocabularyDeliveryUnconfirmed" => "learning_delivery_unconfirmed",
+        "vocabularyWatchUnavailable" => "learning_watch_unavailable",
+        "vocabularyAmbiguousInsertion" => "learning_insertion_ambiguous",
+        "vocabularyReceiptMissing" => "learning_receipt_missing",
+        "vocabularyLearned" => "learning_word_saved",
+        "vocabularyEditRejected" => "learning_edit_rejected",
+        "vocabularyWatchTargetLost" => "learning_target_lost",
+        "vocabularyNoEditObserved" => "learning_no_edit_observed",
         "dictationOriginalFocusUnconfirmed" => "original_focus_unconfirmed",
         "dictationTargetProcessChanged" => "process_changed",
         "dictationTargetTextChanged" => "document_changed",
