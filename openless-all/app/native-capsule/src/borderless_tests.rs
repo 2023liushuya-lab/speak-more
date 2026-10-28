@@ -14,31 +14,13 @@ fn presentation_disables_submit_before_microphone_and_during_processing() {
     assert!(!presentation("recording", false, true).confirm);
 }
 #[test]
-fn bars_follow_real_audio_and_reduce_motion_freezes_time() {
-    let peak = |samples: Vec<[f32; 2]>| samples.into_iter().map(|p| p[0]).fold(0.0_f32, f32::max);
-    assert!(
-        peak(bar_samples(0.8, 0.0, 0.0, false)) > peak(bar_samples(0.0, 0.0, 0.0, false)) * 3.0
-    );
-    assert_eq!(
-        bar_samples(0.5, 0.0, 0.0, true),
-        bar_samples(0.5, 50.0, 0.0, true)
-    );
-    assert_eq!(
-        bar_samples(0.0, 1.0, 1.0, false),
-        bar_samples(1.0, 1.0, 1.0, false)
-    );
-    assert_eq!(
-        bar_samples(0.0, 0.0, 1.0, true),
-        bar_samples(0.0, 50.0, 1.0, true)
-    );
-    assert_ne!(
-        bar_samples(0.0, 0.0, 1.0, false),
-        bar_samples(0.0, 0.5, 1.0, false)
-    );
-    assert!(bar_samples(f32::NAN, 0.0, 0.0, false)
-        .iter()
-        .flatten()
-        .all(|v| v.is_finite()));
+fn bars_follow_recent_real_audio_without_idle_animation() {
+    assert_eq!(bar_samples(&[0.0; 10]), vec![3.0; 10]);
+    let mut levels = [0.0; 10];
+    levels[5] = 0.5;
+    let bars = bar_samples(&levels);
+    assert!(bars[5] > bars[0] * 3.0);
+    assert!(bar_samples(&[f32::NAN; 10]).iter().all(|v| v.is_finite()));
 }
 #[test]
 fn phase_switch_settles_continuously_and_reduced_motion_is_immediate() {
@@ -54,7 +36,7 @@ fn phase_switch_settles_continuously_and_reduced_motion_is_immediate() {
 }
 #[test]
 fn action_targets_are_44_points_and_do_not_overlap() {
-    let (cancel, confirm) = targets(egui::pos2(230.0, 100.0));
+    let (cancel, confirm) = targets(egui::pos2(230.0, 100.0), EXPANDED_WIDTH);
     assert!(cancel.width() >= 44.0 && cancel.height() >= 44.0);
     assert!(confirm.width() >= 44.0 && confirm.height() >= 44.0);
     assert!(!cancel.intersects(confirm));
@@ -79,7 +61,7 @@ fn sample_frame() -> Frame {
     }
 }
 #[test]
-fn silver_renderer_draws_shell_and_finishes_only_once() {
+fn compact_renderer_draws_flat_shell_and_finishes_only_once() {
     let ctx = egui::Context::default();
     let mut capsule = BorderlessCapsule::default();
     let frame = sample_frame();
@@ -92,21 +74,24 @@ fn silver_renderer_draws_shell_and_finishes_only_once() {
         capsule.show(ui, &frame, false, true);
     });
     assert!(
-        output
+        !output
             .shapes
             .iter()
-            .any(|shape| matches!(&shape.shape, Shape::Mesh(_))),
-        "silver capsule paints its material shell"
+            .any(|s| matches!(s.shape, Shape::Mesh(_))),
+        "flat shell has no metallic gradient mesh"
     );
-    let shell = output
-        .shapes
-        .iter()
-        .find(|shape| matches!(shape.shape, Shape::Mesh(_)))
-        .unwrap()
-        .shape
-        .visual_bounding_rect();
-    assert!((shell.width() - 136.0).abs() < 0.1);
-    assert!((shell.height() - 30.0).abs() < 0.1);
+    assert!(output.shapes.iter().any(|s| match &s.shape {
+        Shape::Rect(r) =>
+            (r.rect.width() - 104.0).abs() < 0.1 && (r.rect.height() - 46.0).abs() < 0.1,
+        _ => false,
+    }));
+    openless_capsule::run_pass(
+        &ctx,
+        input(vec![egui::Event::PointerMoved(pos2(290.0, 120.0))]),
+        |ui| {
+            capsule.show(ui, &frame, false, true);
+        },
+    );
     let click = || {
         vec![
             egui::Event::PointerMoved(pos2(290.0, 120.0)),
@@ -207,6 +192,7 @@ fn actual_renderer_hides_cancel_and_rejects_both_click_targets_during_commit() {
             &ctx,
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+                events: vec![egui::Event::PointerMoved(pos2(x, 120.0))],
                 ..Default::default()
             },
             |ui| {
@@ -227,8 +213,7 @@ fn actual_renderer_hides_cancel_and_rejects_both_click_targets_during_commit() {
             // Shell overlaps both control slots; only the short X strokes indicate cancel.
             assert!(
                 !output.shapes.iter().any(|shape| match &shape.shape {
-                    Shape::LineSegment { points, .. } =>
-                        (points[0].x - 166.0).abs() < 0.1 && (points[1].x - 174.0).abs() < 0.1,
+                    Shape::LineSegment { .. } => true,
                     _ => false,
                 }),
                 "commit paints no cancel glyph"
@@ -258,27 +243,28 @@ fn renderer_uses_one_stable_shell_and_bars_in_all_active_phases() {
             .shapes
             .iter()
             .any(|s| matches!(s.shape, Shape::Text(_))));
-        assert!(output
-            .shapes
-            .iter()
-            .any(|s| matches!(s.shape, Shape::Mesh(_))));
+        assert!(output.shapes.iter().any(|s| match &s.shape {
+            Shape::Rect(r) =>
+                (r.rect.width() - 104.0).abs() < 0.1 && (r.rect.height() - 46.0).abs() < 0.1,
+            _ => false,
+        }));
         if phase == "recording" {
             assert_eq!(
                 output
                     .shapes
                     .iter()
                     .filter(|s| match &s.shape {
-                        Shape::Rect(r) => (r.rect.width() - 1.5).abs() < 0.1,
+                        Shape::Rect(r) => (r.rect.width() - 2.9).abs() < 0.1,
                         _ => false,
                     })
                     .count(),
-                31
+                10
             );
         } else {
             assert!(
                 output.shapes.iter().any(|s| match &s.shape {
                     Shape::Rect(r) =>
-                        (r.rect.width() - 76.0).abs() < 0.1 && (r.rect.height() - 2.5).abs() < 0.1,
+                        (r.rect.width() - 64.0).abs() < 0.1 && (r.rect.height() - 3.0).abs() < 0.1,
                     _ => false,
                 }),
                 "{phase} paints a continuous progress track"
@@ -311,9 +297,9 @@ fn progress_is_left_anchored_monotonic_and_completes_only_on_success() {
             assert_eq!(capsule.progress == 1.0, phase == "completed");
             assert!(output.shapes.iter().any(|s| match &s.shape {
                 Shape::Rect(r) =>
-                    (r.rect.left() - 204.0).abs() < 0.1
-                        && (r.rect.width() - 76.0 * capsule.progress).abs() < 0.1
-                        && (r.rect.height() - 2.5).abs() < 0.1,
+                    (r.rect.left() - 198.0).abs() < 0.1
+                        && (r.rect.width() - 64.0 * capsule.progress).abs() < 0.1
+                        && (r.rect.height() - 3.0).abs() < 0.1,
                 _ => false,
             }));
             previous = capsule.progress;
@@ -327,4 +313,178 @@ fn progress_is_left_anchored_monotonic_and_completes_only_on_success() {
     assert_eq!(capsule.progress, 0.0);
     assert_eq!(processing_progress("failed"), 0.0);
     assert_eq!(processing_progress("cancelled"), 0.0);
+}
+
+#[test]
+fn hover_reveals_round_actions_and_expands_the_same_shell() {
+    let ctx = egui::Context::default();
+    let mut capsule = BorderlessCapsule::default();
+    let output = openless_capsule::run_pass(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+            events: vec![egui::Event::PointerMoved(pos2(230.0, 120.0))],
+            ..Default::default()
+        },
+        |ui| {
+            capsule.show(ui, &sample_frame(), false, true);
+        },
+    );
+    assert!(output.shapes.iter().any(|s| match &s.shape {
+        Shape::Rect(r) =>
+            (r.rect.width() - 164.0).abs() < 0.1 && (r.rect.height() - 46.0).abs() < 0.1,
+        _ => false,
+    }));
+    assert!(output.shapes.iter().any(|s| match &s.shape {
+        Shape::Circle(c) => c.center == pos2(289.0, 120.0) && c.radius == 18.0 && c.fill.a() > 240,
+        _ => false,
+    }));
+}
+
+fn animated_input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+    }
+}
+
+fn pointer_click(point: egui::Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(point),
+        egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: point,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]
+}
+
+#[test]
+fn quick_click_on_compact_shell_does_not_activate_hidden_actions() {
+    for x in [190.0, 270.0] {
+        let ctx = egui::Context::default();
+        let mut capsule = BorderlessCapsule::default();
+        let frame = sample_frame();
+        openless_capsule::run_pass(&ctx, animated_input(0.0, vec![]), |ui| {
+            capsule.show(ui, &frame, false, false);
+        });
+        let mut action = CapsuleAction::None;
+        openless_capsule::run_pass(
+            &ctx,
+            animated_input(0.016, pointer_click(pos2(x, 120.0))),
+            |ui| action = capsule.show(ui, &frame, false, false),
+        );
+        assert!(
+            matches!(action, CapsuleAction::None),
+            "a click at {x} must only reveal the controls, not activate an invisible action"
+        );
+    }
+}
+
+#[test]
+fn animated_actions_keep_44_point_targets_centered_on_the_drawn_buttons() {
+    for confirm in [false, true] {
+        let ctx = egui::Context::default();
+        // Measure the declared 44pt target without egui's optional pointer tolerance.
+        ctx.style_mut_of(egui::Theme::Light, |style| {
+            style.interaction.interact_radius = 0.0
+        });
+        ctx.style_mut_of(egui::Theme::Dark, |style| {
+            style.interaction.interact_radius = 0.0
+        });
+        let mut capsule = BorderlessCapsule::default();
+        let frame = sample_frame();
+        openless_capsule::run_pass(&ctx, animated_input(0.0, vec![]), |ui| {
+            capsule.show(ui, &frame, false, false);
+        });
+        let mut drawn_center = None;
+        for step in 1..=18 {
+            let output = openless_capsule::run_pass(
+                &ctx,
+                animated_input(
+                    step as f64 * 0.02,
+                    vec![egui::Event::PointerMoved(pos2(230.0, 120.0))],
+                ),
+                |ui| {
+                    capsule.show(ui, &frame, false, false);
+                },
+            );
+            drawn_center = output.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Circle(circle)
+                    if circle.radius == 18.0
+                        && circle.fill.a() > 100
+                        && (circle.center.x > 230.0) == confirm =>
+                {
+                    Some(circle.center)
+                }
+                _ => None,
+            });
+        }
+        // 21pt from the drawn center uses the extra padding of its 44pt target.
+        let point = drawn_center.expect("expanded action is visible")
+            + vec2(if confirm { -21.0 } else { 21.0 }, 0.0);
+        let mut action = CapsuleAction::None;
+        openless_capsule::run_pass(&ctx, animated_input(0.38, pointer_click(point)), |ui| {
+            action = capsule.show(ui, &frame, false, false);
+        });
+        assert!(
+            matches!(action, CapsuleAction::Confirm) && confirm
+                || matches!(action, CapsuleAction::Cancel) && !confirm,
+            "the click target must move with the visible action while the shell expands"
+        );
+    }
+}
+
+fn key_press(key: egui::Key) -> Vec<egui::Event> {
+    [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        })
+        .collect()
+}
+
+#[test]
+fn tab_and_enter_can_activate_both_actions_before_the_animation_settles() {
+    for tabs in [1, 2] {
+        let ctx = egui::Context::default();
+        let mut capsule = BorderlessCapsule::default();
+        let frame = sample_frame();
+        openless_capsule::run_pass(&ctx, animated_input(0.0, vec![]), |ui| {
+            capsule.show(ui, &frame, false, false);
+        });
+        for step in 1..=tabs {
+            openless_capsule::run_pass(
+                &ctx,
+                animated_input(step as f64 * 0.016, key_press(egui::Key::Tab)),
+                |ui| {
+                    capsule.show(ui, &frame, false, false);
+                },
+            );
+        }
+        let mut action = CapsuleAction::None;
+        openless_capsule::run_pass(
+            &ctx,
+            animated_input((tabs + 1) as f64 * 0.016, key_press(egui::Key::Enter)),
+            |ui| action = capsule.show(ui, &frame, false, false),
+        );
+        assert!(
+            matches!(action, CapsuleAction::Cancel) && tabs == 1
+                || matches!(action, CapsuleAction::Confirm) && tabs == 2,
+            "Tab navigation and Enter must remain available during expansion"
+        );
+    }
 }

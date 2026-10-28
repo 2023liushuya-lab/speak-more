@@ -177,6 +177,7 @@ extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
     fn CFRelease(cf: CFTypeRef);
+    static kCFBooleanTrue: CFTypeRef;
     fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     fn CFGetTypeID(cf: CFTypeRef) -> CFTypeId;
@@ -246,6 +247,43 @@ unsafe fn focused_insertion_element(gate: GateInputs) -> GatedElement {
     focused_element_with_gate(gate, super::evaluate_insertion_gate)
 }
 
+fn check_focus_capture(
+    front_pid: i32,
+    evaluate: fn(&GateInputs) -> Option<super::BlockReason>,
+    deadline: Instant,
+) -> Result<(), super::focus_capture::CaptureStop> {
+    use super::focus_capture::CaptureStop;
+    if crate::selection::current_front_app_pid() != Some(front_pid) {
+        return Err(CaptureStop::ForegroundChanged);
+    }
+    if let Some(reason) = evaluate(&voice_edit_gate()) {
+        return Err(match reason {
+            super::BlockReason::SecureInput => CaptureStop::SecureInput,
+            _ => CaptureStop::PrivacyBlocked,
+        });
+    }
+    if Instant::now() >= deadline {
+        return Err(CaptureStop::TimedOut);
+    }
+    Ok(())
+}
+
+unsafe fn limit_focus_message(
+    element: AxUiElementRef,
+    front_pid: i32,
+    evaluate: fn(&GateInputs) -> Option<super::BlockReason>,
+    deadline: Instant,
+) -> Result<(), super::focus_capture::CaptureStop> {
+    check_focus_capture(front_pid, evaluate, deadline)?;
+    let timeout = super::focus_capture::message_timeout(
+        deadline,
+        Instant::now(),
+        Duration::from_secs_f32(AX_MESSAGING_TIMEOUT_SECS),
+    )?;
+    AXUIElementSetMessagingTimeout(element, timeout.as_secs_f32());
+    Ok(())
+}
+
 unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInputs) -> Option<super::BlockReason>) -> GatedElement {
     if let Some(reason) = evaluate(&gate) {
         return GatedElement::Blocked(reason);
@@ -262,13 +300,100 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
     if application.is_null() {
         return GatedElement::Unavailable("application AX element unavailable");
     }
-    AXUIElementSetMessagingTimeout(application, AX_MESSAGING_TIMEOUT_SECS);
-    let focused = copy_element_attr(application, b"AXFocusedUIElement\0");
+    // Initial queries, initialization and the resulting focus queries each have
+    // their own bounded budget. Initialization must leave time to observe focus.
+    let query_deadline = std::cell::Cell::new(Instant::now() + Duration::from_millis(900));
+    let focused = super::focus_capture::initialized_candidate(
+        || {
+            limit_focus_message(application, front_pid, evaluate, query_deadline.get()).ok()?;
+            copy_owned_element_attr(application, b"AXFocusedUIElement\0")
+        },
+        || {
+            let system = AXUIElementCreateSystemWide();
+            if system.is_null() { return None; }
+            let result = if limit_focus_message(system, front_pid, evaluate, query_deadline.get()).is_ok() {
+                copy_owned_element_attr(system, b"AXFocusedUIElement\0")
+            } else { None };
+            CFRelease(system as CFTypeRef);
+            result
+        },
+        || {
+            // Electron documents AXManualAccessibility for assistive clients.
+            // Only initialize the explicitly supported foreground app after
+            // both focus endpoints returned no candidate. Never inspect a tree.
+            if gate.bundle_id.as_deref() != Some("com.openai.codex")
+                || crate::selection::bundle_id_for_pid(front_pid).as_deref() != Some("com.openai.codex")
+                || crate::permissions::check_accessibility() != crate::permissions::PermissionStatus::Granted {
+                return Ok(false);
+            }
+            let initialization_deadline = Instant::now() + Duration::from_millis(900);
+            super::focus_capture::initialize_accessibility(
+                || {
+                    limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
+                    let enabled=bool_attribute_is_true(application, b"AXEnhancedUserInterface\0");
+                    check_focus_capture(front_pid, evaluate, initialization_deadline)?;
+                    if enabled {crate::failure_cases::record(crate::failure_cases::Phase::Capture,
+                        "chromiumAccessibilityAlreadyEnabled", None, gate.bundle_id.as_deref());}
+                    Ok(enabled)
+                },
+                || {
+                    limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
+                    let Some(attribute)=cfstring_from_static(b"AXManualAccessibility\0") else {return Ok(-25200);};
+                    let result=AXUIElementSetAttributeValue(application, attribute, kCFBooleanTrue);
+                    CFRelease(attribute);
+                    crate::failure_cases::record_native(crate::failure_cases::Phase::Capture,
+                        if result==AX_ERROR_SUCCESS {"electronAccessibilityInitialized"} else {"electronAccessibilityInitializationFailed"},
+                        gate.bundle_id.as_deref(), result);
+                    check_focus_capture(front_pid, evaluate, initialization_deadline)?;
+                    Ok(result)
+                },
+                || {
+                    // Chromium's documented assistive-technology request. This
+                    // does not toggle global VoiceOver or traverse AXChildren.
+                    limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
+                    let Some(attribute)=cfstring_from_static(b"AXEnhancedUserInterface\0") else {return Ok(false);};
+                    let result=AXUIElementSetAttributeValue(application, attribute, kCFBooleanTrue);
+                    CFRelease(attribute);
+                    let confirmed = if result == AX_ERROR_SUCCESS {
+                        limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
+                        bool_attribute_is_true(application, b"AXEnhancedUserInterface\0")
+                    } else { false };
+                    check_focus_capture(front_pid, evaluate, initialization_deadline)?;
+                    crate::failure_cases::record_native(crate::failure_cases::Phase::Capture,
+                        if confirmed {"chromiumAccessibilityInitialized"} else {"chromiumAccessibilityInitializationFailed"},
+                        gate.bundle_id.as_deref(), result);
+                    Ok(confirmed)
+                },
+            )
+        },
+        || check_focus_capture(front_pid, evaluate, query_deadline.get()),
+        || query_deadline.set(Instant::now() + Duration::from_millis(900)),
+        || std::thread::sleep(Duration::from_millis(100).min(query_deadline.get().saturating_duration_since(Instant::now()))),
+    );
     CFRelease(application as CFTypeRef);
 
-    let Some(focused) = focused else {
-        return GatedElement::Unavailable("no focused UI element (AX permission or no focus)");
+    let focused = match focused {
+        Ok(Some(focused)) => focused,
+        Ok(None) => return GatedElement::Unavailable("no focused UI element (AX permission or no focus)"),
+        Err(super::focus_capture::CaptureStop::TimedOut) => {
+            return GatedElement::Unavailable("focused UI element acquisition timed out");
+        }
+        Err(super::focus_capture::CaptureStop::ForegroundChanged) => {
+            return GatedElement::Unavailable("front application changed during AX read");
+        }
+        Err(super::focus_capture::CaptureStop::SecureInput) => {
+            return GatedElement::Blocked(super::BlockReason::SecureInput);
+        }
+        Err(super::focus_capture::CaptureStop::PrivacyBlocked) => {
+            return GatedElement::Blocked(super::BlockReason::BlockedApp);
+        }
     };
+    // Ready transfers one owned reference; temporary candidates release on
+    // rejection, including a foreground/security change during either query.
+    let raw = focused.as_ref();
+    CFRetain(raw as CFTypeRef);
+    drop(focused);
+    let focused = raw;
     // Child references do not necessarily inherit the application's timeout.
     AXUIElementSetMessagingTimeout(focused, AX_MESSAGING_TIMEOUT_SECS);
 
@@ -1029,6 +1154,20 @@ unsafe fn copy_index_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<u
 /// Reads an attribute whose value is itself an AXUIElement (e.g. `AXFocusedUIElement`).
 unsafe fn copy_element_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<AxUiElementRef> {
     copy_attr(element, attribute).map(|value| value as AxUiElementRef)
+}
+
+unsafe fn bool_attribute_is_true(element: AxUiElementRef, attribute: &[u8]) -> bool {
+    let Some(value)=copy_attr(element, attribute) else {return false;};
+    let enabled=CFGetTypeID(value)==CFBooleanGetTypeID() && CFBooleanGetValue(value)!=0;
+    CFRelease(value);
+    enabled
+}
+
+unsafe fn copy_owned_element_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<SendableElement> {
+    let raw = copy_element_attr(element, attribute)?;
+    let retained = SendableElement::retained(raw);
+    CFRelease(raw as CFTypeRef);
+    Some(retained)
 }
 
 /// Reads the raw CFTypeRef of any attribute. **Caller must `CFRelease`.**

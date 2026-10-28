@@ -19,35 +19,27 @@ fn presentation(phase: &str, warming: bool, leaving: bool) -> Presentation {
         processing_label: processing,
     }
 }
-fn targets(center: egui::Pos2) -> (Rect, Rect) {
+fn targets(center: egui::Pos2, width: f32) -> (Rect, Rect) {
+    let offset = width / 2.0 - 23.0;
     (
-        Rect::from_center_size(center - vec2(48.0, 0.0), vec2(44.0, 44.0)),
-        Rect::from_center_size(center + vec2(48.0, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center - vec2(offset, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center + vec2(offset, 0.0), vec2(44.0, 44.0)),
     )
 }
-/// A single set of bars morphs between RMS and indeterminate activity.
-/// Processing never consumes microphone amplitude; reduced motion freezes time.
-fn bar_samples(level: f32, time: f32, blend: f32, reduced: bool) -> Vec<[f32; 2]> {
-    let level = if level.is_finite() {
-        level.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let t = if reduced { 0.0 } else { time };
-    let blend = blend.clamp(0.0, 1.0);
-    (0..31)
-        .map(|i| {
-            let u = i as f32 / 30.0;
-            let envelope = (std::f32::consts::PI * u).sin().max(0.0).powf(0.8);
-            let wave = 0.38 + 0.62 * (i as f32 * 0.39 - t * std::f32::consts::PI).sin().abs();
-            let recording = 2.0 + envelope * 16.0 * (level / 0.35).min(1.0).sqrt() * wave;
-            let light =
-                (0.5 + 0.5 * (u * std::f32::consts::TAU - t * std::f32::consts::PI).cos()).powi(7);
-            let processing = 2.0 + 6.0 * light;
-            [
-                recording * (1.0 - blend) + processing * blend,
-                (0.37 + 0.63 * envelope) * (1.0 - blend) + (0.24 + 0.76 * light) * blend,
-            ]
+/// Recent microphone levels, with no decorative sine wave or idle motion.
+fn bar_samples(levels: &[f32; 10]) -> Vec<f32> {
+    levels
+        .iter()
+        .enumerate()
+        .map(|(index, level)| {
+            let level = if level.is_finite() {
+                level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            3.0 + 23.0
+                * (level / 0.35).min(1.0).sqrt()
+                * (std::f32::consts::PI * index as f32 / 9.0).sin().max(0.12)
         })
         .collect()
 }
@@ -68,53 +60,26 @@ fn processing_progress(phase: &str) -> f32 {
         _ => 0.0,
     }
 }
-fn paint_shell(painter: &egui::Painter, center: egui::Pos2, opacity: f32) {
-    let rect = Rect::from_center_size(center, vec2(136.0, 30.0));
-    // Small concentric shadows stay inside the existing transparent host window.
-    for (spread, alpha) in [(6.0, 3), (4.0, 5), (2.0, 8)] {
-        painter.rect_filled(
-            rect.translate(vec2(0.0, 3.0)).expand(spread),
-            15.0 + spread,
-            Color32::from_black_alpha(alpha).gamma_multiply(opacity),
-        );
-    }
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(
-        center,
-        Color32::from_rgb(39, 46, 51).gamma_multiply(opacity),
+const COMPACT_WIDTH: f32 = 104.0;
+const EXPANDED_WIDTH: f32 = 164.0;
+const SHELL_HEIGHT: f32 = 46.0;
+fn paint_shell(painter: &egui::Painter, center: egui::Pos2, width: f32, opacity: f32) {
+    let rect = Rect::from_center_size(center, vec2(width, SHELL_HEIGHT));
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 1.0)).expand(1.0),
+        24.0,
+        Color32::from_black_alpha(12).gamma_multiply(opacity),
     );
-    let mut outline = Vec::new();
-    // Rounded capsule perimeter with a quiet vertical material gradient.
-    for (cx, start) in [
-        (53.0, -std::f32::consts::FRAC_PI_2),
-        (-53.0, std::f32::consts::FRAC_PI_2),
-    ] {
-        for i in 0..=24 {
-            let angle = start + std::f32::consts::PI * i as f32 / 24.0;
-            let point = center + vec2(cx + 15.0 * angle.cos(), 15.0 * angle.sin());
-            let f = ((point.y - center.y + 15.0) / 30.0).clamp(0.0, 1.0);
-            let color = Color32::from_rgb(
-                (52.0 - 24.0 * f) as u8,
-                (59.0 - 25.0 * f) as u8,
-                (64.0 - 25.0 * f) as u8,
-            );
-            mesh.colored_vertex(point, color.gamma_multiply(opacity));
-            outline.push(point);
-        }
-    }
-    for i in 1..outline.len() as u32 {
-        mesh.add_triangle(0, i, i + 1);
-    }
-    mesh.add_triangle(0, outline.len() as u32, 1);
-    painter.add(Shape::mesh(mesh));
-    outline.push(outline[0]);
-    painter.add(Shape::line(
-        outline,
-        Stroke::new(0.8, Color32::from_white_alpha(30).gamma_multiply(opacity)),
-    ));
-    painter.line_segment(
-        [center + vec2(-48.0, -13.8), center + vec2(48.0, -13.8)],
-        Stroke::new(0.8, Color32::from_white_alpha(22).gamma_multiply(opacity)),
+    painter.rect_filled(
+        rect,
+        23.0,
+        Color32::from_rgb(28, 27, 27).gamma_multiply(opacity),
+    );
+    painter.rect_stroke(
+        rect,
+        23.0,
+        Stroke::new(1.2, Color32::from_rgb(94, 93, 92).gamma_multiply(opacity)),
+        egui::StrokeKind::Inside,
     );
 }
 #[derive(Default)]
@@ -124,7 +89,10 @@ pub struct BorderlessCapsule {
     last_time: Option<f64>,
     smoothed: f32,
     processing_mix: f32,
-    motion_time: f32,
+    levels: [f32; 10],
+    controls_mix: f32,
+    controls_focused: bool,
+    sample_elapsed: f32,
     progress: f32,
     confirm_sent: bool,
     cancel_sent: bool,
@@ -170,7 +138,6 @@ impl BorderlessCapsule {
         }
         let bounds = ui.max_rect();
         let center = pos2(bounds.center().x, bounds.bottom() - 38.0);
-        let (cancel, confirm) = targets(center);
         if processing {
             ui.interact(
                 Rect::from_center_size(center, vec2(64.0, 24.0)),
@@ -181,8 +148,8 @@ impl BorderlessCapsule {
                 egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "正在整理")
             });
         }
-        paint_shell(ui.painter(), center, opacity);
-        let ink = Color32::from_rgb(216, 225, 230).gamma_multiply(opacity);
+
+        let ink = Color32::from_rgb(233, 232, 230).gamma_multiply(opacity);
         let target = frame
             .state
             .audio_level
@@ -193,6 +160,25 @@ impl BorderlessCapsule {
             .last_time
             .map_or(0.016, |before| ((now - before) as f32).clamp(0.0, 0.05));
         self.last_time = Some(now);
+        let hovering = ui.input(|i| i.pointer.hover_pos()).is_some_and(|point| {
+            Rect::from_center_size(center, vec2(EXPANDED_WIDTH + 8.0, 52.0)).contains(point)
+        });
+        self.controls_mix = approach(
+            self.controls_mix,
+            if frame.interactive && (hovering || self.controls_focused) {
+                1.0
+            } else {
+                0.0
+            },
+            dt,
+            reduced,
+        );
+        self.controls_focused = false;
+        let width = COMPACT_WIDTH + (EXPANDED_WIDTH - COMPACT_WIDTH) * self.controls_mix;
+        let (cancel, confirm) = targets(center, width);
+        let pointer_ready = self.controls_mix >= 0.95;
+        paint_shell(ui.painter(), center, width, opacity);
+
         if !busy {
             self.smoothed = if reduced {
                 target
@@ -208,27 +194,25 @@ impl BorderlessCapsule {
             dt,
             reduced,
         );
-        if !reduced {
-            self.motion_time += dt;
+        if !busy {
+            if reduced {
+                self.levels.fill(self.smoothed);
+            } else {
+                self.sample_elapsed += dt;
+                if self.sample_elapsed >= 0.045 {
+                    self.sample_elapsed %= 0.045;
+                    self.levels.rotate_left(1);
+                    self.levels[9] = self.smoothed;
+                }
+            }
         }
-        for (i, [height, alpha]) in bar_samples(
-            self.smoothed,
-            self.motion_time,
-            self.processing_mix,
-            reduced,
-        )
-        .into_iter()
-        .enumerate()
-        {
+        for (i, height) in bar_samples(&self.levels).into_iter().enumerate() {
             let bar = Rect::from_center_size(
-                center + vec2(-24.0 + i as f32 * 1.6, 0.0),
-                vec2(1.5, height),
+                center + vec2(-25.2 + i as f32 * 5.6, 0.0),
+                vec2(2.9, height),
             );
-            ui.painter().rect_filled(
-                bar,
-                1.0,
-                ink.gamma_multiply(alpha * (1.0 - self.processing_mix)),
-            );
+            ui.painter()
+                .rect_filled(bar, 1.45, ink.gamma_multiply(1.0 - self.processing_mix));
         }
         let goal = self.progress.max(processing_progress(phase));
         self.progress = if phase == "completed" {
@@ -238,17 +222,16 @@ impl BorderlessCapsule {
         };
         let mix = self.processing_mix;
         if mix > 0.001 {
-            let track =
-                Rect::from_min_size(center + vec2(-26.0, -1.25), vec2(52.0 + 24.0 * mix, 2.5));
+            let track = Rect::from_min_size(center + vec2(-32.0, -1.5), vec2(64.0, 3.0));
             ui.painter()
-                .rect_filled(track, 1.25, ink.gamma_multiply(0.18 * mix));
+                .rect_filled(track, 1.5, ink.gamma_multiply(0.18 * mix));
             if self.progress > 0.0 {
                 let segment = Rect::from_min_max(
                     pos2(track.left(), track.top()),
                     pos2(track.left() + track.width() * self.progress, track.bottom()),
                 );
                 ui.painter()
-                    .rect_filled(segment, 1.25, ink.gamma_multiply(0.94 * mix));
+                    .rect_filled(segment, 1.5, ink.gamma_multiply(0.94 * mix));
             }
         }
         let mut action = CapsuleAction::None;
@@ -270,37 +253,65 @@ impl BorderlessCapsule {
             if matches!(phase, "inserting" | "completed") && !confirm_icon {
                 continue;
             }
+            let id = ui.scope_id().with(name);
+            let keyboard_focused = ui.memory(|memory| memory.has_focus(id));
             let response = ui.interact(
                 rect,
-                ui.scope_id().with(name),
-                if enabled {
+                id,
+                if enabled && (pointer_ready || keyboard_focused) {
                     egui::Sense::click()
+                } else if enabled {
+                    // Keep Tab navigation while invisible controls ignore pointer presses.
+                    egui::Sense::focusable_noninteractive()
                 } else {
                     egui::Sense::hover()
                 },
             );
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-            let color = ink.gamma_multiply(if confirm_icon && (processing || self.confirm_sent) {
-                1.0 - self.processing_mix
-            } else if enabled {
+            self.controls_focused |= response.has_focus();
+            let action_center = rect.center();
+            let visibility = if response.has_focus() {
                 1.0
             } else {
-                0.28
-            });
-            if response.hovered() && enabled {
-                ui.painter().circle_filled(
-                    rect.center(),
-                    17.0,
-                    Color32::from_white_alpha(14).gamma_multiply(opacity),
-                );
+                ((self.controls_mix - 0.5) * 2.0).clamp(0.0, 1.0)
+            } * if confirm_icon {
+                1.0 - self.processing_mix
+            } else {
+                1.0
+            };
+            let color = ink.gamma_multiply(
+                visibility
+                    * if confirm_icon && (processing || self.confirm_sent) {
+                        1.0 - self.processing_mix
+                    } else if enabled {
+                        1.0
+                    } else {
+                        0.28
+                    },
+            );
+            let circle_color = if confirm_icon {
+                Color32::from_rgb(250, 249, 247)
+            } else if response.hovered() {
+                Color32::from_rgb(80, 79, 78)
+            } else {
+                Color32::from_rgb(65, 64, 63)
+            };
+            ui.painter().circle_filled(
+                action_center,
+                18.0,
+                circle_color.gamma_multiply(opacity * visibility),
+            );
+            if response.has_focus() {
+                ui.painter()
+                    .circle_stroke(action_center, 20.5, Stroke::new(1.0, ink));
             }
             let glyph = |stroke: Stroke| {
                 if confirm_icon {
                     ui.painter().add(Shape::line(
                         vec![
-                            rect.center() + vec2(-5.0, 0.0),
-                            rect.center() + vec2(-1.0, 4.0),
-                            rect.center() + vec2(6.0, -4.0),
+                            action_center + vec2(-9.0, 0.0),
+                            action_center + vec2(-2.0, 6.5),
+                            action_center + vec2(10.0, -6.5),
                         ],
                         stroke,
                     ));
@@ -308,23 +319,25 @@ impl BorderlessCapsule {
                     for direction in [-1.0, 1.0] {
                         ui.painter().line_segment(
                             [
-                                rect.center() + vec2(-4.0, -4.0 * direction),
-                                rect.center() + vec2(4.0, 4.0 * direction),
+                                action_center + vec2(-5.5, -5.5 * direction),
+                                action_center + vec2(5.5, 5.5 * direction),
                             ],
                             stroke,
                         );
                     }
                 }
             };
-            glyph(Stroke::new(
-                if response.hovered() && enabled {
-                    1.8
-                } else {
-                    1.5
-                },
-                color,
-            ));
-            if enabled && response.clicked() {
+            let icon_ink = if confirm_icon {
+                Color32::from_rgb(65, 64, 63)
+                    .gamma_multiply(opacity * visibility * if enabled { 1.0 } else { 0.28 })
+            } else {
+                color
+            };
+            glyph(Stroke::new(if confirm_icon { 2.2 } else { 1.8 }, icon_ink));
+            if enabled
+                && response.clicked()
+                && (pointer_ready || !response.clicked_by(egui::PointerButton::Primary))
+            {
                 action = if confirm_icon {
                     CapsuleAction::Confirm
                 } else {

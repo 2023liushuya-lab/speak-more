@@ -704,6 +704,8 @@ pub(crate) fn run_native_dictation_acceptance() {
 
 #[cfg(target_os = "macos")]
 mod focus_path;
+#[cfg(target_os = "macos")]
+mod focus_capture;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::insert_with_delivery_check;

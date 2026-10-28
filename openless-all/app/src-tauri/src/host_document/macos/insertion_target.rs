@@ -73,7 +73,13 @@ unsafe fn capture_focus_anchor(terminal: bool) -> Result<FocusAnchor, String> {
             return Err("secureTextField".into())
         }
         GatedElement::Blocked(_) => return Err("blockedApp".into()),
-        GatedElement::Unavailable(_) => return Err("dictationTargetUnavailable".into()),
+        GatedElement::Unavailable(why) => return Err(match why {
+            "could not confirm which app owns the focused element" => "dictationCaptureOwnerUnavailable",
+            "front application changed during AX read" => "dictationTargetAppChanged",
+            "focused UI element acquisition timed out" => "dictationCaptureFocusTimeout",
+            "front application unavailable" | "application AX element unavailable" => "dictationCaptureApplicationUnavailable",
+            _ => "dictationCaptureFocusUnavailable",
+        }.into()),
     };
     let retained = SendableElement::retained(element);
     CFRelease(element as CFTypeRef);
@@ -86,7 +92,7 @@ unsafe fn capture_focus_anchor(terminal: bool) -> Result<FocusAnchor, String> {
     }
     let mut pid = 0;
     if AXUIElementGetPid(retained.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
-        return Err("dictationTargetUnavailable".into());
+        return Err("dictationCaptureOwnerUnavailable".into());
     }
     let app = AXUIElementCreateApplication(pid);
     if app.is_null() {
@@ -95,7 +101,7 @@ unsafe fn capture_focus_anchor(terminal: bool) -> Result<FocusAnchor, String> {
     AXUIElementSetMessagingTimeout(app, AX_MESSAGING_TIMEOUT_SECS);
     let window = copy_element_attr(app, b"AXFocusedWindow\0");
     CFRelease(app as CFTypeRef);
-    let window = window.ok_or("dictationTargetUnavailable")?;
+    let window = window.ok_or("dictationCaptureWindowUnavailable")?;
     let retained_window = SendableElement::retained(window);
     CFRelease(window as CFTypeRef);
     // A terminal's range describes scrollback, not the editable shell prompt.
