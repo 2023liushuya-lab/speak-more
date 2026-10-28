@@ -4,6 +4,7 @@ use crate::{BackendError, BackendErrorCode, SessionId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VoiceSessionKind {
+    Recovery,
     Dictation,
     LessComputer,
     SelectionVoice,
@@ -37,6 +38,10 @@ impl Drop for ConfigurationMutationLease {
     fn drop(&mut self) { if self.release { *self.gate.configuration.lock().unwrap() = false; } }
 }
 impl VoiceSessionGate {
+    pub(crate) fn owns_active(&self, session_id: SessionId, kind: VoiceSessionKind) -> bool {
+        self.active.lock().is_ok_and(|active| active.as_ref().is_some_and(|owner|
+            owner.session_id == session_id && owner.kind == kind && !owner.released))
+    }
     pub(crate) fn bind_configuration_starts(self: &Arc<Self>, starts: &Arc<RuntimeActivityGate>) {
         let _ = self.starts.set(Arc::downgrade(starts));
         let _ = starts.configuration.set(Arc::downgrade(self));

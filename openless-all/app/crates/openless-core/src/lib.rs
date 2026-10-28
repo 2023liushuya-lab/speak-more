@@ -40,6 +40,8 @@ pub mod experimental_asr;
 pub mod external_audio;
 pub mod history;
 pub mod temporary_results;
+pub mod recovery;
+pub use recovery::{RecoveryAvailability, RecoveryKind, RecoveryResult, RecoveryTicket};
 pub mod github_private_sync;
 pub mod host_document;
 mod hotkey_interpreter;

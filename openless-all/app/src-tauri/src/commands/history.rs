@@ -1,6 +1,30 @@
 use super::*;
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+/// Recovery control accepts only Core identifiers. Running it is deliberately
+/// absent from WebView IPC: the nonactivating native control owns that action.
+#[cfg(not(mobile))]
+#[tauri::command]
+pub fn list_recoveries(core: CoreState<'_>, window: Window) -> Result<Vec<openless_core::RecoveryAvailability>, String> {
+    ensure_main_window(&window)?;
+    Ok(core.list_recoveries())
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
+pub fn arm_recovery(app: AppHandle, window: Window, source_id: openless_core::SessionId) -> Result<openless_core::RecoveryTicket, String> {
+    ensure_main_window(&window)?;
+    crate::recovery_host::arm(&app, source_id)
+}
+
+#[cfg(not(mobile))]
+#[tauri::command]
+pub fn dismiss_recovery(app: AppHandle, window: Window, token: openless_core::SessionId) -> Result<(), String> {
+    ensure_main_window(&window)?;
+    crate::recovery_host::dismiss(&app, token);
+    Ok(())
+}
+
 #[tauri::command]
 pub fn list_temporary_results(core: CoreState<'_>) -> Vec<DictationSession> {
     core.temporary_results()

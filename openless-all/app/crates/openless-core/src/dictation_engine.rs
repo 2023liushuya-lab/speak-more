@@ -765,6 +765,13 @@ impl DictationEngine for PipelineDictationEngine {
                     return Err(EngineFailure::new(error, EngineFailureStage::Transcribing));
                 }
             };
+            if context.output_target == DictationOutputTarget::ForegroundApp
+                && context.pipeline_mode == crate::shared_types::PipelineMode::Traditional {
+                if let Some(pcm) = crate::recovery::RecoveryPcm::new(Arc::clone(&replay_pcm)) {
+                    // This never changes the archive preference or writes audio to disk.
+                    progress.publish(session_id, EngineProgress::RecoveryAudio(pcm))?;
+                }
+            }
             if context.output_target == crate::dictation_context::DictationOutputTarget::QuickNote {
                 if let Some(archive) = archive.as_ref() {
                     if let Err(error) = archive.promote_to_quick_note().await {
@@ -3425,6 +3432,25 @@ mod tests {
             assert_eq!(fixture.transcription_starts.load(Ordering::SeqCst), 1);
             assert_eq!(*fixture.pcm.lock().unwrap(), vec![1, 0, 2, 0]);
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_tests_failed_foreground_keeps_memory_pcm_without_audio_archive() {
+        let engine = PipelineDictationEngine::new(
+            Arc::new(crate::testing::FixtureAudioRecorder::new(vec![vec![1, 0, 2, 0]], vec![])),
+            Arc::new(crate::testing::FixtureTranscriptionEngine::failing(BackendError::new(BackendErrorCode::Provider, "synthetic ASR failure"))),
+            Arc::new(crate::testing::FixtureTextPolisher::successful("unused")),
+        );
+        let progress = Arc::new(RecordingProgress::default());
+        let mut context = DictationContext::default();
+        context.recording.archive_enabled = false;
+        context.recording.archive_successful_recording = false;
+        let id = SessionId::new();
+        engine.start(id, Arc::new(context), progress.clone()).await.unwrap();
+        let failure = engine.finish(id, progress.clone()).await.unwrap_err();
+        assert_ne!(failure.has_audio_recording, Some(true));
+        assert!(progress.events.lock().unwrap().iter().any(|event| matches!(event,
+            EngineProgress::RecoveryAudio(pcm) if pcm.bytes() == vec![1, 0, 2, 0])));
     }
 
     #[tokio::test]

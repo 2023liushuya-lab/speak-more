@@ -4,12 +4,15 @@ import { listHistory } from '../lib/ipc/history';
 import { listTemporaryResults, dismissTemporaryResult } from '../lib/ipc/temporary-results';
 import { repolish } from '../lib/ipc/style-packs';
 import { copyTextToClipboard } from '../lib/ipc/vocab';
+import { armRecovery, listRecoveries, type RecoveryAvailability } from '../lib/ipc/recovery';
 import { isTauriNow } from '../lib/ipc/shared';
 import {
   copyTemporaryResult,
   historyFailure,
-  historyRows,
+  historyDisplayRows,
   retryHistoryText,
+  historyRecoveryAction,
+  armHistoryRecovery,
 } from '../lib/productHistory';
 import type { DictationSession } from '../lib/types';
 import { Btn, PageHeader } from './_atoms';
@@ -25,13 +28,25 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
   const [retrying, setRetrying] = useState<Set<string>>(new Set());
   const inFlight = useRef(new Set<string>());
   const [results, setResults] = useState<Record<string, string>>({});
+  const [recoveries, setRecoveries] = useState<RecoveryAvailability[]>([]);
+  const recoveryReceivedAt = useRef(0);
+  const [recoveryLoaded, setRecoveryLoaded] = useState(false);
   const refresh = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const [history, transient] = await Promise.all([listHistory(), listTemporaryResults()]);
-      setItems(historyRows(history));
-      setTemporary(historyRows(transient));
+      const [history, transient, recovery] = await Promise.all([
+        listHistory(),
+        listTemporaryResults(),
+        // Older hosts or a transient recovery error must not hide saved results.
+        listRecoveries().catch(() => null),
+      ]);
+      const display = historyDisplayRows(history, transient);
+      setItems(display.saved);
+      setTemporary(display.temporary);
+      recoveryReceivedAt.current = performance.now();
+      setRecoveries(recovery ?? []);
+      setRecoveryLoaded(recovery !== null);
       setResults({});
     } catch {
       setError('历史记录加载失败，请重试。');
@@ -42,6 +57,19 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+  useEffect(() => {
+    if (!recoveries.length) return;
+    const elapsed = performance.now() - recoveryReceivedAt.current;
+    const nextExpiry = Math.min(...recoveries.map((item) => item.expiresInSeconds * 1000));
+    const timer = window.setTimeout(
+      () => {
+        const age = performance.now() - recoveryReceivedAt.current;
+        setRecoveries((previous) => previous.filter((item) => item.expiresInSeconds * 1000 > age));
+      },
+      Math.max(0, nextExpiry - elapsed) + 10,
+    );
+    return () => window.clearTimeout(timer);
+  }, [recoveries]);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -124,6 +152,49 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
       setRetrying(new Set(inFlight.current));
     }
   };
+  const recoveryFor = (item: DictationSession) =>
+    historyRecoveryAction(
+      item,
+      recoveries.find((recovery) => recovery.sourceId === item.id),
+      recoveryReceivedAt.current,
+      performance.now(),
+    );
+  const recover = async (item: DictationSession) => {
+    if (inFlight.current.has(item.id)) return;
+    const action = recoveryFor(item);
+    if (!action) {
+      setMessage('这次重试已过期，请重新录音；已有文字仍可复制。');
+      return;
+    }
+    inFlight.current.add(item.id);
+    setRetrying(new Set(inFlight.current));
+    setMessage('');
+    try {
+      const ticket = await armHistoryRecovery(item.id, action, armRecovery, (text) =>
+        window.confirm(text),
+      );
+      if (ticket) setMessage('已准备好。回到要输入的位置，点击浮条上的“重试”。');
+    } catch {
+      setMessage('暂时无法重试。请结束当前录音后再试；已有结果仍保留。');
+      void refresh();
+    } finally {
+      inFlight.current.delete(item.id);
+      setRetrying(new Set(inFlight.current));
+    }
+  };
+  const failureReason = (item: DictationSession) => {
+    const recovery = recoveryFor(item);
+    if (recovery) return recovery.reason;
+    if (
+      recoveryLoaded &&
+      !item.rawTranscript.trim() &&
+      !item.finalText.trim() &&
+      (item.errorCode === 'transcribeFailed' || item.errorCode === 'emptyTranscript')
+    ) {
+      return '当前没有可重试的原录音，请重新录音。';
+    }
+    return historyFailure(item)?.reason;
+  };
   return (
     <section
       className="sm-content-page sm-history-page"
@@ -167,6 +238,7 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
           </p>
           {temporary.map((item) => {
             const text = item.finalText.trim() ? item.finalText : item.rawTranscript;
+            const recovery = recoveryFor(item);
             return (
               <article
                 key={item.id}
@@ -193,14 +265,23 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
                       lineHeight: 1.6,
                     }}
                   >
-                    {text}
+                    {text || historyEmptyText(item.errorCode)}
                   </p>
-                  {historyFailure(item) && (
+                  {failureReason(item) && (
                     <p style={{ fontSize: 12, color: 'var(--ol-ink-3)', margin: '6px 0 0' }}>
-                      {historyFailure(item)!.reason}
+                      {failureReason(item)}
                     </p>
                   )}
                 </div>
+                {recovery && (
+                  <Btn
+                    size="sm"
+                    disabled={retrying.has(item.id) || dismissing.has(item.id)}
+                    onClick={() => void recover(item)}
+                  >
+                    {retrying.has(item.id) ? '准备中…' : recovery.label}
+                  </Btn>
+                )}
                 <Btn
                   size="sm"
                   icon="copy"
@@ -227,6 +308,7 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
           const text =
             results[item.id] ?? (item.finalText.trim() ? item.finalText : item.rawTranscript);
           const failure = historyFailure(item);
+          const recovery = recoveryFor(item);
           return (
             <article
               key={item.id}
@@ -267,14 +349,24 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
                     重试整理结果，可复制；刷新后仍显示原记录。
                   </p>
                 )}
-                {failure && !results[item.id] && (
+                {(failure || recovery) && !results[item.id] && (
                   <div style={{ marginTop: 8, color: 'var(--ol-ink-3)', fontSize: 12 }}>
-                    {failure.reason}
-                    {item.rawTranscript.trim() && (
+                    {failureReason(item)}
+                    {(recovery || item.rawTranscript.trim()) && (
                       <span
                         style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, marginLeft: 8 }}
                       >
-                        {failure.canRetry && (
+                        {recovery && (
+                          <Btn
+                            size="sm"
+                            variant="ghost"
+                            disabled={retrying.has(item.id)}
+                            onClick={() => void recover(item)}
+                          >
+                            {retrying.has(item.id) ? '准备中…' : recovery.label}
+                          </Btn>
+                        )}
+                        {failure?.canRetry && (
                           <Btn
                             size="sm"
                             variant="ghost"

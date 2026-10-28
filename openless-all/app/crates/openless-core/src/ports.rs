@@ -296,6 +296,8 @@ pub enum EngineStage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineProgress {
+    /// Memory-only retry source, consumed inside Core; never published as a backend event.
+    RecoveryAudio(crate::recovery::RecoveryPcm),
     /// The recorder is registered; provider preparation may still be pending.
     CaptureReady,
     RecordingLevel { elapsed_ms: u64, level: f32 },

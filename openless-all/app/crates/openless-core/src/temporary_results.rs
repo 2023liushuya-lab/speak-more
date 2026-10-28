@@ -7,12 +7,14 @@ pub struct TemporaryResults {
 }
 impl TemporaryResults {
     pub fn full(&self) -> bool {
-        self.pending.len() >= 3
+        self.pending.iter().filter(|session|
+            !session.final_text.trim().is_empty() || !session.raw_transcript.trim().is_empty()).count() >= 3
     }
     /// True means the result is retained. Empty results and a new pending
     /// result beyond capacity are refused, so callers cannot report false success.
     pub fn keep(&mut self, session: DictationSession) -> bool {
-        if session.final_text.trim().is_empty() && session.raw_transcript.trim().is_empty() {
+        if session.final_text.trim().is_empty() && session.raw_transcript.trim().is_empty()
+            && !matches!(session.error_code.as_deref(), Some("transcribeFailed" | "emptyTranscript")) {
             return false;
         }
         if session.insert_status == HistoryInsertStatus::Inserted && session.error_code.is_none() {
@@ -29,6 +31,15 @@ impl TemporaryResults {
         } else {
             if self.full() {
                 return false;
+            }
+            // Empty ASR-failure cards describe a bounded recovery source, not
+            // text awaiting copying. They must never block later recording or
+            // grow forever after that source expires.
+            if self.pending.len() >= 3 {
+                if let Some(index) = self.pending.iter().position(|entry|
+                    entry.final_text.trim().is_empty() && entry.raw_transcript.trim().is_empty()) {
+                    self.pending.remove(index);
+                } else { return false; }
             }
             self.pending.push(session.clone());
         }

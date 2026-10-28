@@ -26,6 +26,8 @@ struct CapsuleOwners {
 }
 
 pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
+    #[cfg(not(mobile))]
+    crate::learning_toast::register(&app);
     let mut events = backend.subscribe();
     let backend_for_events = Arc::clone(&backend);
     tauri::async_runtime::spawn(async move {
@@ -51,6 +53,11 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
                         &mut capsule_owners,
                     )
                     .await;
+                    #[cfg(not(mobile))]
+                    {
+                        crate::learning_toast::on_event(&app, &backend_for_events, &event);
+                        crate::recovery_host::on_event(&app, &backend_for_events, &event);
+                    }
                 }
                 Err(EventRecvError::Lagged(dropped)) => {
                     log::warn!(
@@ -212,6 +219,9 @@ async fn forward_legacy_event(
             // send the core revision as the old hit-count payload.
             let _ = app.emit("vocab:updated", ());
         }
+        // A separate native feedback slot resolves this ID after legacy
+        // presentation, so hidden main windows also receive the short toast.
+        BackendEventKind::VocabularyLearned { .. } => {}
         BackendEventKind::DictationStateChanged(snapshot) => {
             if snapshot.phase == DictationPhase::Failed {
                 let stage = crate::failure_cases::pipeline_failure_stage(snapshot.failure_stage);
@@ -1510,6 +1520,8 @@ mod tests {
                     elapsed_ms: 321,
                     level: 0.25,
                     message: Some("fixture".to_string()),
+                    failure_reason: None,
+                    failure_stage: None,
                     translation_active: true,
                     recording_ready: phase != DictationPhase::Starting,
                 },

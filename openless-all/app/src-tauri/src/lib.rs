@@ -57,6 +57,12 @@ mod macos_streaming_input;
 mod native_audio_cue;
 #[cfg(not(mobile))]
 mod native_capsule;
+#[cfg(not(mobile))]
+mod recovery_host;
+#[cfg(not(mobile))]
+mod recovery_prompt;
+#[cfg(not(mobile))]
+mod learning_toast;
 mod qa_adapter;
 mod tauri_coordinator_host;
 // 托盘麦克风设备变更监听：macOS CoreAudio / Windows MMDevice 原生通知（空闲零唤醒），
@@ -315,6 +321,9 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_credentials,
             commands::set_credential,
             commands::list_history,
+            commands::list_recoveries,
+            commands::arm_recovery,
+            commands::dismiss_recovery,
             commands::list_temporary_results,
             commands::dismiss_temporary_result,
             commands::delete_history_entry,

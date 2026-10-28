@@ -23,3 +23,7 @@ History, dictionary and one Prompt share an 820-point reading width, consistent 
 Browser mock screenshots validate layout, not service configuration or native ASR/insertion. Native helper behavior tests validate controls and waveform state. Compiled development bundles require actual macOS verification and do not imply Apple notarization, five-app compatibility or Typeless performance parity.
 
 处理进度条从左向右累计填充，按后端识别、整理、回填阶段推进；只有成功完成才走满。阶段内部不返回精确工作量，因此不显示百分比、不按时长循环或自动走满；失败和取消不展示完成。
+
+失败后用同一石墨色视觉显示简短的重试浮条，提供关闭和重试。浮条不激活窗口，透明区域不拦截鼠标；用户回到输入框后明确点击重试，真正写入前选取当前光标。已发送粘贴但结果未知时先确认未填入，避免重复。开始新录音即收起旧条，历史里的恢复入口继续保留到缓存过期。
+
+自动学词实际保存成功后，显示约 2.4 秒的“已将「词语」加入词典”提示。提示不抢焦点，整块可穿透鼠标；重复词、保存失败和手动加词不冒出成功提示。录音和整理优先，旧提示的计时器不得关闭新任务界面。

@@ -1,6 +1,82 @@
 import type { PolishMode } from './types';
+import type { RecoveryAvailability, RecoveryKind, RecoveryTicket } from './ipc/recovery';
+
+export interface HistoryRecoveryAction {
+  kind: RecoveryKind;
+  label: string;
+  reason: string;
+  confirmation: string | null;
+}
+
+/** Eligibility comes from Core; stale UI metadata cannot reopen success/cancellation. */
+export function historyRecoveryAction(
+  item: {
+    id: string;
+    errorCode: string | null;
+    insertStatus?: string;
+    finalText: string;
+  },
+  recovery: RecoveryAvailability | undefined,
+  receivedAt: number,
+  now: number,
+): HistoryRecoveryAction | null {
+  if (
+    !recovery ||
+    recovery.sourceId !== item.id ||
+    !Number.isFinite(recovery.expiresInSeconds) ||
+    recovery.expiresInSeconds <= 0 ||
+    now - receivedAt >= recovery.expiresInSeconds * 1000 ||
+    item.errorCode === 'cancelled' ||
+    item.insertStatus === 'inserted'
+  )
+    return null;
+  if (recovery.kind === 'transcription')
+    return {
+      kind: recovery.kind,
+      label: '重试识别',
+      reason: '可用原录音重新识别，完成后回填到当前输入框。',
+      confirmation: null,
+    };
+  if (!item.finalText.trim()) return null;
+  const uncertain =
+    recovery.requiresConfirmation ||
+    item.insertStatus === 'pasteSent' ||
+    item.errorCode === 'outcomeUnknown';
+  return {
+    kind: recovery.kind,
+    label: '重试回填',
+    reason: uncertain
+      ? '尚未确认是否已填入。请先检查输入框，避免重复。'
+      : '文字已保留，可重新填入当前输入框。',
+    confirmation: uncertain
+      ? '上次可能已填入文字。请先检查目标输入框，确认没有填入后再重试，以免重复。确认继续？'
+      : null,
+  };
+}
+
+export async function armHistoryRecovery(
+  sourceId: string,
+  action: HistoryRecoveryAction,
+  arm: (sourceId: string) => Promise<RecoveryTicket>,
+  confirm: (message: string) => boolean,
+): Promise<RecoveryTicket | null> {
+  if (action.confirmation && !confirm(action.confirmation)) return null;
+  return arm(sourceId);
+}
+
 export function historyRows<T extends { createdAt: string }>(rows: T[]): T[] {
   return [...rows].sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+}
+/** A live result can be newer than its saved row when a disk update failed. */
+export function historyDisplayRows<T extends { id: string; createdAt: string }>(
+  saved: T[],
+  temporary: T[],
+): { saved: T[]; temporary: T[] } {
+  const liveIds = new Set(temporary.map((item) => item.id));
+  return {
+    saved: historyRows(saved.filter((item) => !liveIds.has(item.id))),
+    temporary: historyRows(temporary),
+  };
 }
 export async function retryHistoryText(
   raw: string,

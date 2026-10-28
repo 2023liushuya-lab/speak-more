@@ -2366,6 +2366,8 @@ impl ActiveTextInsertion {
 }
 
 struct BackendEngineProgress {
+    recovery: Arc<Mutex<crate::recovery::RecoveryStore>>,
+    task_spawner: Arc<dyn TaskSpawner>,
     events: Arc<EventBus>,
     state: Arc<RwLock<MutableState>>,
     phase_changed: Arc<tokio::sync::Notify>,
@@ -2376,6 +2378,14 @@ struct BackendEngineProgress {
 impl EngineProgressSink for BackendEngineProgress {
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError> {
         match progress {
+            EngineProgress::RecoveryAudio(pcm) => {
+                let state = self.state.read().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                if let Some(context) = state.dictation_context.as_ref() {
+                    self.recovery.lock().unwrap().audio(session_id, pcm, Arc::clone(context));
+                    recovery_api::schedule_expiry(Arc::clone(&self.recovery), Arc::clone(&self.task_spawner));
+                }
+            }
             EngineProgress::CaptureReady => {
                 let state = self.state.read().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;
@@ -2652,6 +2662,7 @@ pub struct OpenLessBackend {
     vocabulary_revision: Arc<AtomicU64>,
     history: Arc<HistoryStore>,
     temporary_results: Mutex<crate::temporary_results::TemporaryResults>,
+    recovery: Arc<Mutex<crate::recovery::RecoveryStore>>,
     history_revision: Arc<AtomicU64>,
     activity: Arc<ActivityStore>,
     style_packs: Arc<StylePackStore>,
@@ -2696,6 +2707,8 @@ impl Drop for VoiceActivationHandoffGuard {
 
 #[path = "cloud_sync_e2ee/api.rs"]
 mod encrypted_sync_api;
+#[path = "recovery/api.rs"]
+mod recovery_api;
 #[path = "github_private_sync/backend.rs"]
 mod private_sync_api;
 
@@ -2772,12 +2785,16 @@ impl EditObservationSink for CoreEditObservationSink {
                 {
                     Ok(added) => {
                         published = true;
-                        if added.is_some() {
+                        if let Some(entry) = added {
                             let revision =
                                 self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
                             self.events.publish(
                                 None,
                                 BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
+                            );
+                            self.events.publish(
+                                Some(self.session_id),
+                                BackendEventKind::VocabularyLearned { entry_id: entry.id },
                             );
                         }
                     }
@@ -3460,6 +3477,7 @@ impl OpenLessBackend {
             vocabulary_revision,
             history: repositories.history,
             temporary_results: Mutex::new(Default::default()),
+            recovery: Arc::new(Mutex::new(Default::default())),
             history_revision,
             activity: repositories.activity,
             style_packs: repositories.style_packs,
@@ -5053,6 +5071,8 @@ impl OpenLessBackend {
 
     fn engine_progress_sink(&self) -> Arc<dyn EngineProgressSink> {
         Arc::new(BackendEngineProgress {
+            recovery: Arc::clone(&self.recovery),
+            task_spawner: Arc::clone(&self.deps.task_spawner),
             events: Arc::clone(&self.events),
             state: Arc::clone(&self.state),
             phase_changed: Arc::clone(&self.phase_changed),
@@ -5151,6 +5171,7 @@ impl OpenLessBackend {
     }
 
     pub async fn shutdown(&self) -> Result<(), BackendError> {
+        self.clear_recoveries();
         let _lifecycle_gate = self.backend_lifecycle_gate.lock().await;
         self.backend_shutdown_requested
             .store(true, Ordering::Release);
@@ -7325,6 +7346,7 @@ impl OpenLessBackend {
             .pending_count()
     }
     pub fn dismiss_temporary_result(&self, id: &str) {
+        self.discard_recovery_source(id);
         self.temporary_results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -7417,6 +7439,7 @@ impl OpenLessBackend {
     }
 
     pub fn delete_history(&self, id: &str) -> Result<(), BackendError> {
+        self.discard_recovery_source(id);
         self.history.delete(id)?;
         self.publish_history_changed();
         Ok(())
@@ -7523,6 +7546,7 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history(&self) -> Result<(), BackendError> {
+        self.clear_recoveries();
         self.history.clear()?;
         self.temporary_results
             .lock()
@@ -7553,6 +7577,10 @@ impl OpenLessBackend {
 
     pub fn list_vocabulary(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
         self.vocabulary.list()
+    }
+
+    pub fn get_vocabulary_entry(&self, id: &str) -> Result<Option<DictionaryEntry>, BackendError> {
+        self.vocabulary.get(id)
     }
 
     /// Return enabled vocabulary phrases in persisted order. Hosts reuse this
@@ -7614,11 +7642,20 @@ impl OpenLessBackend {
     }
 
     fn arm_edit_observation(
-        &self,
-        session_id: SessionId,
-        enabled: bool,
-        insert_outcome: Option<InsertOutcome>,
-        typed_text: &str,
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+    ) {
+        self.arm_owned_edit_observation(session_id, enabled, insert_outcome, typed_text, false);
+    }
+
+    fn arm_recovery_edit_observation(
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+    ) {
+        self.arm_owned_edit_observation(session_id, enabled, insert_outcome, typed_text, true);
+    }
+
+    fn arm_owned_edit_observation(
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+        recovery_owner: bool,
     ) {
         // Privacy changes are not a frozen dictation option. Serialize this
         // native registration with settings updates so a mid-session opt-out
@@ -7632,9 +7669,10 @@ impl OpenLessBackend {
         // reading any document for an obsolete completion.
         {
             let state = self.state.read().expect("backend state lock poisoned");
-            if state.dictation.session_id != Some(session_id)
-                || state.dictation.phase != DictationPhase::Completed
-            {
+            if recovery_owner {
+                if !self.recovery_attempt_active(session_id) { return; }
+            } else if state.dictation.session_id != Some(session_id)
+                || state.dictation.phase != DictationPhase::Completed {
                 return;
             }
         }
@@ -8982,7 +9020,7 @@ impl OpenLessBackend {
                     self.persist_failed_dictation(
                         &context,
                         session_id,
-                        "insertFailed",
+                        if error.code == BackendErrorCode::OutcomeUnknown { "outcomeUnknown" } else { "insertFailed" },
                         engine_result.raw_text.clone(),
                         engine_result.polished_text.clone(),
                         engine_result.polish_source.clone(),
@@ -9281,6 +9319,11 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
         };
+        if matches!(insert_outcome, Some(InsertOutcome::Inserted)) || !context.insertion.enabled {
+            self.discard_recovery_source(&result.session_id.to_string());
+        } else {
+            self.retain_recovery_failure(result.session_id, session.clone(), Arc::new(context.clone()));
+        }
         if let Err(error) = self.upsert_history(
             session,
             preferences.history_retention_days,
@@ -9364,6 +9407,7 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
         };
+        self.retain_recovery_failure(session_id, session.clone(), Arc::new(context.clone()));
         if let Err(error) = self.upsert_history(
             session,
             preferences.history_retention_days,
@@ -9403,6 +9447,12 @@ impl OpenLessBackend {
         let mut state = self.state.write().expect("backend state lock poisoned");
         if state.dictation.session_id != Some(session_id) {
             return;
+        }
+        {
+            let mut recovery = self.recovery.lock().unwrap();
+            if recovery.records.get(&session_id).is_some_and(|record| record.entry.is_none()) {
+                recovery.remove(session_id);
+            }
         }
         state.dictation = DictationStateSnapshot::default();
         state.dictation_context = None;
@@ -9814,6 +9864,7 @@ impl OpenLessBackend {
             self.phase_changed.notify_waiters();
             (active, preserve_quick_note)
         };
+        self.discard_recovery_source(&active.to_string());
         // Settle history before tearing down adapters. The abandoned starter can
         // observe Cancelled as soon as cancel_session_adapters runs; rewriting or
         // deleting the draft first prevents it from racing remove_recording_draft
@@ -10295,6 +10346,7 @@ mod tests {
     #[test]
     fn auto_learning_adds_correct_word_once_and_rejects_stale_edits() {
         let (backend, _) = backend();
+        let before_learning = backend.events.replay_after(0).latest_sequence;
         let mut prefs = backend.get_preferences();
         prefs.vocabulary_learning_enabled = true;
         prefs.vocabulary_learning_settings = serde_json::from_value(serde_json::json!({"autoAdd":true})).unwrap();
@@ -10315,6 +10367,14 @@ mod tests {
         assert!(sink.publish(edit.clone()));
         let entries = backend.list_vocabulary().unwrap();
         assert_eq!(entries.iter().filter(|entry| entry.phrase=="Codex").count(),1);
+        let learned = backend.events.replay_after(before_learning).events.into_iter()
+            .filter(|event| matches!(event.kind, BackendEventKind::VocabularyLearned { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].session_id, Some(sink.session_id));
+        let BackendEventKind::VocabularyLearned { entry_id } = &learned[0].kind else { unreachable!() };
+        assert_eq!(backend.get_vocabulary_entry(entry_id).unwrap().unwrap().phrase, "Codex");
+        assert!(!serde_json::to_string(&learned[0]).unwrap().contains("Codex"));
         assert!(backend.pending_corrections().is_empty());
         assert!(sink.publish(edit.clone()));
         assert_eq!(backend.list_vocabulary().unwrap().len(),entries.len());
@@ -10331,6 +10391,32 @@ mod tests {
         prefs.vocabulary_learning_enabled = false;
         backend.update_settings(prefs, crate::SettingsUpdateOptions::STRICT, &crate::NoopSettingsRuntime).unwrap();
         assert!(!sink.publish(edit));
+        assert_eq!(backend.events.replay_after(before_learning).events.iter()
+            .filter(|event| matches!(event.kind, BackendEventKind::VocabularyLearned { .. })).count(), 1);
+    }
+
+    #[test]
+    fn automatic_learning_never_announces_a_failed_persistence() {
+        let (backend, _) = backend();
+        let directory = TestDataDir::new("learning-notice-save-failure");
+        std::fs::create_dir_all(&directory.path).unwrap();
+        // A directory cannot be decoded/replaced as the dictionary file. The
+        // fixture is isolated and contains no user vocabulary.
+        let vocabulary = Arc::new(crate::vocabulary::DictionaryStore::at_path(directory.path.clone()));
+        let sink = CoreEditObservationSink {
+            session_id: SessionId::new(), vocabulary,
+            vocabulary_revision: Arc::clone(&backend.vocabulary_revision),
+            settings_write_gate: Arc::clone(&backend.settings_write_gate),
+            settings: crate::shared_types::VocabularyLearningSettings { auto_add: true, ..Default::default() },
+            expected_generation: backend.edit_observation_generation.load(Ordering::Acquire),
+            generation: Arc::clone(&backend.edit_observation_generation),
+            typed_text: "项目代号是 ZIP".into(),
+            pending: Arc::clone(&backend.pending_corrections), events: Arc::clone(&backend.events),
+        };
+        let before_learning = backend.events.replay_after(0).latest_sequence;
+        assert!(!sink.publish(crate::host_document::minimal_edit("项目代号是 ZIP", "项目代号是 VIP").unwrap()));
+        assert!(backend.events.replay_after(before_learning).events.iter()
+            .all(|event| !matches!(event.kind, BackendEventKind::VocabularyLearned { .. })));
     }
 
     #[test]
@@ -19358,6 +19444,8 @@ mod tests {
         backend.start().await.unwrap();
         let session = backend.start_dictation().await.unwrap();
         let progress = BackendEngineProgress {
+            recovery: Arc::clone(&backend.recovery),
+            task_spawner: Arc::clone(&backend.deps.task_spawner),
             events: Arc::clone(&backend.events),
             state: Arc::clone(&backend.state),
             phase_changed: Arc::clone(&backend.phase_changed),

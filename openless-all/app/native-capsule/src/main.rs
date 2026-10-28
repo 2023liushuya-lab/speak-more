@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 mod borderless;
+mod notice;
 mod platform;
 mod pointer_region;
 
@@ -22,6 +23,7 @@ struct CapsuleApp {
     window: Arc<winit::window::Window>,
     capsule: DefaultCapsule,
     borderless: borderless::BorderlessCapsule,
+    notice: notice::NoticeRenderer,
     reduce_motion: bool,
     #[cfg(target_os = "macos")]
     mouse_passthrough: Option<bool>,
@@ -31,7 +33,12 @@ struct CapsuleApp {
 impl CapsuleApp {
     fn sync_pointer_region(&mut self, point: Option<egui::Pos2>) {
         let passthrough = self.frame.as_ref().is_none_or(|frame| {
-            pointer_region::mouse_passthrough(frame, point, self.borderless.pointer_region())
+            let region = if frame.state.notice_kind.is_some() {
+                self.notice.pointer_region()
+            } else {
+                self.borderless.pointer_region()
+            };
+            pointer_region::mouse_passthrough(frame, point, region)
         });
         if self.mouse_passthrough != Some(passthrough)
             && self.window.set_cursor_hittest(!passthrough).is_ok()
@@ -74,7 +81,8 @@ impl eframe::App for CapsuleApp {
                     #[cfg(not(target_os = "macos"))]
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
-                            !frame.interactive || frame.leaving || frame.state.selection_polish,
+                            !frame.interactive || frame.leaving || frame.state.selection_polish
+                                || frame.state.notice_kind == Some(openless_capsule::CapsuleNoticeKind::VocabularyLearned),
                         ));
                     self.frame = Some(*frame);
                     if !self.shown {
@@ -102,7 +110,9 @@ impl eframe::App for CapsuleApp {
             ThemeMode::Dark => true,
             ThemeMode::System => ui.ctx().system_theme() == Some(egui::Theme::Dark),
         };
-        let action = if frame.state.selection_polish {
+        let action = if frame.state.notice_kind.is_some() {
+            self.notice.show(ui, frame)
+        } else if frame.state.selection_polish {
             self.capsule.show(ui, frame, dark, self.reduce_motion)
         } else {
             self.borderless.show(ui, frame, dark, self.reduce_motion)
@@ -353,6 +363,7 @@ fn main() -> eframe::Result<()> {
                 frame: None,
                 shown: false,
                 window,
+                notice: notice::NoticeRenderer::default(),
                 capsule: DefaultCapsule::default(),
                 borderless: borderless::BorderlessCapsule::default(),
                 reduce_motion: platform::reduce_motion(),

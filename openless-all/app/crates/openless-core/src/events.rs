@@ -425,6 +425,9 @@ pub enum BackendEventKind {
     CredentialsChanged(CredentialsStatus),
     HistoryChanged(HistoryChange),
     VocabularyChanged(VocabularyChange),
+    /// A newly persisted automatic correction. Keep the phrase out of event
+    /// replay and general host broadcasts; presentation resolves this one ID.
+    VocabularyLearned { entry_id: String },
     StylePacksChanged(StylePackChange),
     CloudSyncStateChanged(crate::cloud_sync_e2ee::EncryptedSyncEvent),
     CloudSyncConflictDetected(crate::cloud_sync_e2ee::EncryptedSyncConflictEvent),

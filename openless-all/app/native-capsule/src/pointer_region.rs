@@ -1,6 +1,6 @@
 //! Mouse ownership is limited to the shell actually painted this frame.
 use eframe::egui::{Pos2, Rect};
-use openless_capsule::Frame;
+use openless_capsule::{CapsuleNoticeKind, Frame};
 
 /// Recover hover while AppKit ignores this window. Actual button events, including
 /// their original position and ordering, remain exclusively owned by the OS.
@@ -80,6 +80,7 @@ pub fn mouse_passthrough(
     !frame.interactive
         || frame.leaving
         || frame.state.selection_polish
+        || frame.state.notice_kind == Some(CapsuleNoticeKind::VocabularyLearned)
         || !point
             .zip(region)
             .is_some_and(|(point, region)| region.contains(point))
