@@ -13,6 +13,7 @@
 mod product_isolation;
 mod product_logging;
 mod product_metrics;
+mod failure_cases;
 mod product_window;
 
 // ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────

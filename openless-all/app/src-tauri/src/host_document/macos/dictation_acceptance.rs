@@ -61,7 +61,7 @@ pub(crate) fn run_long_dictation_target_and_real_paste() {
         .parse()
         .unwrap();
     assert!((1..=180).contains(&seconds));
-    let target = capture_dictation_target(crate::selection::capture_selection_insertion_target())
+    let target = capture_strict_dictation_target(crate::selection::capture_selection_insertion_target())
         .expect("native target capture failed");
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(seconds) {
@@ -85,7 +85,7 @@ pub(crate) fn run_long_dictation_target_and_real_paste() {
         .expect("explicit generated text fixture required");
     let text = std::fs::read_to_string(fixture).unwrap();
     assert!(!text.trim().is_empty() && text.len() < 20_000);
-    let status = apply_dictation_target(&target, &text, |current| {
+    let status = apply_strict_dictation_target(&target, &text, |current| {
         crate::insertion::TextInserter::new().insert_guarded(
             &text,
             true,
@@ -122,7 +122,7 @@ pub(crate) fn run_long_dictation_target_and_real_paste() {
         std::thread::sleep(Duration::from_millis(30));
     }
     assert!(
-        apply_dictation_target(&target, &text, |_| panic!("duplicate paste attempted")).is_err()
+        apply_strict_dictation_target(&target, &text, |_| panic!("duplicate paste attempted")).is_err()
     );
     println!("PASS native target survived {seconds}s; actual paste readback and duplicate protection confirmed");
 }
@@ -131,7 +131,7 @@ pub(crate) fn run_long_dictation_target_and_real_paste() {
 #[ignore = "requires the explicitly named disposable TextEdit document foreground"]
 fn native_edit_then_revert_still_blocks_paste() {
     owned_document();
-    let target = capture_dictation_target(crate::selection::capture_selection_insertion_target())
+    let target = capture_strict_dictation_target(crate::selection::capture_selection_insertion_target())
         .expect("native target capture failed");
     let changed = format!("{}验收中的手动编辑", target.original.text);
     unsafe {
@@ -174,7 +174,7 @@ fn native_edit_then_revert_still_blocks_paste() {
         assert_eq!(result, AX_ERROR_SUCCESS);
     }
     assert!(
-        apply_dictation_target(&target, "must never paste", |_| panic!(
+        apply_strict_dictation_target(&target, "must never paste", |_| panic!(
             "paste attempted after a real edit"
         ))
         .is_err()

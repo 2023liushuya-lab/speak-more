@@ -241,8 +241,18 @@ enum GatedElement {
 /// `AXUIElementSetMessagingTimeout` is also set here; without it AX's ~6s
 /// default freezes the worker against a stuck app — the most important line
 /// in this module.
-unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement {
-    if let Some(reason) = evaluate_gate(&gate) {
+unsafe fn focused_element_passing_the_gate(gate: GateInputs) -> GatedElement {
+    focused_element_with_gate(gate, evaluate_gate)
+}
+
+// Metadata-only access: callers must never read AXValue, AXSelectedText or
+// AXStringForRange through this capability.
+unsafe fn focused_insertion_element(gate: GateInputs) -> GatedElement {
+    focused_element_with_gate(gate, super::evaluate_insertion_gate)
+}
+
+unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInputs) -> Option<super::BlockReason>) -> GatedElement {
+    if let Some(reason) = evaluate(&gate) {
         return GatedElement::Blocked(reason);
     }
 
@@ -291,7 +301,7 @@ unsafe fn focused_element_passing_the_gate(mut gate: GateInputs) -> GatedElement
     gate.secure_input = crate::unicode_keystroke::is_secure_input_enabled();
     gate.role = copy_string_attr(focused, b"AXRole\0");
     gate.subrole = copy_string_attr(focused, b"AXSubrole\0");
-    if let Some(reason) = evaluate_gate(&gate) {
+    if let Some(reason) = evaluate(&gate) {
         CFRelease(focused as CFTypeRef);
         return GatedElement::Blocked(reason);
     }
@@ -462,9 +472,20 @@ pub(super) fn capture_voice_edit_target() -> Result<
     String,
 > {
     unsafe {
-        let GatedElement::Ready(element) = focused_element_passing_the_gate(voice_edit_gate())
-        else {
-            return Err("voiceEditTargetUnavailable".into());
+        let gate = voice_edit_gate();
+        let target_bundle = gate.bundle_id.clone();
+        let element = match focused_element_passing_the_gate(gate) {
+            GatedElement::Ready(element) => element,
+            GatedElement::Blocked(reason) => {
+                let code = match reason {
+                    super::BlockReason::SecureInput => "secureInputActive",
+                    super::BlockReason::SecureTextField => "secureTextField",
+                    super::BlockReason::BlockedApp => "blockedApp",
+                };
+                crate::failure_cases::record(crate::failure_cases::Phase::Capture, code, None, target_bundle.as_deref());
+                return Err("voiceEditTargetUnavailable".into());
+            }
+            GatedElement::Unavailable(_) => return Err("voiceEditTargetUnavailable".into()),
         };
         let retained = SendableElement::retained(element);
         CFRelease(element as CFTypeRef);
@@ -1686,7 +1707,7 @@ mod tests {
 /// Dictation owns a local, non-serialized fingerprint and a sticky edit epoch.
 /// Losing focus or changing text/selection invalidates it even if later reverted.
 #[derive(Clone)]
-pub(crate) struct DictationTarget {
+pub(crate) struct StrictDictationTarget {
     original: VoiceEditTarget,
     guard: Arc<super::dictation_guard::CommitGuard>,
     watch: Arc<DictationTargetWatch>,
@@ -1700,6 +1721,7 @@ impl Drop for DictationTargetWatch {
     }
 }
 struct DictationObserverContext {
+    target_bundle: Option<String>,
     original: VoiceEditTarget,
     guard: Arc<super::dictation_guard::CommitGuard>,
 }
@@ -1719,8 +1741,18 @@ unsafe extern "C" fn dictation_target_changed(
         };
         crate::product_metrics::record(stage, None, None, None);
         match current_dictation_fingerprint(&context.original) {
-            Ok((current, same)) => context.guard.observe(&current, same, true),
-            Err(_) => context.guard.invalidate(),
+            Ok((current, same)) => {
+                if let Some(reason) = context.guard.validation_failure(&current, same, true) {
+                    if reason != "dictationTargetInvalidated" {
+                        crate::failure_cases::record(crate::failure_cases::Phase::Guard, reason, None, context.target_bundle.as_deref());
+                    }
+                }
+                context.guard.observe(&current, same, true);
+            }
+            Err(reason) => {
+                crate::failure_cases::record(crate::failure_cases::Phase::Guard, &reason, None, context.target_bundle.as_deref());
+                context.guard.invalidate();
+            }
         }
     }
 }
@@ -1808,9 +1840,9 @@ fn current_dictation_fingerprint(
         ))
     }
 }
-pub(crate) fn capture_dictation_target(
+pub(crate) fn capture_strict_dictation_target(
     selection_target: crate::selection::SelectionInsertionTarget,
-) -> Result<DictationTarget, String> {
+) -> Result<StrictDictationTarget, String> {
     let (_, _, original) = capture_voice_edit_target()?;
     if !unsafe { dictation_editable(original.element.as_ref()) } {
         return Err("dictationTargetNotEditable".into());
@@ -1832,13 +1864,15 @@ pub(crate) fn capture_dictation_target(
             // The boxed context outlives registration and is dropped only after
             // all notifications and the runloop source have been removed.
             let observer_context = Box::new(DictationObserverContext {
+                target_bundle: crate::selection::bundle_id_for_target(&selection_target),
                 original: observer_original,
                 guard: Arc::clone(&thread_guard),
             });
             let mut observer: AxObserverRef = std::ptr::null_mut();
-            if AXObserverCreate(pid, dictation_target_changed, &mut observer) != AX_ERROR_SUCCESS
-                || observer.is_null()
-            {
+            let create_error = AXObserverCreate(pid, dictation_target_changed, &mut observer);
+            if create_error != AX_ERROR_SUCCESS || observer.is_null() {
+                crate::failure_cases::record_native(crate::failure_cases::Phase::Capture,
+                    "dictationTargetObserverCreate", crate::selection::bundle_id_for_target(&selection_target).as_deref(), create_error);
                 let _ = ready_tx.send(false);
                 return;
             }
@@ -1854,16 +1888,17 @@ pub(crate) fn capture_dictation_target(
                     continue;
                 }
                 if let Some(notification) = cfstring_from_static(name) {
-                    if AXObserverAddNotification(
+                    let add_error = AXObserverAddNotification(
                         observer,
                         watched,
                         notification,
                         observer_context.as_ref() as *const DictationObserverContext as *mut c_void,
-                    ) == AX_ERROR_SUCCESS
-                    {
+                    );
+                    if add_error == AX_ERROR_SUCCESS {
                         notifications.push((watched, notification));
                     } else {
                         crate::product_metrics::record_target_failure(failure, None);
+                        crate::failure_cases::record_native(crate::failure_cases::Phase::Capture, failure, crate::selection::bundle_id_for_target(&selection_target).as_deref(), add_error);
                         CFRelease(notification);
                     }
                 }
@@ -1888,6 +1923,7 @@ pub(crate) fn capture_dictation_target(
             while !stop.load(Ordering::Acquire) {
                 if !crate::selection::selection_insertion_target_is_current(&selection_target) {
                     crate::product_metrics::record(crate::product_metrics::Stage::TargetAppChanged, None, None, None);
+                    crate::failure_cases::record(crate::failure_cases::Phase::Guard, "dictationTargetAppChanged", None, crate::selection::bundle_id_for_target(&selection_target).as_deref());
                     thread_guard.invalidate();
                     break;
                 }
@@ -1896,6 +1932,7 @@ pub(crate) fn capture_dictation_target(
                     CFRunLoopRunResult::Finished
                 ) {
                     crate::product_metrics::record(crate::product_metrics::Stage::TargetObserverStopped, None, None, None);
+                    crate::failure_cases::record(crate::failure_cases::Phase::Guard, "dictationTargetObserverStopped", None, crate::selection::bundle_id_for_target(&selection_target).as_deref());
                     thread_guard.invalidate();
                     break;
                 }
@@ -1916,14 +1953,14 @@ pub(crate) fn capture_dictation_target(
     }
     let (current, same) = current_dictation_fingerprint(&original)?;
     guard.validate(&current, same, true)?;
-    Ok(DictationTarget {
+    Ok(StrictDictationTarget {
         original,
         guard,
         watch,
     })
 }
-pub(crate) fn apply_dictation_target(
-    target: &DictationTarget,
+pub(crate) fn apply_strict_dictation_target(
+    target: &StrictDictationTarget,
     text: &str,
     insert: impl FnOnce(&dyn Fn() -> bool) -> crate::types::InsertStatus,
 ) -> Result<crate::types::InsertStatus, String> {
@@ -1974,3 +2011,7 @@ pub(crate) fn apply_dictation_target(
         std::thread::sleep(Duration::from_millis(15));
     }
 }
+
+#[path = "macos/insertion_target.rs"]
+mod insertion_target;
+pub(crate) use insertion_target::{DictationTarget, capture_dictation_target, apply_dictation_target};

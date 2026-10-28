@@ -1,0 +1,302 @@
+//! Local, bounded failure metadata. Never accepts speech, document text or raw errors.
+use serde::Serialize;
+use std::{
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    sync::{mpsc, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const LIMIT: u64 = 512 * 1024;
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    Capture,
+    Guard,
+    Dispatch,
+    Pipeline,
+}
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AppFamily {
+    Codex,
+    Terminal,
+    TextEdit,
+    Browser,
+    Other,
+}
+fn app_family(bundle: Option<&str>) -> AppFamily {
+    match bundle {
+        Some("com.openai.codex") => AppFamily::Codex,
+        Some("com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty") => {
+            AppFamily::Terminal
+        }
+        Some("com.apple.TextEdit") => AppFamily::TextEdit,
+        Some("com.google.Chrome" | "com.apple.Safari" | "org.mozilla.firefox") => {
+            AppFamily::Browser
+        }
+        _ => AppFamily::Other,
+    }
+}
+/// Return literals only. Unknown strings can contain secrets and are never serialized.
+fn reason_code(reason: &str) -> &'static str {
+    match reason {
+        "voiceEditDocumentLengthUnknown" => "document_length_unknown",
+        "voiceEditDocumentTooLarge" => "document_too_large",
+        "voiceEditValueUnavailable" => "document_value_unavailable",
+        "voiceEditValueLengthMismatch" => "document_length_mismatch",
+        "voiceEditRangeUnavailable" => "selection_range_unavailable",
+        "voiceEditTargetUnavailable" | "dictationTargetUnavailable" => "target_unavailable",
+        "voiceEditTargetChanged" | "dictationTargetChanged" => "target_changed",
+        "dictationTargetNotEditable" => "target_not_editable",
+        "dictationTargetObserverValue" => "value_notification_failed",
+        "dictationTargetObserverSelection" => "selection_notification_failed",
+        "dictationTargetObserverFocus" => "focus_notification_failed",
+        "dictationTargetObserverWindow" => "window_notification_failed",
+        "dictationTargetObserverCreate" => "observer_create_failed",
+        "dictationTargetUnobservable" => "target_not_observable",
+        "dictationTargetObserverTimeout" => "observer_start_timeout",
+        "dictationTargetElementChanged" => "element_changed",
+        "dictationTargetProcessChanged" => "process_changed",
+        "dictationTargetTextChanged" => "document_changed",
+        "dictationTargetRangeChanged" => "selection_changed",
+        "dictationTargetAppChanged" => "foreground_app_changed",
+        "dictationTargetObserverStopped" => "observer_stopped",
+        "secureTextField" => "secure_text_field",
+        "blockedApp" => "app_blocked_by_privacy_gate",
+        "dictationTargetUnsafe" => "target_unsafe",
+        "dictationTargetInvalidated" => "target_invalidated",
+        "dictationTargetReadChanged" => "target_changed_during_read",
+        "accessibilityDenied" => "accessibility_denied",
+        "secureInputActive" => "secure_input_active",
+        "clipboardWriteFailed" => "clipboard_write_failed",
+        "pasteDispatchFailed" => "paste_dispatch_failed",
+        "PermissionDenied" => "permission_denied",
+        "Provider" => "provider_failure",
+        "Network" => "network_failure",
+        "Timeout" => "processing_timeout",
+        "Busy" => "busy",
+        "InvalidArgument" => "configuration_invalid",
+        "InvalidState" => "invalid_state",
+        "Platform" => "platform_failure",
+        "Unsupported" => "unsupported",
+        "Internal" => "internal_failure",
+        "OutcomeUnknown" => "outcome_unknown",
+        "pipelineFailed" => "pipeline_failed",
+        "captureReasonUnavailable" => "capture_reason_unavailable",
+        _ => "unclassified",
+    }
+}
+#[derive(Serialize)]
+struct Case {
+    schema: u8,
+    time_ms: u64,
+    version: &'static str,
+    phase: Phase,
+    reason: &'static str,
+    target_app: AppFamily,
+    session_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_error: Option<i32>,
+}
+impl Case {
+    fn new(
+        phase: Phase,
+        reason: &str,
+        session_id: Option<uuid::Uuid>,
+        bundle: Option<&str>,
+    ) -> Self {
+        Self {
+            schema: 1,
+            time_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            version: env!("CARGO_PKG_VERSION"),
+            phase,
+            reason: reason_code(reason),
+            target_app: app_family(bundle),
+            session_id,
+            native_error: None,
+        }
+    }
+}
+struct Journal {
+    directory: PathBuf,
+    limit: u64,
+}
+impl Journal {
+    fn append(&self, case: &Case) -> io::Result<()> {
+        fs::create_dir_all(&self.directory)?;
+        let file = self.directory.join("failure-cases.jsonl");
+        let backup = self.directory.join("failure-cases.previous.jsonl");
+        // Refuse links: diagnostics must never overwrite an unrelated local file.
+        for path in [&file, &backup] {
+            if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "failure journal path is a symlink",
+                ));
+            }
+        }
+        let mut bytes = serde_json::to_vec(case)?;
+        bytes.push(b'\n');
+        if fs::metadata(&file).is_ok_and(|m| m.len() + bytes.len() as u64 > self.limit) {
+            if backup.exists() {
+                fs::remove_file(&backup)?;
+            }
+            fs::rename(&file, &backup)?;
+        }
+        let mut options = fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut output = options.open(&file)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        output.write_all(&bytes)
+    }
+}
+static QUEUE: OnceLock<Option<mpsc::SyncSender<Case>>> = OnceLock::new();
+pub(crate) fn record(
+    phase: Phase,
+    reason: &str,
+    session: Option<uuid::Uuid>,
+    bundle: Option<&str>,
+) {
+    enqueue(Case::new(phase, reason, session, bundle));
+}
+pub(crate) fn record_native(phase: Phase, reason: &str, bundle: Option<&str>, native_error: i32) {
+    let mut case = Case::new(phase, reason, None, bundle);
+    case.native_error = Some(native_error);
+    enqueue(case);
+}
+fn enqueue(case: Case) {
+    let sender = QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel(128);
+        let journal = Journal {
+            directory: crate::log_dir_path(),
+            limit: LIMIT,
+        };
+        std::thread::Builder::new()
+            .name("speak-more-failure-cases".into())
+            .spawn(move || {
+                for case in rx {
+                    let _ = journal.append(&case);
+                }
+            })
+            .ok()?;
+        Some(tx)
+    });
+    if let Some(sender) = sender {
+        let _ = sender.try_send(case);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn raw_errors_and_unrecognized_app_names_never_enter_the_record() {
+        let case = Case::new(
+            Phase::Capture,
+            "Bearer PRIVATE-KEY speech text",
+            None,
+            Some("private.app.and.secret"),
+        );
+        let json = serde_json::to_string(&case).unwrap();
+        assert!(
+            !json.contains("PRIVATE") && !json.contains("speech") && !json.contains("private.app")
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["reason"], "unclassified");
+        assert_eq!(value["target_app"], "other");
+        assert_eq!(value.as_object().unwrap().len(), 7);
+    }
+    #[test]
+    fn records_distinguish_capture_guard_and_dispatch_failures() {
+        let id = uuid::Uuid::new_v4();
+        let case = Case::new(
+            Phase::Guard,
+            "dictationTargetRangeChanged",
+            Some(id),
+            Some("com.openai.codex"),
+        );
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["reason"], "selection_changed");
+        assert_eq!(value["phase"], "guard");
+        assert_eq!(value["target_app"], "codex");
+        assert_eq!(value["session_id"], id.to_string());
+        assert_eq!(reason_code("accessibilityDenied"), "accessibility_denied");
+        assert_eq!(reason_code("secureInputActive"), "secure_input_active");
+    }
+    #[test]
+    fn native_error_numbers_do_not_require_raw_system_messages() {
+        let mut case = Case::new(
+            Phase::Capture,
+            "dictationTargetObserverValue",
+            None,
+            Some("com.openai.codex"),
+        );
+        case.native_error = Some(-25207);
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["native_error"], -25207);
+        assert_eq!(value["reason"], "value_notification_failed");
+    }
+    #[test]
+    fn rotation_keeps_only_two_bounded_valid_jsonl_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal {
+            directory: directory.path().into(),
+            limit: 512,
+        };
+        for _ in 0..25 {
+            journal
+                .append(&Case::new(
+                    Phase::Capture,
+                    "voiceEditDocumentLengthUnknown",
+                    None,
+                    None,
+                ))
+                .unwrap();
+        }
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 2);
+        for path in fs::read_dir(directory.path()).unwrap() {
+            let path = path.unwrap().path();
+            assert!(fs::metadata(&path).unwrap().len() <= 512);
+            for line in fs::read_to_string(path).unwrap().lines() {
+                assert!(serde_json::from_str::<serde_json::Value>(line).is_ok());
+            }
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn journal_is_private_and_refuses_symlink_destinations() {
+        use std::os::unix::{fs::symlink, fs::PermissionsExt};
+        let directory = tempfile::tempdir().unwrap();
+        let journal = Journal {
+            directory: directory.path().into(),
+            limit: LIMIT,
+        };
+        let case = Case::new(Phase::Dispatch, "pasteDispatchFailed", None, None);
+        journal.append(&case).unwrap();
+        let file = directory.path().join("failure-cases.jsonl");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_file(&file).unwrap();
+        let unrelated = directory.path().join("unrelated");
+        fs::write(&unrelated, "PRIVATE").unwrap();
+        symlink(&unrelated, &file).unwrap();
+        assert!(journal.append(&case).is_err());
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "PRIVATE");
+    }
+}

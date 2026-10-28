@@ -213,6 +213,10 @@ async fn forward_legacy_event(
             let _ = app.emit("vocab:updated", ());
         }
         BackendEventKind::DictationStateChanged(snapshot) => {
+            if snapshot.phase == DictationPhase::Failed {
+                crate::failure_cases::record(crate::failure_cases::Phase::Pipeline,
+                    snapshot.message.as_deref().unwrap_or("pipelineFailed"), snapshot.session_id.map(|id| id.as_uuid()), None);
+            }
             let stage = match snapshot.phase {
                 DictationPhase::Starting => Some(crate::product_metrics::Stage::Starting),
                 DictationPhase::Recording => Some(crate::product_metrics::Stage::Recording),

@@ -3896,6 +3896,8 @@ pub(crate) struct TauriTextInserter {
     insertion_target: Option<crate::selection::SelectionInsertionTarget>,
     #[cfg(target_os = "macos")]
     macos_target: Option<crate::host_document::NativeDictationTarget>,
+    #[cfg(target_os = "macos")]
+    macos_capture_error: Option<String>,
     #[cfg(target_os = "windows")]
     ime_target: Option<crate::windows_ime_ipc::ImeSubmitTarget>,
     #[cfg(target_os = "windows")]
@@ -3934,6 +3936,8 @@ impl TauriTextInserter {
             insertion_target: None,
             #[cfg(target_os = "macos")]
             macos_target: None,
+            #[cfg(target_os = "macos")]
+            macos_capture_error: None,
             #[cfg(target_os = "windows")]
             ime_target: None,
             #[cfg(target_os = "windows")]
@@ -4096,16 +4100,26 @@ impl CoreTextInserter for TauriTextInserter {
         let insertion_target = crate::selection::capture_selection_insertion_target();
         #[cfg(target_os = "windows")]
         let ime_target = crate::windows_ime_target::capture_ime_submit_target();
+        #[cfg(target_os = "macos")]
+        let (macos_target, macos_capture_error) = match crate::host_document::capture_dictation_target(insertion_target.clone()) {
+            Ok(target) => {
+                crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, None, None, None);
+                (Some(target), None)
+            },
+            Err(reason) => {
+                crate::product_metrics::record_target_failure(&reason, None);
+                crate::failure_cases::record(crate::failure_cases::Phase::Capture, &reason, None,
+                    crate::selection::bundle_id_for_target(&insertion_target).as_deref());
+                (None, Some(reason))
+            }
+        };
         Some(CapturedTextTarget {
             inserter: Arc::new(Self {
                 insertion_target: Some(insertion_target.clone()),
                 #[cfg(target_os = "macos")]
-                macos_target: crate::host_document::capture_dictation_target(
-                    insertion_target.clone(),
-                )
-                .inspect(|_| crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, None, None, None))
-                .inspect_err(|reason| crate::product_metrics::record_target_failure(reason, None))
-                .ok(),
+                macos_target,
+                #[cfg(target_os = "macos")]
+                macos_capture_error,
                 #[cfg(target_os = "windows")]
                 ime_target,
                 ..self.clone()
@@ -4124,6 +4138,8 @@ impl CoreTextInserter for TauriTextInserter {
         let insertion_target = self.insertion_target.clone();
         #[cfg(target_os = "macos")]
         let macos_target = self.macos_target.clone();
+        #[cfg(target_os = "macos")]
+        let macos_capture_error = self.macos_capture_error.clone();
         #[cfg(target_os = "windows")]
         let ime_target = self
             .ime_target
@@ -4163,6 +4179,8 @@ impl CoreTextInserter for TauriTextInserter {
                 insertion_target,
                 #[cfg(target_os = "macos")]
                 macos_target,
+                #[cfg(target_os = "macos")]
+                macos_capture_error,
                 finished: Arc::new(AtomicBool::new(false)),
                 #[cfg(target_os = "windows")]
                 windows_ime,
@@ -4221,6 +4239,8 @@ struct TauriTextInsertionSession {
     insertion_target: crate::selection::SelectionInsertionTarget,
     #[cfg(target_os = "macos")]
     macos_target: Option<crate::host_document::NativeDictationTarget>,
+    #[cfg(target_os = "macos")]
+    macos_capture_error: Option<String>,
     finished: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     windows_ime: Arc<crate::windows_ime_session::WindowsImeSessionController>,
@@ -4857,12 +4877,16 @@ impl TauriTextInsertionSession {
         #[cfg(target_os = "macos")]
         {
             let target = self.macos_target.clone().ok_or_else(|| {
+                crate::failure_cases::record(crate::failure_cases::Phase::Capture,
+                    self.macos_capture_error.as_deref().unwrap_or("captureReasonUnavailable"),
+                    Some(self.session_id.as_uuid()), crate::selection::bundle_id_for_target(&self.insertion_target).as_deref());
                 BackendError::new(BackendErrorCode::Platform, "无法确认原输入位置，已保留结果，请手动复制。")
             })?;
             let restore = self.context.insertion.restore_clipboard_after_paste;
             let shortcut = self.context.insertion.paste_shortcut;
             let cancelled = Arc::clone(&self.cancel_requested);
             let session_id = self.session_id;
+            let target_bundle = crate::selection::bundle_id_for_target(&self.insertion_target);
             return tauri::async_runtime::spawn_blocking(move || {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(BackendError::new(
@@ -4880,6 +4904,7 @@ impl TauriTextInsertionSession {
                 })
                 .map_err(|reason| {
                     crate::product_metrics::record_target_failure(&reason, Some(session_id));
+                    crate::failure_cases::record(crate::failure_cases::Phase::Guard, &reason, Some(session_id.as_uuid()), target_bundle.as_deref());
                     BackendError::new(BackendErrorCode::Platform, "输入位置已变化或无法确认，已保留结果，请手动复制。")
                 })
                 .and_then(map_insert_status)

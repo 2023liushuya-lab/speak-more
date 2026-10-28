@@ -130,6 +130,7 @@ impl TextInserter {
         target_current: impl Fn() -> bool,
     ) -> InsertStatus {
         if !target_current() {
+            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "dictationTargetChanged", None, None);
             return InsertStatus::Failed;
         }
         if text.is_empty() {
@@ -138,8 +139,12 @@ impl TextInserter {
         if !matches!(
             crate::permissions::check_accessibility(),
             crate::permissions::PermissionStatus::Granted
-        ) || crate::unicode_keystroke::is_secure_input_enabled()
-        {
+        ) {
+            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "accessibilityDenied", None, None);
+            return InsertStatus::Failed;
+        }
+        if crate::unicode_keystroke::is_secure_input_enabled() {
+            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "secureInputActive", None, None);
             return InsertStatus::Failed;
         }
         // issue #525: record the user's original clipboard first and restore it only after the
@@ -150,11 +155,13 @@ impl TextInserter {
         let restore_plan = match copy_to_clipboard_with_restore_plan(text) {
             Ok(plan) => plan,
             Err(err) => {
+                crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "clipboardWriteFailed", None, None);
                 log::error!("[insertion] clipboard write failed: {}", err);
                 return InsertStatus::Failed;
             }
         };
         if let Err(err) = simulate_paste_with_target(target_current) {
+            crate::failure_cases::record(crate::failure_cases::Phase::Dispatch, "pasteDispatchFailed", None, None);
             log::warn!("[insertion] simulated paste failed: {}", err);
             let (restore_id, original) = remember_pending_clipboard_restore_generation(
                 restore_plan.previous_text.clone(),
