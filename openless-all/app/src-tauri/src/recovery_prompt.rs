@@ -1,5 +1,23 @@
 //! Presentation ownership for explicit recovery. No transcript or audio lives here.
-use openless_core::{RecoveryKind, RecoveryTicket, SessionId};
+use openless_core::{
+    BackendEventKind, DictationInsertStatus, DictationPhase, RecoveryKind, RecoveryTicket,
+    SessionId,
+};
+
+/// Automatic presentation is separate from an explicitly requested History retry.
+pub(crate) fn automatic_failure_source(kind: &BackendEventKind) -> Option<SessionId> {
+    match kind {
+        BackendEventKind::DictationStateChanged(s) if s.phase == DictationPhase::Failed => {
+            s.session_id
+        }
+        BackendEventKind::DictationCompleted(r)
+            if r.inserted == DictationInsertStatus::CopiedFallback =>
+        {
+            Some(r.session_id)
+        }
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -12,6 +30,7 @@ pub(crate) struct Prompt {
     pub ticket: RecoveryTicket,
     pub stage: Stage,
     pub epoch: u64,
+    pub automatic: bool,
 }
 
 #[derive(Default)]
@@ -31,6 +50,36 @@ impl PromptState {
     pub fn install(&mut self, ticket: RecoveryTicket) -> Option<Prompt> {
         self.install_stage(ticket, Stage::Ready)
     }
+    pub fn install_automatic(
+        &mut self,
+        ticket: RecoveryTicket,
+    ) -> Result<Option<Prompt>, RecoveryTicket> {
+        // An unknown delivery is not evidence of failure. Keep it available
+        // for a deliberate History retry, without unsolicited confirmation UI.
+        if ticket.requires_confirmation {
+            return Err(ticket);
+        }
+        let previous = self.install(ticket);
+        self.current.as_mut().unwrap().automatic = true;
+        Ok(previous)
+    }
+    pub fn observe_completion(&mut self, kind: &BackendEventKind) -> Option<Prompt> {
+        let BackendEventKind::DictationCompleted(result) = kind else {
+            return None;
+        };
+        if result.inserted == DictationInsertStatus::CopiedFallback {
+            return None;
+        }
+        if self.pending == Some(result.session_id) {
+            self.pending = None;
+        }
+        if self.current.as_ref().is_some_and(|p| {
+            p.automatic && p.ticket.source_id == result.session_id && p.stage != Stage::Running
+        }) {
+            return self.current.take();
+        }
+        None
+    }
     pub fn install_stage(&mut self, ticket: RecoveryTicket, stage: Stage) -> Option<Prompt> {
         self.epoch = self.epoch.wrapping_add(1);
         if self.seen.len() == 32 {
@@ -44,6 +93,7 @@ impl PromptState {
             ticket,
             stage,
             epoch: self.epoch,
+            automatic: false,
         })
     }
     pub fn take_matching(&mut self, token: SessionId, epoch: u64) -> Option<Prompt> {
@@ -90,6 +140,109 @@ pub(crate) fn prompt_text(kind: RecoveryKind, stage: Stage, uncertain: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn completed(id: SessionId, inserted: DictationInsertStatus) -> BackendEventKind {
+        BackendEventKind::DictationCompleted(openless_core::DictationResult {
+            session_id: id,
+            raw_text: "synthetic".into(),
+            polished_text: "synthetic".into(),
+            polish_source: None,
+            duration_ms: 1,
+            inserted,
+        })
+    }
+    #[test]
+    fn completed_success_or_unconfirmed_paste_never_requests_an_automatic_retry() {
+        for inserted in [
+            DictationInsertStatus::Inserted,
+            DictationInsertStatus::PasteSent,
+            DictationInsertStatus::NotRequested,
+        ] {
+            assert_eq!(
+                automatic_failure_source(&completed(SessionId::new(), inserted)),
+                None
+            );
+        }
+    }
+    #[test]
+    fn actual_failure_and_copy_without_insertion_still_request_recovery() {
+        let id = SessionId::new();
+        assert_eq!(
+            automatic_failure_source(&completed(id, DictationInsertStatus::CopiedFallback)),
+            Some(id)
+        );
+        for stage in [DictationPhase::Transcribing, DictationPhase::Inserting] {
+            let failed =
+                BackendEventKind::DictationStateChanged(openless_core::DictationStateSnapshot {
+                    session_id: Some(id),
+                    phase: DictationPhase::Failed,
+                    failure_stage: Some(stage),
+                    ..Default::default()
+                });
+            assert_eq!(automatic_failure_source(&failed), Some(id));
+        }
+    }
+    #[test]
+    fn uncertain_result_cannot_replace_a_prompt_automatically_but_can_be_requested_manually() {
+        let mut s = PromptState::default();
+        let existing = ticket(false);
+        let existing_token = existing.token;
+        s.install(existing);
+        let uncertain = ticket(true);
+        assert!(s.install_automatic(uncertain.clone()).is_err());
+        assert_eq!(s.current.as_ref().unwrap().ticket.token, existing_token);
+        let token = uncertain.token;
+        s.install(uncertain);
+        assert_eq!(s.confirm(token), Some(false));
+    }
+    #[test]
+    fn completed_result_revokes_only_its_own_pending_automatic_notice() {
+        for status in [
+            DictationInsertStatus::Inserted,
+            DictationInsertStatus::PasteSent,
+            DictationInsertStatus::NotRequested,
+        ] {
+            let id = SessionId::new();
+            let mut s = PromptState::default();
+            s.remember_failure(id);
+            s.observe_completion(&completed(SessionId::new(), status.clone()));
+            assert_eq!(s.pending, Some(id));
+            s.observe_completion(&completed(id, status));
+            assert!(s.pending.is_none());
+        }
+    }
+    #[test]
+    fn completed_state_does_not_swallow_a_known_copy_fallback_failure() {
+        let id = SessionId::new();
+        let mut s = PromptState::default();
+        s.remember_failure(
+            automatic_failure_source(&completed(id, DictationInsertStatus::CopiedFallback))
+                .unwrap(),
+        );
+        s.observe_completion(&BackendEventKind::DictationStateChanged(
+            openless_core::DictationStateSnapshot {
+                session_id: Some(id),
+                phase: DictationPhase::Completed,
+                ..Default::default()
+            },
+        ));
+        assert_eq!(s.pending, Some(id));
+    }
+    #[test]
+    fn a_late_completion_dismisses_an_automatic_notice_and_preserves_manual_recovery() {
+        let mut s = PromptState::default();
+        let t = ticket(false);
+        let id = t.source_id;
+        assert!(s.install_automatic(t.clone()).is_ok());
+        assert!(s
+            .observe_completion(&completed(id, DictationInsertStatus::Inserted))
+            .is_some());
+        assert!(s.current.is_none());
+        s.install(t);
+        assert!(s
+            .observe_completion(&completed(id, DictationInsertStatus::PasteSent))
+            .is_none());
+        assert!(s.current.is_some());
+    }
     fn ticket(uncertain: bool) -> RecoveryTicket {
         RecoveryTicket {
             token: SessionId::new(),

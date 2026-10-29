@@ -1,13 +1,11 @@
 //! Explicit, nonactivating recovery controls. Only Core-issued tickets cross
 //! this UI boundary; it cannot supply arbitrary text, paths, or native targets.
-use crate::recovery_prompt::{prompt_text, PromptState, Stage};
+use crate::recovery_prompt::{automatic_failure_source, prompt_text, PromptState, Stage};
 use openless_capsule::{
     supervisor::CapsuleSupervisor, Action, CapsuleLabels, CapsuleNoticeKind, CapsulePopupState,
     Frame,
 };
-use openless_core::{
-    BackendEvent, BackendEventKind, DictationPhase, OpenLessBackend, RecoveryTicket, SessionId,
-};
+use openless_core::{BackendEvent, BackendEventKind, OpenLessBackend, RecoveryTicket, SessionId};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -68,9 +66,17 @@ impl RecoveryHost {
     }
 
     fn install(self: &Arc<Self>, ticket: RecoveryTicket) -> Result<(), String> {
-        self.install_stage(ticket, Stage::Ready)
+        self.install_stage(ticket, Stage::Ready, false)
     }
-    fn install_stage(self: &Arc<Self>, ticket: RecoveryTicket, stage: Stage) -> Result<(), String> {
+    fn install_automatic(self: &Arc<Self>, ticket: RecoveryTicket) -> Result<(), String> {
+        self.install_stage(ticket, Stage::Ready, true)
+    }
+    fn install_stage(
+        self: &Arc<Self>,
+        ticket: RecoveryTicket,
+        stage: Stage,
+        automatic: bool,
+    ) -> Result<(), String> {
         let token = ticket.token;
         let mut s = self.state.lock();
         if !self.backend().recovery_presentation_idle() {
@@ -78,7 +84,27 @@ impl RecoveryHost {
             return Err("请先结束当前录音或处理，再重试".into());
         }
         let source = ticket.source_id;
-        if let Some(old) = s.install_stage(ticket, stage) {
+        if automatic
+            && (s.current.is_some()
+                || !self.backend().list_recoveries().iter().any(|r| {
+                    r.source_id == source && r.kind == ticket.kind && !r.requires_confirmation
+                }))
+        {
+            let _ = self.backend().cancel_recovery(token);
+            return Ok(());
+        }
+        let replaced = if automatic {
+            match s.install_automatic(ticket) {
+                Ok(previous) => previous,
+                Err(ticket) => {
+                    let _ = self.backend().cancel_recovery(ticket.token);
+                    return Ok(());
+                }
+            }
+        } else {
+            s.install_stage(ticket, stage)
+        };
+        if let Some(old) = replaced {
             let _ = self.backend().cancel_recovery(old.ticket.token);
         }
         let epoch = s.current.as_ref().unwrap().epoch;
@@ -209,7 +235,7 @@ impl RecoveryHost {
                         // as the second confirmation before the new UI appears.
                         if let Some(source) = source {
                             if let Ok(ticket) = self.backend().arm_recovery(source) {
-                                let _ = self.install_stage(ticket, Stage::ConfirmMissing);
+                                let _ = self.install_stage(ticket, Stage::ConfirmMissing, false);
                             }
                         }
                         return;
@@ -231,7 +257,7 @@ impl RecoveryHost {
                         // A retry is always another explicit action; no loop or
                         // automatic paste after a network/target failure.
                         if let Ok(ticket) = backend.arm_recovery(source_id) {
-                            let _ = self.install(ticket);
+                            let _ = self.install_automatic(ticket);
                         }
                     }
                 });
@@ -294,21 +320,13 @@ pub(crate) fn on_event(app: &AppHandle, backend: &Arc<OpenLessBackend>, event: &
         }
         return;
     }
-    let source = match &event.kind {
-        BackendEventKind::DictationStateChanged(s) if s.phase == DictationPhase::Failed => {
-            s.session_id
+    if let Some(h) = app.try_state::<Arc<RecoveryHost>>() {
+        if let Some(prompt) = h.state.lock().observe_completion(&event.kind) {
+            h.supervisor.stop();
+            let _ = backend.cancel_recovery(prompt.ticket.token);
         }
-        BackendEventKind::DictationCompleted(r)
-            if matches!(
-                r.inserted,
-                openless_core::DictationInsertStatus::PasteSent
-                    | openless_core::DictationInsertStatus::CopiedFallback
-            ) =>
-        {
-            Some(r.session_id)
-        }
-        _ => None,
-    };
+    }
+    let source = automatic_failure_source(&event.kind);
     if source.is_none() && app.try_state::<Arc<RecoveryHost>>().is_none() {
         return;
     }
@@ -347,11 +365,19 @@ pub(crate) fn on_event(app: &AppHandle, backend: &Arc<OpenLessBackend>, event: &
             if !backend.recovery_presentation_idle() {
                 continue;
             }
+            if !backend
+                .list_recoveries()
+                .iter()
+                .any(|r| r.source_id == source && !r.requires_confirmation)
+            {
+                s.pending = None;
+                return;
+            }
             let ticket = backend.arm_recovery(source);
             s.pending = None;
             drop(s);
             if let Ok(ticket) = ticket {
-                let _ = h.install(ticket);
+                let _ = h.install_automatic(ticket);
             }
             return;
         }
