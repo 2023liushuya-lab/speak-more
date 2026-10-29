@@ -1,0 +1,176 @@
+//! Production focus acquisition policy with OS queries replaced at the boundary.
+//! Never reads a real app, clipboard, document, microphone or credential.
+#![allow(dead_code)]
+#[path = "../../src/host_document/focus_capture.rs"]
+mod focus_capture;
+use focus_capture::{checked_focused_candidate, CaptureStop};
+use focus_capture::{resolve_focused_candidate, FocusInitialization};
+use std::cell::Cell;
+
+#[test]
+fn a_container_from_the_app_does_not_hide_the_editable_system_focus() {
+    let result = checked_focused_candidate(
+        || Ok(Some("window")),
+        || Ok(Some("editor")),
+        |candidate| Ok(*candidate == "editor"),
+        || Ok(()),
+    );
+    assert_eq!(result, Ok(Some("editor")));
+}
+
+#[test]
+fn delayed_editor_focus_can_recover_without_enabling_an_app_accessibility_mode() {
+    let ready = Cell::new(false);
+    let result = resolve_focused_candidate(
+        || Ok(ready.get().then_some("editor")),
+        || Ok(None),
+        |_| Ok(true),
+        || Ok(FocusInitialization::NotNeeded),
+        || Ok(()),
+        || panic!("read-only retry must keep its original deadline"),
+        || ready.set(true),
+    );
+    assert_eq!(result, Ok(Some("editor")));
+}
+
+#[test]
+fn a_valid_app_editor_does_not_query_or_initialize_any_alternative() {
+    assert_eq!(
+        resolve_focused_candidate(
+            || Ok(Some("editor")),
+            || panic!("already found focus"),
+            |_| Ok(true),
+            || panic!("already found focus"),
+            || Ok(()),
+            || panic!("already found focus"),
+            || panic!("already found focus"),
+        ),
+        Ok(Some("editor"))
+    );
+}
+
+#[test]
+fn two_containers_never_become_an_insertion_destination() {
+    assert_eq!(
+        checked_focused_candidate(
+            || Ok(Some("window")),
+            || Ok(Some("web area")),
+            |_| Ok(false),
+            || Ok(()),
+        ),
+        Ok(None)
+    );
+}
+
+#[test]
+fn protected_or_unowned_candidate_cannot_fall_back_to_a_different_editor() {
+    for stop in [
+        CaptureStop::SecureTextField,
+        CaptureStop::SecureInput,
+        CaptureStop::PrivacyBlocked,
+        CaptureStop::OwnerUnavailable,
+    ] {
+        assert_eq!(
+            checked_focused_candidate(
+                || Ok(Some("candidate")),
+                || panic!("hard block must not fall back"),
+                |_| Err(stop),
+                || Ok(()),
+            ),
+            Err(stop)
+        );
+    }
+}
+
+#[test]
+fn switching_apps_while_validating_cannot_return_a_stale_candidate() {
+    let current = Cell::new(true);
+    assert_eq!(
+        checked_focused_candidate(
+            || Ok(Some("editor")),
+            || panic!("foreground changed"),
+            |_| {
+                current.set(false);
+                Ok(true)
+            },
+            || if current.get() {
+                Ok(())
+            } else {
+                Err(CaptureStop::ForegroundChanged)
+            },
+        ),
+        Err(CaptureStop::ForegroundChanged)
+    );
+}
+
+#[test]
+fn permission_loss_after_query_drops_the_candidate_before_accepting_it() {
+    let granted = Cell::new(true);
+    assert_eq!(
+        checked_focused_candidate(
+            || {
+                granted.set(false);
+                Ok(Some("editor"))
+            },
+            || panic!("permission lost"),
+            |_| panic!("permission lost"),
+            || if granted.get() {
+                Ok(())
+            } else {
+                Err(CaptureStop::AccessibilityDenied)
+            },
+        ),
+        Err(CaptureStop::AccessibilityDenied)
+    );
+}
+
+#[test]
+fn retry_queries_have_a_fixed_attempt_limit_without_refreshing_the_budget() {
+    let queries = Cell::new(0);
+    assert_eq!(
+        resolve_focused_candidate(
+            || {
+                queries.set(queries.get() + 1);
+                Ok(None::<u8>)
+            },
+            || Ok(None),
+            |_| Ok(true),
+            || Ok(FocusInitialization::NotNeeded),
+            || Ok(()),
+            || panic!("no mutation, no new deadline"),
+            || {},
+        ),
+        Ok(None)
+    );
+    assert_eq!(queries.get(), 7);
+}
+
+#[test]
+fn deadline_or_security_change_during_retry_prevents_further_queries() {
+    for stop in [
+        CaptureStop::TimedOut,
+        CaptureStop::SecureTextField,
+        CaptureStop::SecureInput,
+        CaptureStop::AccessibilityDenied,
+        CaptureStop::ForegroundChanged,
+    ] {
+        let current = Cell::new(true);
+        let queries = Cell::new(0);
+        assert_eq!(
+            resolve_focused_candidate(
+                || {
+                    queries.set(queries.get() + 1);
+                    Ok(None::<u8>)
+                },
+                || Ok(None),
+                |_| Ok(true),
+                || Ok(FocusInitialization::NotNeeded),
+                || if current.get() { Ok(()) } else { Err(stop) },
+                || panic!("must not reset a read-only retry deadline"),
+                || current.set(false),
+            ),
+            Err(stop)
+        );
+        assert_eq!(queries.get(), 2);
+    }
+}

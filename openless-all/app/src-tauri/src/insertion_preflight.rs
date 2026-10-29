@@ -42,7 +42,7 @@ pub(crate) fn validate_start(
     if !checks.target_available {
         let reason = fixed_capture_reason(checks.capture_error);
         let diagnostic = match reason {
-            "secureInputActive" | "secureTextField" | "blockedApp" => reason,
+            "secureInputActive" | "secureTextField" | "blockedApp" | "dictationCaptureFocusQueryFailed" => reason,
             _ => "dictationTargetUnavailable",
         };
         record_rejection(reason);
@@ -75,6 +75,7 @@ fn fixed_capture_reason(reason: Option<&str>) -> &'static str {
         Some("dictationCaptureApplicationUnavailable") => "dictationCaptureApplicationUnavailable",
         Some("dictationCaptureFocusTimeout") => "dictationCaptureFocusTimeout",
         Some("dictationCaptureFocusUnavailable") => "dictationCaptureFocusUnavailable",
+        Some("dictationCaptureFocusQueryFailed") => "dictationCaptureFocusQueryFailed",
         Some("dictationCaptureOwnerUnavailable") => "dictationCaptureOwnerUnavailable",
         Some("dictationCaptureWindowUnavailable") => "dictationCaptureWindowUnavailable",
         Some("dictationTargetAppChanged") => "dictationTargetAppChanged",
@@ -107,6 +108,7 @@ pub(crate) fn failure_message(reason: &str) -> Option<&'static str> {
         "secureTextField" => Some("未开始录音：密码输入框不支持语音回填。"),
         "blockedApp" => Some("未开始录音：当前应用受隐私保护，请切换到普通输入框。"),
         "dictationTargetUnavailable" => Some("未开始录音：请先点击可编辑的输入框，再按快捷键。"),
+        "dictationCaptureFocusQueryFailed" => Some("未开始录音：暂时无法获取当前应用的输入框信息，请稍后重试。"),
         "dictationTargetChanged" => {
             Some("未开始录音：原输入位置在启动期间发生变化，请重新点击输入框后再试。")
         }

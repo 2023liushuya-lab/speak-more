@@ -6,6 +6,81 @@ pub(crate) enum CaptureStop {
     ForegroundChanged,
     SecureInput,
     PrivacyBlocked,
+    SecureTextField,
+    AccessibilityDenied,
+    OwnerUnavailable,
+}
+
+/// A candidate is usable only after its owner, privacy and control metadata
+/// have been checked. Rejected containers must not hide another focus endpoint.
+pub(crate) fn checked_focused_candidate<T>(
+    mut primary: impl FnMut() -> Result<Option<T>, CaptureStop>,
+    mut fallback: impl FnMut() -> Result<Option<T>, CaptureStop>,
+    mut accept: impl FnMut(&T) -> Result<bool, CaptureStop>,
+    still_current: impl Fn() -> Result<(), CaptureStop>,
+) -> Result<Option<T>, CaptureStop> {
+    still_current()?;
+    let candidate = primary()?;
+    still_current()?;
+    if let Some(candidate) = candidate {
+        let accepted = accept(&candidate)?;
+        still_current()?;
+        if accepted {
+            return Ok(Some(candidate));
+        }
+    }
+    let candidate = fallback()?;
+    still_current()?;
+    if let Some(candidate) = candidate {
+        let accepted = accept(&candidate)?;
+        still_current()?;
+        if accepted {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FocusInitialization {
+    Applied,
+    /// No app mutation was attempted; safe queries can retry within their budget.
+    NotNeeded,
+    Failed,
+}
+
+pub(crate) fn resolve_focused_candidate<T>(
+    mut primary: impl FnMut() -> Result<Option<T>, CaptureStop>,
+    mut fallback: impl FnMut() -> Result<Option<T>, CaptureStop>,
+    mut accept: impl FnMut(&T) -> Result<bool, CaptureStop>,
+    initialize: impl FnOnce() -> Result<FocusInitialization, CaptureStop>,
+    still_current: impl Fn() -> Result<(), CaptureStop>,
+    restart_query_budget: impl FnOnce(),
+    mut pause: impl FnMut(),
+) -> Result<Option<T>, CaptureStop> {
+    if let Some(value) =
+        checked_focused_candidate(&mut primary, &mut fallback, &mut accept, &still_current)?
+    {
+        return Ok(Some(value));
+    }
+    still_current()?;
+    match initialize()? {
+        FocusInitialization::Applied => restart_query_budget(),
+        FocusInitialization::NotNeeded => {}
+        FocusInitialization::Failed => return Ok(None),
+    }
+    still_current()?;
+    for attempt in 0..6 {
+        if attempt > 0 {
+            pause();
+        }
+        if let Some(value) =
+            checked_focused_candidate(&mut primary, &mut fallback, &mut accept, &still_current)?
+        {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn message_timeout(
@@ -20,19 +95,18 @@ pub(crate) fn message_timeout(
         .ok_or(CaptureStop::TimedOut)
 }
 
+#[cfg(test)]
 pub(crate) fn focused_candidate<T>(
-    primary: impl FnOnce() -> Option<T>,
-    fallback: impl FnOnce() -> Option<T>,
+    mut primary: impl FnMut() -> Option<T>,
+    mut fallback: impl FnMut() -> Option<T>,
     still_current: impl Fn() -> Result<(), CaptureStop>,
 ) -> Result<Option<T>, CaptureStop> {
-    still_current()?;
-    let mut candidate = primary();
-    if candidate.is_none() {
-        still_current()?;
-        candidate = fallback();
-    }
-    still_current()?;
-    Ok(candidate)
+    checked_focused_candidate(
+        || Ok(primary()),
+        || Ok(fallback()),
+        |_| Ok(true),
+        still_current,
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -116,35 +190,32 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn initialized_candidate<T>(
     mut primary: impl FnMut() -> Option<T>,
     mut fallback: impl FnMut() -> Option<T>,
     initialize: impl FnOnce() -> Result<bool, CaptureStop>,
     still_current: impl Fn() -> Result<(), CaptureStop>,
     restart_query_budget: impl FnOnce(),
-    mut pause: impl FnMut(),
+    pause: impl FnMut(),
 ) -> Result<Option<T>, CaptureStop> {
-    if let Some(value) = focused_candidate(|| primary(), || fallback(), &still_current)? {
-        return Ok(Some(value));
-    }
-    still_current()?;
-    if !initialize()? {
-        return Ok(None);
-    }
-    // Initialization has its own bounded budget. A successful initialization
-    // must not consume the time reserved for observing its resulting focus.
-    restart_query_budget();
-    still_current()?;
-    for attempt in 0..6 {
-        if attempt > 0 {
-            pause();
-        }
-        if let Some(value) = focused_candidate(|| primary(), || fallback(), &still_current)? {
-            return Ok(Some(value));
-        }
-        still_current()?;
-    }
-    Ok(None)
+    resolve_focused_candidate(
+        || Ok(primary()),
+        || Ok(fallback()),
+        |_| Ok(true),
+        || {
+            initialize().map(|ready| {
+                if ready {
+                    FocusInitialization::Applied
+                } else {
+                    FocusInitialization::Failed
+                }
+            })
+        },
+        still_current,
+        restart_query_budget,
+        pause,
+    )
 }
 #[cfg(test)]
 mod initialization_tests {

@@ -72,6 +72,11 @@ fn reason_code(reason: &str) -> &'static str {
         "vocabularyNoEditObserved" => "learning_no_edit_observed",
         "dictationOriginalFocusUnconfirmed" => "original_focus_unconfirmed",
         "dictationCaptureFocusUnavailable" => "capture_focus_unavailable",
+        "dictationCaptureFocusQueryFailed" => "capture_focus_query_failed",
+        "dictationFocusApplicationQueryFailed" => "focus_application_query_failed",
+        "dictationFocusSystemQueryFailed" => "focus_system_query_failed",
+        "dictationFocusCandidateInvalidType" => "focus_candidate_invalid_type",
+        "dictationFocusOwnerQueryFailed" => "focus_owner_query_failed",
         "dictationCaptureOwnerUnavailable" => "capture_owner_unavailable",
         "dictationCaptureWindowUnavailable" => "capture_window_unavailable",
         "dictationCaptureApplicationUnavailable" => "capture_application_unavailable",
@@ -319,6 +324,20 @@ mod tests {
         let value = serde_json::to_value(case).unwrap();
         assert_eq!(value["native_error"], -25207);
         assert_eq!(value["reason"], "value_notification_failed");
+    }
+    #[test]
+    fn focus_query_diagnosis_contains_only_fixed_codes_and_raw_error_numbers() {
+        let mut case = Case::new(Phase::Capture, "dictationFocusApplicationQueryFailed", None, Some("com.openai.codex"));
+        case.native_error = Some(-25204);
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["reason"], "focus_application_query_failed");
+        assert_eq!(value["native_error"], -25204);
+        assert_eq!(reason_code("dictationCaptureFocusQueryFailed"), "capture_focus_query_failed");
+        assert_eq!(reason_code("dictationFocusSystemQueryFailed"), "focus_system_query_failed");
+        assert_eq!(reason_code("dictationFocusCandidateInvalidType"), "focus_candidate_invalid_type");
+        assert_eq!(reason_code("dictationFocusOwnerQueryFailed"), "focus_owner_query_failed");
+        assert_eq!(reason_code("private editor text is never a diagnostic"), "unclassified");
+        assert_eq!(value.as_object().unwrap().len(), 8);
     }
     #[test]
     fn rotation_keeps_only_two_bounded_valid_jsonl_files() {

@@ -17,6 +17,34 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
 };
+
+#[tokio::test]
+async fn query_failure_is_not_reported_as_the_user_forgetting_to_click_an_editor() {
+    let (backend, engine, inserter, _dir) = backend(StartChecks {
+        target_available: false,
+        capture_error: Some("dictationCaptureFocusQueryFailed"),
+        sticky_target_error: None,
+        accessibility_granted: true,
+        microphone_blocked: false,
+    }).await;
+    let mut events = backend.subscribe();
+    let error = backend.start_dictation().await.expect_err("cannot record without a verified target");
+    assert_eq!(error.message, "未开始录音：暂时无法获取当前应用的输入框信息，请稍后重试。");
+    assert!(engine.actions().is_empty());
+    assert_eq!(inserter.rejected.lock().unwrap()[0].1, "dictationCaptureFocusQueryFailed");
+    let mut seen = false;
+    while let Ok(event) = events.try_recv() {
+        if let BackendEventKind::DictationStateChanged(state) = event.kind {
+            if state.phase == DictationPhase::Failed {
+                assert_eq!(state.failure_reason.as_deref(), Some("dictationCaptureFocusQueryFailed"));
+                assert_eq!(insertion_preflight::failure_message_for_start(&state), Some(error.message.as_str()));
+                seen = true;
+            }
+        }
+    }
+    assert!(seen);
+    backend.shutdown().await.unwrap();
+}
 type Task<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 #[derive(Clone)]

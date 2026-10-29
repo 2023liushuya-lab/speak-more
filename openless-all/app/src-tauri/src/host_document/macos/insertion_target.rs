@@ -110,6 +110,9 @@ unsafe fn capture_focus_anchor(terminal: bool) -> Result<FocusAnchor, String> {
                 "front application unavailable" | "application AX element unavailable" => {
                     "dictationCaptureApplicationUnavailable"
                 }
+                "focused UI element query failed" => "dictationCaptureFocusQueryFailed",
+                "focused UI element not editable" => "dictationTargetNotEditable",
+                "accessibility authorization unavailable" => "accessibilityDenied",
                 _ => "dictationCaptureFocusUnavailable",
             }
             .into())

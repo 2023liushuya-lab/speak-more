@@ -128,6 +128,7 @@ type AxObserverCallback = unsafe extern "C" fn(
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn AXUIElementGetTypeID() -> CFTypeId;
     fn AXUIElementCreateSystemWide() -> AxUiElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AxUiElementRef;
     fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut i32) -> AxError;
@@ -238,13 +239,13 @@ enum GatedElement {
 /// default freezes the worker against a stuck app — the most important line
 /// in this module.
 unsafe fn focused_element_passing_the_gate(gate: GateInputs) -> GatedElement {
-    focused_element_with_gate(gate, evaluate_gate)
+    focused_element_with_gate(gate, evaluate_gate, false)
 }
 
 // Metadata-only access: callers must never read AXValue, AXSelectedText or
 // AXStringForRange through this capability.
 unsafe fn focused_insertion_element(gate: GateInputs) -> GatedElement {
-    focused_element_with_gate(gate, super::evaluate_insertion_gate)
+    focused_element_with_gate(gate, super::evaluate_insertion_gate, true)
 }
 
 fn check_focus_capture(
@@ -255,6 +256,9 @@ fn check_focus_capture(
     use super::focus_capture::CaptureStop;
     if crate::selection::current_front_app_pid() != Some(front_pid) {
         return Err(CaptureStop::ForegroundChanged);
+    }
+    if crate::permissions::check_accessibility() != crate::permissions::PermissionStatus::Granted {
+        return Err(CaptureStop::AccessibilityDenied);
     }
     if let Some(reason) = evaluate(&voice_edit_gate()) {
         return Err(match reason {
@@ -284,7 +288,135 @@ unsafe fn limit_focus_message(
     Ok(())
 }
 
-unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInputs) -> Option<super::BlockReason>) -> GatedElement {
+#[derive(Default)]
+struct FocusQueryDiagnostics {
+    query_failed: std::cell::Cell<bool>,
+    not_editable: std::cell::Cell<bool>,
+    app_error: std::cell::Cell<Option<i32>>,
+    system_error: std::cell::Cell<Option<i32>>,
+}
+
+/// Metadata only. The raw AX code is retained without logging attribute values.
+unsafe fn query_focus_candidate(
+    source: AxUiElementRef,
+    front_pid: i32,
+    evaluate: fn(&GateInputs) -> Option<super::BlockReason>,
+    deadline: Instant,
+    diagnostics: &FocusQueryDiagnostics,
+    application_query: bool,
+) -> Result<Option<SendableElement>, super::focus_capture::CaptureStop> {
+    limit_focus_message(source, front_pid, evaluate, deadline)?;
+    let value = copy_attr_checked(source, b"AXFocusedUIElement\0");
+    // Record the numeric result even if the call consumed the last of its time
+    // budget. A timeout must not erase the transport evidence that caused it.
+    if let Err(error) = value {
+        // AXNoValue is absence of focus, not a failed transport query.
+        if error != -25212 {
+            diagnostics.query_failed.set(true);
+        }
+        let last_error = if application_query {
+            &diagnostics.app_error
+        } else {
+            &diagnostics.system_error
+        };
+        if last_error.replace(Some(error)) != Some(error) {
+            crate::failure_cases::record_native(
+                crate::failure_cases::Phase::Capture,
+                if application_query {
+                    "dictationFocusApplicationQueryFailed"
+                } else {
+                    "dictationFocusSystemQueryFailed"
+                },
+                crate::selection::bundle_id_for_pid(front_pid).as_deref(),
+                error,
+            );
+        }
+    }
+    if let Err(stop) = check_focus_capture(front_pid, evaluate, deadline) {
+        if let Ok(Some(value)) = value {
+            CFRelease(value);
+        }
+        return Err(stop);
+    }
+    let value = match value {
+        Ok(Some(value)) => value,
+        Ok(None) | Err(_) => return Ok(None),
+    };
+    if CFGetTypeID(value) != AXUIElementGetTypeID() {
+        CFRelease(value);
+        diagnostics.query_failed.set(true);
+        crate::failure_cases::record(
+            crate::failure_cases::Phase::Capture,
+            "dictationFocusCandidateInvalidType",
+            None,
+            crate::selection::bundle_id_for_pid(front_pid).as_deref(),
+        );
+        return Ok(None);
+    }
+    let retained = SendableElement::retained(value as AxUiElementRef);
+    CFRelease(value);
+    Ok(Some(retained))
+}
+
+unsafe fn accept_focus_candidate(
+    candidate: &SendableElement,
+    front_pid: i32,
+    evaluate: fn(&GateInputs) -> Option<super::BlockReason>,
+    deadline: Instant,
+    require_editable: bool,
+    diagnostics: &FocusQueryDiagnostics,
+) -> Result<bool, super::focus_capture::CaptureStop> {
+    use super::focus_capture::CaptureStop;
+    let element = candidate.as_ref();
+    limit_focus_message(element, front_pid, evaluate, deadline)?;
+    let mut owner_pid = 0;
+    let error = AXUIElementGetPid(element, &mut owner_pid);
+    if error != AX_ERROR_SUCCESS {
+        crate::failure_cases::record_native(
+            crate::failure_cases::Phase::Capture,
+            "dictationFocusOwnerQueryFailed",
+            crate::selection::bundle_id_for_pid(front_pid).as_deref(),
+            error,
+        );
+        return Err(CaptureStop::OwnerUnavailable);
+    }
+    if owner_pid != front_pid {
+        return Err(CaptureStop::ForegroundChanged);
+    }
+    let mut metadata = voice_edit_gate();
+    metadata.bundle_id =
+        Some(crate::selection::bundle_id_for_pid(owner_pid).ok_or(CaptureStop::OwnerUnavailable)?);
+    limit_focus_message(element, front_pid, evaluate, deadline)?;
+    metadata.role = copy_string_attr(element, b"AXRole\0");
+    limit_focus_message(element, front_pid, evaluate, deadline)?;
+    metadata.subrole = copy_string_attr(element, b"AXSubrole\0");
+    // A protected candidate is a hard stop; never search for an alternative.
+    metadata.secure_input = crate::unicode_keystroke::is_secure_input_enabled();
+    if let Some(reason) = evaluate(&metadata) {
+        return Err(match reason {
+            super::BlockReason::SecureInput => CaptureStop::SecureInput,
+            super::BlockReason::SecureTextField => CaptureStop::SecureTextField,
+            super::BlockReason::BlockedApp => CaptureStop::PrivacyBlocked,
+        });
+    }
+    check_focus_capture(front_pid, evaluate, deadline)?;
+    if require_editable
+        && !matches!(
+            metadata.role.as_deref(),
+            Some("AXTextArea" | "AXTextField" | "AXComboBox")
+        )
+    {
+        if metadata.role.is_some() {
+            diagnostics.not_editable.set(true);
+        } else {
+            diagnostics.query_failed.set(true);
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInputs) -> Option<super::BlockReason>, require_editable: bool) -> GatedElement {
     if let Some(reason) = evaluate(&gate) {
         return GatedElement::Blocked(reason);
     }
@@ -303,20 +435,19 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
     // Initial queries, initialization and the resulting focus queries each have
     // their own bounded budget. Initialization must leave time to observe focus.
     let query_deadline = std::cell::Cell::new(Instant::now() + Duration::from_millis(900));
-    let focused = super::focus_capture::initialized_candidate(
+    let diagnostics = FocusQueryDiagnostics::default();
+    let focused = super::focus_capture::resolve_focused_candidate(
         || {
-            limit_focus_message(application, front_pid, evaluate, query_deadline.get()).ok()?;
-            copy_owned_element_attr(application, b"AXFocusedUIElement\0")
+            query_focus_candidate(application, front_pid, evaluate, query_deadline.get(), &diagnostics, true)
         },
         || {
             let system = AXUIElementCreateSystemWide();
-            if system.is_null() { return None; }
-            let result = if limit_focus_message(system, front_pid, evaluate, query_deadline.get()).is_ok() {
-                copy_owned_element_attr(system, b"AXFocusedUIElement\0")
-            } else { None };
+            if system.is_null() { return Ok(None); }
+            let result = query_focus_candidate(system, front_pid, evaluate, query_deadline.get(), &diagnostics, false);
             CFRelease(system as CFTypeRef);
             result
         },
+        |candidate| accept_focus_candidate(candidate, front_pid, evaluate, query_deadline.get(), require_editable, &diagnostics),
         || {
             // Electron documents AXManualAccessibility for assistive clients.
             // Only initialize the explicitly supported foreground app after
@@ -324,7 +455,9 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
             if gate.bundle_id.as_deref() != Some("com.openai.codex")
                 || crate::selection::bundle_id_for_pid(front_pid).as_deref() != Some("com.openai.codex")
                 || crate::permissions::check_accessibility() != crate::permissions::PermissionStatus::Granted {
-                return Ok(false);
+                // Read-only, bounded recapture also helps apps that expose focus
+                // asynchronously. It does not enable a mode in another app.
+                return Ok(super::focus_capture::FocusInitialization::NotNeeded);
             }
             let initialization_deadline = Instant::now() + Duration::from_millis(900);
             super::focus_capture::initialize_accessibility(
@@ -364,7 +497,8 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
                         gate.bundle_id.as_deref(), result);
                     Ok(confirmed)
                 },
-            )
+            ).map(|ready| if ready { super::focus_capture::FocusInitialization::Applied }
+                else { super::focus_capture::FocusInitialization::Failed })
         },
         || check_focus_capture(front_pid, evaluate, query_deadline.get()),
         || query_deadline.set(Instant::now() + Duration::from_millis(900)),
@@ -374,7 +508,11 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
 
     let focused = match focused {
         Ok(Some(focused)) => focused,
-        Ok(None) => return GatedElement::Unavailable("no focused UI element (AX permission or no focus)"),
+        Ok(None) => return GatedElement::Unavailable(if diagnostics.query_failed.get() {
+            "focused UI element query failed"
+        } else if diagnostics.not_editable.get() {
+            "focused UI element not editable"
+        } else { "no focused UI element (AX permission or no focus)" }),
         Err(super::focus_capture::CaptureStop::TimedOut) => {
             return GatedElement::Unavailable("focused UI element acquisition timed out");
         }
@@ -386,6 +524,15 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
         }
         Err(super::focus_capture::CaptureStop::PrivacyBlocked) => {
             return GatedElement::Blocked(super::BlockReason::BlockedApp);
+        }
+        Err(super::focus_capture::CaptureStop::SecureTextField) => {
+            return GatedElement::Blocked(super::BlockReason::SecureTextField);
+        }
+        Err(super::focus_capture::CaptureStop::AccessibilityDenied) => {
+            return GatedElement::Unavailable("accessibility authorization unavailable");
+        }
+        Err(super::focus_capture::CaptureStop::OwnerUnavailable) => {
+            return GatedElement::Unavailable("could not confirm which app owns the focused element");
         }
     };
     // Ready transfers one owned reference; temporary candidates release on
@@ -1163,23 +1310,24 @@ unsafe fn bool_attribute_is_true(element: AxUiElementRef, attribute: &[u8]) -> b
     enabled
 }
 
-unsafe fn copy_owned_element_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<SendableElement> {
-    let raw = copy_element_attr(element, attribute)?;
-    let retained = SendableElement::retained(raw);
-    CFRelease(raw as CFTypeRef);
-    Some(retained)
-}
-
 /// Reads the raw CFTypeRef of any attribute. **Caller must `CFRelease`.**
 unsafe fn copy_attr(element: AxUiElementRef, attribute: &[u8]) -> Option<CFTypeRef> {
-    let attr = cfstring_from_static(attribute)?;
+    copy_attr_checked(element, attribute).ok().flatten()
+}
+
+/// Preserve AX query errors for focus diagnosis. No attribute values are logged.
+unsafe fn copy_attr_checked(element: AxUiElementRef, attribute: &[u8]) -> Result<Option<CFTypeRef>, AxError> {
+    let Some(attr) = cfstring_from_static(attribute) else { return Ok(None); };
     let mut value: CFTypeRef = std::ptr::null();
     let err = AXUIElementCopyAttributeValue(element, attr, &mut value);
     CFRelease(attr);
-    if err != AX_ERROR_SUCCESS || value.is_null() {
-        None
+    if err != AX_ERROR_SUCCESS {
+        if !value.is_null() { CFRelease(value); }
+        Err(err)
+    } else if value.is_null() {
+        Ok(None)
     } else {
-        Some(value)
+        Ok(Some(value))
     }
 }
 

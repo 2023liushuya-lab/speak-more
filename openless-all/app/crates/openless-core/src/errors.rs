@@ -45,6 +45,7 @@ impl BackendError {
             "未开始录音：密码输入框不支持语音回填。" => "secureTextField",
             "未开始录音：当前应用受隐私保护，请切换到普通输入框。" => "blockedApp",
             "未开始录音：请先点击可编辑的输入框，再按快捷键。" => "dictationTargetUnavailable",
+            "未开始录音：暂时无法获取当前应用的输入框信息，请稍后重试。" => "dictationCaptureFocusQueryFailed",
             "未开始录音：原输入位置在启动期间发生变化，请重新点击输入框后再试。" => "dictationTargetChanged",
             _ => match self.code {
                 BackendErrorCode::InvalidArgument => "InvalidArgument",
