@@ -1,5 +1,6 @@
 import {
   chordModifiersFromPressedCodes,
+  defaultDictationHotkey,
   formatComboParts,
   genericModifiersFromPressedCodes,
   MODIFIER_CHORD_PRIMARY,
@@ -46,6 +47,7 @@ assertDeepEqual(
 );
 
 mockNavigator('MacIntel', 'Macintosh');
+assertEqual(defaultDictationHotkey().primary, 'Fn', 'macOS recording defaults to Fn');
 assertDeepEqual(
   genericModifiersFromPressedCodes(new Set(['MetaLeft', 'ShiftRight'])),
   ['cmd', 'shift'],
@@ -53,6 +55,7 @@ assertDeepEqual(
 );
 
 mockNavigator('Win32', 'Windows');
+assertEqual(defaultDictationHotkey().primary, 'RightControl', 'Windows retains its recording key');
 assertDeepEqual(
   genericModifiersFromPressedCodes(new Set(['MetaLeft', 'ShiftRight'])),
   ['super', 'shift'],

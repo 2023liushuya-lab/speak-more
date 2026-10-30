@@ -52,7 +52,7 @@ pub struct Runtime {
     verification: Arc<package_cache::VerificationCache>,
 }
 impl Runtime {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub(super) fn is_running(&self) -> bool {
         self.active
             .lock()

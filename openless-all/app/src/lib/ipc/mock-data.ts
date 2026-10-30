@@ -21,15 +21,21 @@ import type {
   MicrophoneDevice,
 } from '../types';
 import { OL_DATA } from '../mockData';
-import { defaultAppShortcutModifiers, defaultSelectionPolishShortcut } from '../hotkey';
+import {
+  defaultAppShortcutModifiers,
+  defaultDictationHotkey,
+  defaultSelectionPolishShortcut,
+} from '../hotkey';
+
+const defaultRecordingShortcut = defaultDictationHotkey();
 
 export let mockSettings: UserPreferences = {
   hotkey: {
-    trigger: 'rightControl',
+    trigger: defaultRecordingShortcut.primary === 'Fn' ? 'fn' : 'rightControl',
     mode: 'toggle',
-    keys: [{ code: 'ControlRight' }],
+    keys: [{ code: defaultRecordingShortcut.primary === 'Fn' ? 'Fn' : 'ControlRight' }],
   },
-  dictationHotkey: { primary: 'RightControl', modifiers: [] },
+  dictationHotkey: defaultRecordingShortcut,
   defaultMode: 'structured',
   enabledModes: ['raw', 'light', 'structured', 'formal'],
   activeStylePackId: 'builtin.structured',
@@ -137,8 +143,13 @@ export let mockSettings: UserPreferences = {
   streamingInsertSaveClipboard: true,
   windowsCompositionInput: false,
   cursorContextEnabled: false,
-  vocabularyLearningEnabled: false,
-  vocabularyLearningSettings: { observationSeconds: 60, suggestionSeconds: 10, maxPhraseChars: 12 },
+  vocabularyLearningEnabled: true,
+  vocabularyLearningSettings: {
+    autoAdd: true,
+    observationSeconds: 60,
+    suggestionSeconds: 10,
+    maxPhraseChars: 12,
+  },
   showOverviewActivityHeatmap: true,
   stackedRowLayout: false,
   conservativeLayout: false,

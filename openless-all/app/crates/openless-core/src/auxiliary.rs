@@ -75,6 +75,21 @@ pub trait AuxiliaryApi: Send + Sync {
         &self,
         pcm: Vec<u8>,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>>;
+
+    fn retranscribe_pcm_cancellable(&self, pcm: Vec<u8>, cancel: crate::CancellationToken)
+        -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
+        let work = self.retranscribe_pcm(pcm);
+        Box::pin(async move {
+            let result = work.await;
+            if cancel.is_cancelled() { return Err(RetranscriptionFailure { error: auxiliary_cancelled(), attempted_asr: None }); }
+            result
+        })
+    }
+    fn repolish_cancellable(&self, request: RepolishRequest, cancel: crate::CancellationToken)
+        -> BoxFuture<'static, Result<String, BackendError>> {
+        let work = self.repolish(request);
+        Box::pin(async move { let result = work.await; if cancel.is_cancelled() { Err(auxiliary_cancelled()) } else { result } })
+    }
 }
 
 pub(crate) struct AuxiliaryService {
@@ -220,23 +235,31 @@ impl AuxiliaryApi for AuxiliaryService {
         &self,
         request: RepolishRequest,
     ) -> BoxFuture<'static, Result<String, BackendError>> {
+        self.repolish_cancellable(request, crate::CancellationToken::new())
+    }
+
+    fn repolish_cancellable(&self, request: RepolishRequest, cancel: crate::CancellationToken)
+        -> BoxFuture<'static, Result<String, BackendError>> {
         let service = self.clone_for_future();
         Box::pin(async move {
+            if cancel.is_cancelled() { return Err(auxiliary_cancelled()); }
             let context = service
                 .capture_repolish_context(request.style_pack_id.as_deref(), request.front_app)
                 .await?;
             if !context.uses_llm_polisher() {
                 return Ok(request.raw_text);
             }
-            let output = service
-                .polisher
-                .polish(
-                    SessionId::new(),
-                    context,
-                    request.raw_text,
-                    Arc::new(DiscardTextStream),
-                )
-                .await?;
+            if cancel.is_cancelled() { return Err(auxiliary_cancelled()); }
+            let id = SessionId::new();
+            let work = service.polisher.polish(id, context, request.raw_text, Arc::new(DiscardTextStream));
+            let output = tokio::select! {
+                output = work => output?,
+                _ = cancel.cancelled() => {
+                    service.polisher.cancel(id).await?;
+                    return Err(auxiliary_cancelled());
+                }
+            };
+            if cancel.is_cancelled() { return Err(auxiliary_cancelled()); }
             Ok(output.text)
         })
     }
@@ -245,6 +268,11 @@ impl AuxiliaryApi for AuxiliaryService {
         &self,
         pcm: Vec<u8>,
     ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
+        self.retranscribe_pcm_cancellable(pcm, crate::CancellationToken::new())
+    }
+
+    fn retranscribe_pcm_cancellable(&self, pcm: Vec<u8>, cancel: crate::CancellationToken)
+        -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
         let service = self.clone_for_future();
         Box::pin(async move {
             if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
@@ -256,6 +284,7 @@ impl AuxiliaryApi for AuxiliaryService {
                     attempted_asr: None,
                 });
             }
+            if cancel.is_cancelled() { return Err(RetranscriptionFailure { error: auxiliary_cancelled(), attempted_asr: None }); }
             let context = service
                 .capture_retranscription_context()
                 .await
@@ -263,6 +292,7 @@ impl AuxiliaryApi for AuxiliaryService {
                     error,
                     attempted_asr: None,
                 })?;
+            if cancel.is_cancelled() { return Err(RetranscriptionFailure { error: auxiliary_cancelled(), attempted_asr: None }); }
             let fallback_label =
                 AsrCallLabel::new(context.asr.provider_type.clone(), context.asr.model.clone());
             let session_id = SessionId::new();
@@ -285,8 +315,16 @@ impl AuxiliaryApi for AuxiliaryService {
                 Arc::clone(&session),
                 Arc::clone(&service.task_spawner),
             );
-            let result = session.finish().await;
+            let result = tokio::select! {
+                result = session.finish() => result,
+                _ = cancel.cancelled() => {
+                    let cleanup = session.cancel().await;
+                    guard.disarm();
+                    return Err(RetranscriptionFailure { error: cleanup.err().unwrap_or_else(auxiliary_cancelled), attempted_asr: Some(attempted_asr) });
+                }
+            };
             guard.disarm();
+            if cancel.is_cancelled() { return Err(RetranscriptionFailure { error: auxiliary_cancelled(), attempted_asr: Some(attempted_asr) }); }
             match result {
                 Ok(output) => Ok(RetranscriptionResult {
                     text: output.text,
@@ -304,6 +342,8 @@ impl AuxiliaryApi for AuxiliaryService {
         })
     }
 }
+
+fn auxiliary_cancelled() -> BackendError { BackendError::new(BackendErrorCode::Cancelled, "恢复任务已取消") }
 
 fn is_terminal_foundry_error(error: &BackendError) -> bool {
     error.details.as_ref().is_some_and(|details| {
@@ -572,4 +612,42 @@ mod tests {
         assert!(transcription.pcm().is_empty());
         let _ = std::fs::remove_file(path);
     }
+    struct RecoveryBlockingAsr {
+        entered: Arc<tokio::sync::Notify>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl crate::ports::AudioConsumer for RecoveryBlockingAsr { fn consume_pcm_chunk(&self, _: &[u8]) {} }
+    impl crate::ports::TranscriptionSession for RecoveryBlockingAsr {
+        fn finish(&self) -> BoxFuture<'static, Result<crate::ports::TranscriptOutput, BackendError>> {
+            let entered = self.entered.clone();
+            Box::pin(async move { entered.notify_one(); std::future::pending().await })
+        }
+        fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
+            self.cancels.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Box::pin(async { Ok(()) })
+        }
+    }
+    impl TranscriptionEngine for RecoveryBlockingAsr {
+        fn start(&self, _: SessionId, _: Arc<DictationContext>, _: Arc<dyn TextStreamSink>) -> BoxFuture<'static, Result<Arc<dyn crate::ports::TranscriptionSession>, BackendError>> {
+            let session = Arc::new(Self { entered:self.entered.clone(), cancels:self.cancels.clone() });
+            Box::pin(async move { Ok(session as Arc<dyn crate::ports::TranscriptionSession>) })
+        }
+    }
+    #[tokio::test]
+    async fn recovery_tests_asr_cancellation_joins_provider_cleanup() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let cancels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (service, path) = service(Arc::new(FixtureTextPolisher::successful("unused")),
+            Arc::new(RecoveryBlockingAsr { entered:entered.clone(), cancels:cancels.clone() }));
+        let cancel = crate::CancellationToken::new();
+        let work = service.retranscribe_pcm_cancellable(vec![1,0], cancel.clone());
+        let task = tokio::spawn(work);
+        entered.notified().await;
+        cancel.cancel();
+        let failure = task.await.unwrap().unwrap_err();
+        assert_eq!(failure.error.code, BackendErrorCode::Cancelled);
+        assert_eq!(cancels.load(std::sync::atomic::Ordering::Acquire), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
 }

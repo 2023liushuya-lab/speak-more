@@ -143,20 +143,3 @@
 .sm-vocab-add button {
   flex-shrink: 0;
 }
-.sm-import-help {
-  margin: 0 0 20px;
-  font-size: 12px;
-  color: var(--ol-ink-3);
-}
-.sm-import-help summary {
-  cursor: pointer;
-  width: fit-content;
-  padding-block: 6px;
-}
-.sm-import-help p {
-  max-width: 65ch;
-  line-height: 1.7;
-}
-.sm-import-help a {
-  color: var(--ol-blue);
-}

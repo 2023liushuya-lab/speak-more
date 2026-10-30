@@ -6,6 +6,7 @@ const macContracts = new Set([
   'scripts/speak-more-brand.test.mjs',
   'scripts/speak-more-native-brand.test.mjs',
   'scripts/sign-macos-dev.test.mjs',
+  'scripts/sign-macos-local.test.mjs',
   'scripts/product-native-isolation.test.mjs',
   'scripts/product-startup-credential-order.test.mjs',
   'scripts/product-host-policy-contract.test.mjs',

@@ -91,6 +91,7 @@ mod tests {
         prefs.stable_transcription_enabled = true;
         prefs.low_latency_dictation_enabled = true;
         prefs.vocabulary_learning_enabled = true;
+        prefs.vocabulary_learning_settings.auto_add = false;
         prefs.show_capsule = false;
         let microphone = prefs.microphone_device_name.clone();
         let shortcut = prefs.dictation_hotkey.clone();
@@ -116,9 +117,8 @@ mod tests {
     #[test]
     fn explicit_automatic_word_learning_survives_product_projection() {
         let mut prefs = openless_core::shared_types::UserPreferences::default();
-        assert!(!prefs.vocabulary_learning_enabled);
-        prefs.vocabulary_learning_enabled = true;
-        prefs.vocabulary_learning_settings.auto_add = true;
+        assert!(prefs.vocabulary_learning_enabled);
+        assert!(prefs.vocabulary_learning_settings.auto_add);
         super::project_preferences(&mut prefs);
         assert!(prefs.vocabulary_learning_enabled);
         assert!(prefs.vocabulary_learning_settings.auto_add);

@@ -21,7 +21,9 @@ pub(crate) enum Phase {
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum AppFamily {
+    Unknown,
     Codex,
+    Deepseek,
     Terminal,
     TextEdit,
     Browser,
@@ -29,7 +31,9 @@ enum AppFamily {
 }
 fn app_family(bundle: Option<&str>) -> AppFamily {
     match bundle {
+        None => AppFamily::Unknown,
         Some("com.openai.codex") => AppFamily::Codex,
+        Some("com.deepseek.dsh") => AppFamily::Deepseek,
         Some("com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty") => {
             AppFamily::Terminal
         }
@@ -69,6 +73,25 @@ fn reason_code(reason: &str) -> &'static str {
         "vocabularyWatchTargetLost" => "learning_target_lost",
         "vocabularyNoEditObserved" => "learning_no_edit_observed",
         "dictationOriginalFocusUnconfirmed" => "original_focus_unconfirmed",
+        "dictationCaptureFocusUnavailable" => "capture_focus_unavailable",
+        "dictationCaptureFocusQueryFailed" => "capture_focus_query_failed",
+        "dictationFocusApplicationQueryFailed" => "focus_application_query_failed",
+        "dictationFocusSystemQueryFailed" => "focus_system_query_failed",
+        "dictationFocusCandidateInvalidType" => "focus_candidate_invalid_type",
+        "dictationFocusOwnerQueryFailed" => "focus_owner_query_failed",
+        "dictationCaptureOwnerUnavailable" => "capture_owner_unavailable",
+        "dictationCaptureWindowUnavailable" => "capture_window_unavailable",
+        "dictationCaptureApplicationUnavailable" => "capture_application_unavailable",
+        "dictationCaptureFocusTimeout" => "capture_focus_timeout",
+        "electronAccessibilityInitialized" => "electron_accessibility_initialized",
+        "electronAccessibilityInitializationFailed" => {
+            "electron_accessibility_initialization_failed"
+        }
+        "chromiumAccessibilityInitialized" => "chromium_accessibility_initialized",
+        "chromiumAccessibilityInitializationFailed" => {
+            "chromium_accessibility_initialization_failed"
+        }
+        "chromiumAccessibilityAlreadyEnabled" => "chromium_accessibility_already_enabled",
         "dictationTargetProcessChanged" => "process_changed",
         "dictationTargetTextChanged" => "document_changed",
         "dictationTargetRangeChanged" => "selection_changed",
@@ -86,6 +109,8 @@ fn reason_code(reason: &str) -> &'static str {
         "PermissionDenied" => "permission_denied",
         "processingDeadlineExceeded" => "processing_deadline_exceeded",
         "localAsrTimeout" => "local_asr_timeout",
+        "localAsrChunkDrainTimeout" => "local_asr_chunk_drain_timeout",
+        "localAsrNativeTaskTimeout" => "local_asr_native_task_timeout",
         "localAsrLoadFailed" => "local_asr_load_failed",
         "localAsrUnloaded" => "local_asr_unloaded",
         "localAsrNotReady" => "local_asr_not_ready",
@@ -219,6 +244,17 @@ pub(crate) fn record_pipeline(
     case.recording_ready = Some(ready);
     enqueue(case);
 }
+pub(crate) fn pipeline_failure_stage(phase: Option<openless_core::DictationPhase>) -> &'static str {
+    use openless_core::DictationPhase;
+    match phase {
+        Some(DictationPhase::Starting) => "starting",
+        Some(DictationPhase::Recording) => "recording",
+        Some(DictationPhase::Transcribing) => "transcribing",
+        Some(DictationPhase::Polishing) => "polishing",
+        Some(DictationPhase::Inserting) => "inserting",
+        _ => "unknown",
+    }
+}
 fn enqueue(case: Case) {
     let sender = QUEUE.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel(128);
@@ -290,6 +326,28 @@ mod tests {
         let value = serde_json::to_value(case).unwrap();
         assert_eq!(value["native_error"], -25207);
         assert_eq!(value["reason"], "value_notification_failed");
+    }
+    #[test]
+    fn focus_query_diagnosis_contains_only_fixed_codes_and_raw_error_numbers() {
+        let mut case = Case::new(Phase::Capture, "dictationFocusApplicationQueryFailed", None, Some("com.openai.codex"));
+        case.native_error = Some(-25204);
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["reason"], "focus_application_query_failed");
+        assert_eq!(value["native_error"], -25204);
+        assert_eq!(reason_code("dictationCaptureFocusQueryFailed"), "capture_focus_query_failed");
+        assert_eq!(reason_code("dictationFocusSystemQueryFailed"), "focus_system_query_failed");
+        assert_eq!(reason_code("dictationFocusCandidateInvalidType"), "focus_candidate_invalid_type");
+        assert_eq!(reason_code("dictationFocusOwnerQueryFailed"), "focus_owner_query_failed");
+        assert_eq!(reason_code("private editor text is never a diagnostic"), "unclassified");
+        assert_eq!(value.as_object().unwrap().len(), 8);
+    }
+    #[test]
+    fn deepseek_diagnostics_use_a_fixed_application_family_without_document_data() {
+        let case = Case::new(Phase::Capture, "dictationCaptureFocusUnavailable", None, Some("com.deepseek.dsh"));
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["target_app"], "deepseek");
+        assert_eq!(value["reason"], "capture_focus_unavailable");
+        assert_eq!(value.as_object().unwrap().len(), 7);
     }
     #[test]
     fn rotation_keeps_only_two_bounded_valid_jsonl_files() {

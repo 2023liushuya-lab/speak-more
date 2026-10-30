@@ -72,6 +72,19 @@ pub(crate) fn capture_dictation_target(
     macos::capture_dictation_target(target)
 }
 #[cfg(target_os = "macos")]
+pub(crate) fn capture_dictation_target_at_stop(
+    target: crate::selection::SelectionInsertionTarget,
+) -> Result<NativeDictationTarget, String> {
+    macos::capture_dictation_target_at_stop(target)
+}
+#[cfg(target_os = "macos")]
+pub(crate) fn captured_dictation_cursor_window(
+    target: &NativeDictationTarget,
+    budget_chars: usize,
+) -> Option<DocumentWindow> {
+    target.captured_cursor_window(budget_chars.min(MAX_BUDGET_CHARS))
+}
+#[cfg(target_os = "macos")]
 pub(crate) fn apply_dictation_target(
     target: &NativeDictationTarget,
     text: &str,
@@ -704,12 +717,16 @@ pub(crate) fn run_native_dictation_acceptance() {
 
 #[cfg(target_os = "macos")]
 mod focus_path;
+#[cfg(target_os = "macos")]
+mod focus_capture;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::insert_with_delivery_check;
 
 #[cfg(target_os = "macos")]
 mod delivery_receipts;
+#[cfg(any(target_os = "macos", test))]
+mod stop_target;
 #[cfg(target_os = "macos")]
 pub(crate) fn watch_for_delivered_edits<F>(session_id: openless_core::SessionId, typed_text: String,
     lifetime: std::time::Duration, on_edit: F) -> Option<EditWatcher>

@@ -34,6 +34,16 @@ impl CommitGuard {
             .get_or_insert(reason);
         self.dirty.store(true, Ordering::Release);
     }
+    /// Read only a previously observed sticky failure; never claims a commit
+    /// or compares document values.
+    pub fn rejection_cause(&self) -> Option<&'static str> {
+        self.dirty.load(Ordering::Acquire).then(|| {
+            self.first_failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or("dictationTargetInvalidated")
+        })
+    }
     /// AX notifications can repeat without a document mutation. Only invalidate
     /// after checking the actual target; a real change remains sticky if reverted.
     pub fn observe(&self, current: &Fingerprint, same_element: bool, safe: bool) {
@@ -52,13 +62,8 @@ impl CommitGuard {
             Some("dictationTargetUnsafe")
         } else if !same_element {
             Some("dictationTargetElementChanged")
-        } else if self.dirty.load(Ordering::Acquire) {
-            Some(
-                self.first_failure
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .unwrap_or("dictationTargetInvalidated"),
-            )
+        } else if let Some(reason) = self.rejection_cause() {
+            Some(reason)
         } else if current.pid != self.baseline.pid {
             Some("dictationTargetProcessChanged")
         } else if current.text != self.baseline.text {
@@ -289,6 +294,35 @@ mod diagnostic_regressions {
             text: "private fixture".into(),
             selection: (3, 0),
         }
+    }
+    #[test]
+    fn reading_startup_rejection_does_not_consume_the_commit_claim() {
+        let guard = CommitGuard::new(baseline());
+        assert_eq!(guard.rejection_cause(), None);
+        assert_eq!(guard.rejection_cause(), None);
+        assert!(guard.claim(&baseline(), true, true).is_ok());
+        assert_eq!(
+            guard.claim(&baseline(), true, true).unwrap_err(),
+            "dictationAlreadyCommitted"
+        );
+    }
+    #[test]
+    fn startup_rejection_query_preserves_the_first_sticky_cause() {
+        let guard = CommitGuard::new(baseline());
+        guard.invalidate_with_reason("dictationTargetWindowChanged");
+        assert_eq!(
+            guard.rejection_cause(),
+            Some("dictationTargetWindowChanged")
+        );
+        guard.invalidate_with_reason("dictationTargetAppChanged");
+        assert_eq!(
+            guard.rejection_cause(),
+            Some("dictationTargetWindowChanged")
+        );
+        assert_eq!(
+            guard.claim(&baseline(), true, true).unwrap_err(),
+            "dictationTargetWindowChanged"
+        );
     }
     #[test]
     fn commit_error_preserves_the_specific_rejection_cause() {

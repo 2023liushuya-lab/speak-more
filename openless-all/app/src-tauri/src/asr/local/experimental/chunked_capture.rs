@@ -141,7 +141,7 @@ impl Capture {
                     cancelled.store(true, Ordering::Release);
                     BackendError::new(
                         BackendErrorCode::Provider,
-                        "Experimental transcription timed out",
+                        "Experimental chunk drain timed out",
                     )
                 })?
                 .map_err(|_| {

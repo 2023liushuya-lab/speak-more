@@ -83,7 +83,9 @@ impl NativeCapsule {
                         Action::Confirm
                             if snapshot.phase == openless_core::DictationPhase::Recording =>
                         {
-                            let _ = backend.stop_dictation().await;
+                            if let Some(active_session_id) = snapshot.session_id {
+                                let _ = backend.stop_dictation_session(active_session_id).await;
+                            }
                         }
                         _ => {}
                     }
@@ -144,6 +146,13 @@ impl NativeCapsule {
     pub(crate) fn stop(&self) {
         let mut latest = self.latest.lock();
         self.stop_locked(&mut latest);
+    }
+    pub(crate) fn dismiss_terminal(&self, source: &str) {
+        let mut latest = self.latest.lock();
+        if latest.frame.as_ref().is_some_and(|f| f.session_id == source
+            && matches!(f.state.phase.as_str(), "failed" | "completed" | "cancelled" | "idle")) {
+            self.stop_locked(&mut latest);
+        }
     }
     fn stop_locked(&self, latest: &mut Presentation) {
         *latest = Presentation::default();
@@ -218,6 +227,10 @@ impl NativeCapsule {
         transcript: String,
         committing: bool,
     ) {
+        if committing || matches!(payload.state, CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing) {
+            crate::learning_toast::dismiss(&self.app);
+            crate::recovery_host::dismiss_for_voice(&self.app);
+        }
         let coordinator = self.app.state::<Arc<crate::coordinator::Coordinator>>();
         let preferences = coordinator.backend().get_preferences();
         if !preferences.show_capsule && !payload.selection_polish {
@@ -274,6 +287,7 @@ impl NativeCapsule {
                 operating: payload.operating,
                 inserted_chars: payload.inserted_chars,
                 selection_polish: payload.selection_polish,
+                notice_kind: None,
                 translation_target: payload
                     .translation
                     .then(|| self.translation_target(&preferences.translation_target_language)),

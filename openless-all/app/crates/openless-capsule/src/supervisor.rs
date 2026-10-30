@@ -292,13 +292,13 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::write(&script, r#"#!/bin/sh
-printf '%s\n' '{"type":"ready","version":2}'
+printf '%s\n' '{"type":"ready","version":3}'
 while IFS= read -r frame; do
   case "$frame" in
     *'"shutdown"'*) exit 0;;
     *'"frame"'*)
-      printf '%s\n' '{"type":"action","version":2,"session_id":"old","sequence":7,"action":"cancel"}'
-      printf '%s\n' '{"type":"action","version":2,"session_id":"current","sequence":7,"action":"confirm"}'
+      printf '%s\n' '{"type":"action","version":3,"session_id":"old","sequence":7,"action":"cancel"}'
+      printf '%s\n' '{"type":"action","version":3,"session_id":"current","sequence":7,"action":"confirm"}'
       ;;
   esac
 done
@@ -431,7 +431,7 @@ mod health_tests {
         {
             let mut command = Command::new("powershell.exe");
             let script = if ready {
-                r#"[Console]::WriteLine('{"type":"ready","version":2}'); while ($null -ne ($line = [Console]::ReadLine())) { if ($line.Contains('"type":"shutdown"')) { break } }"#
+                r#"[Console]::WriteLine('{"type":"ready","version":3}'); while ($null -ne ($line = [Console]::ReadLine())) { if ($line.Contains('"type":"shutdown"')) { break } }"#
             } else {
                 "while ($null -ne [Console]::ReadLine()) {}"
             };
@@ -442,7 +442,7 @@ mod health_tests {
         {
             let mut command = Command::new("/bin/sh");
             let script = if ready {
-                r#"printf '%s\n' '{"type":"ready","version":2}'; while IFS= read -r line; do case "$line" in *'"shutdown"'*) exit 0;; esac; done"#
+                r#"printf '%s\n' '{"type":"ready","version":3}'; while IFS= read -r line; do case "$line" in *'"shutdown"'*) exit 0;; esac; done"#
             } else {
                 "cat >/dev/null"
             };
@@ -509,7 +509,7 @@ mod health_tests {
         )
         .await
         .is_err());
-        writer.write_all(b"\"version\":2}\n").await.unwrap();
+        writer.write_all(b"\"version\":3}\n").await.unwrap();
         assert!(matches!(
             read_ui(&mut reader, &mut pending).await.unwrap(),
             Some(UiMessage::Ready {

@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::domains::{LocalAsrModel, LocalAsrModelCard, LocalAsrRemoteFile, LocalAsrRemoteInfo};
 use crate::errors::{BackendError, BackendErrorCode};
 use crate::local_asr_catalog::{LocalAsrRuntime, LocalAsrTarget};
+mod builtin_sources;
 
 pub const MODEL_READY_SENTINEL: &str = ".openless-model-ready";
 pub const MODEL_PARTIAL_INDEX: &str = ".partial.idx";
@@ -107,6 +108,11 @@ impl ModelTransport for ReqwestModelTransport {
                 BackendError::new(BackendErrorCode::Provider, error.to_string()).retryable(true)
             })?;
             let status = response.status().as_u16();
+            // An error document is not model data. Preserve its status without
+            // reading arbitrary server text or applying a model-chunk body cap.
+            if !response.status().is_success() {
+                return Err(model_http_error(status));
+            }
             let metadata = ModelHttpMetadata {
                 content_length: response.content_length(),
                 content_range: response
@@ -905,6 +911,11 @@ impl ModelStore {
         let (cancelled, _active_guard) = self.begin_active_download(&target)?;
         let manifest = match entry.selector.clone() {
             ModelFileSelector::Pinned(files) => {
+                let files = if mirror == crate::LocalAsrMirror::Modelscope {
+                    builtin_sources::prefer_modelscope(&target, files)
+                } else {
+                    files
+                };
                 ModelManifest::new(target.clone(), &entry.repository, files)
             }
             ModelFileSelector::Native => unreachable!("native selector returned above"),
@@ -1317,6 +1328,38 @@ impl ModelStore {
         Ok(false)
     }
 
+    /// Verify pinned bytes for an explicit local readiness check. Missing or
+    /// modified files never trigger an implicit network fetch or ready marker.
+    pub fn verify_pinned_target(&self, target: &LocalAsrTarget) -> Result<(), BackendError> {
+        let entry = self
+            .catalog
+            .find(target.runtime, target.model_id())
+            .ok_or_else(|| invalid("unknown local ASR model"))?;
+        let ModelFileSelector::Pinned(files) = &entry.selector else {
+            return Err(BackendError::new(
+                BackendErrorCode::Unsupported,
+                "model does not have a pinned package",
+            ));
+        };
+        let directory = self.model_dir(target)?;
+        if !entry_is_complete(entry, &directory) {
+            return Err(invalid("pinned model package is not ready"));
+        }
+        for file in files {
+            let expected = file
+                .sha256
+                .as_ref()
+                .ok_or_else(|| invalid("pinned model checksum is missing"))?;
+            if !sha256_file(&directory.join(&file.path))?.eq_ignore_ascii_case(expected) {
+                return Err(BackendError::new(
+                    BackendErrorCode::Provider,
+                    "pinned model checksum mismatch",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn runtime_model_dir(&self, target: &LocalAsrTarget) -> Result<PathBuf, BackendError> {
         let primary = self.model_dir(target)?;
         if target.runtime == LocalAsrRuntime::Generic
@@ -1546,6 +1589,9 @@ impl ModelStore {
                     .seek(std::io::SeekFrom::Start(offset))
                     .map_err(platform_error)?;
             }
+            let sources = builtin_sources::candidates(&manifest.target, file);
+            let mut disabled_sources = vec![false; sources.len()];
+            let mut source_index = 0;
             while offset < file.size_bytes {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(cancelled_error());
@@ -1560,7 +1606,7 @@ impl ModelStore {
                 let mut last_error = None;
                 for attempt in 0..=self.config.max_retries {
                     let request = self.transport.request(ModelTransportRequest {
-                        url: file.url.clone(),
+                        url: sources[source_index].clone(),
                         range: Some((offset, end)),
                         max_response_bytes: end - offset + 1,
                     });
@@ -1577,25 +1623,42 @@ impl ModelStore {
                                     response = Some(value);
                                     break;
                                 }
-                                Err(error) => last_error = Some(error.message),
+                                Err(error) => last_error = Some(error),
                             }
                         }
-                        Err(error) => last_error = Some(error.message),
+                        Err(error) => last_error = Some(error),
                     }
-                    if attempt < self.config.max_retries {
-                        tokio::time::sleep(Duration::from_millis(
-                            50u64.saturating_mul(1u64 << attempt.min(6)),
-                        ))
-                        .await;
+                    let permanent = last_error.as_ref().is_some_and(|error| !error.retryable);
+                    if permanent {
+                        disabled_sources[source_index] = true;
+                    }
+                    if disabled_sources.iter().all(|disabled| *disabled) {
+                        return Err(last_error.take().expect("failed request has an error"));
+                    }
+                    // A successful alternative remains sticky for later ranges;
+                    // failed sources rotate within the original five-request cap.
+                    source_index = (1..=sources.len())
+                        .map(|step| (source_index + step) % sources.len())
+                        .find(|index| !disabled_sources[*index])
+                        .expect("an enabled source remains");
+                    if attempt < self.config.max_retries && !permanent {
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_millis(
+                                50u64.saturating_mul(1u64 << attempt.min(6)),
+                            )) => {},
+                            () = wait_until_cancelled(Arc::clone(&cancelled)) => {
+                                return Err(cancelled_error());
+                            }
+                        }
                     }
                 }
                 let response = match response {
                     Some(response) => response,
                     None => {
-                        let message = last_error.unwrap_or_else(|| "model download failed".into());
-                        return Err(
-                            BackendError::new(BackendErrorCode::Provider, message).retryable(true)
-                        );
+                        return Err(last_error.unwrap_or_else(|| {
+                            BackendError::new(BackendErrorCode::Provider, "model download failed")
+                                .retryable(true)
+                        }));
                     }
                 };
                 if cancelled.load(Ordering::Acquire) {
@@ -1615,6 +1678,9 @@ impl ModelStore {
                     Some((downloaded_before, manifest.total_bytes)),
                     None,
                 );
+            }
+            if cancelled.load(Ordering::Acquire) {
+                return Err(cancelled_error());
             }
             output.flush().map_err(platform_error)?;
             if let Some(expected) = &file.sha256 {
@@ -1637,6 +1703,9 @@ impl ModelStore {
                 self.config.max_file_bytes,
                 self.config.max_total_bytes,
             )?;
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err(cancelled_error());
         }
         let sentinel = staging.join(MODEL_READY_SENTINEL);
         std::fs::write(&sentinel, b"ready\n").map_err(platform_error)?;
@@ -2571,6 +2640,9 @@ fn validate_range_response(
     end: u64,
     total: u64,
 ) -> Result<(), BackendError> {
+    if !(200..300).contains(&response.status) {
+        return Err(model_http_error(response.status));
+    }
     let received = response.bytes.len() as u64;
     if response
         .metadata
@@ -2596,6 +2668,14 @@ fn validate_range_response(
             format!("unexpected model HTTP status or length: {status}"),
         )),
     }
+}
+
+fn model_http_error(status: u16) -> BackendError {
+    BackendError::new(
+        BackendErrorCode::Provider,
+        format!("model download returned HTTP {status}"),
+    )
+    .retryable(matches!(status, 408 | 425 | 429 | 500 | 502 | 503 | 504))
 }
 
 fn sha256_file(path: &Path) -> Result<String, BackendError> {

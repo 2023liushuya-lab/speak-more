@@ -271,7 +271,10 @@ fn provider_descriptor_with_label(
             },
         ),
         ProviderKind::Llm if crate::local_cli::LOCAL_CLI_PROVIDER_TYPES.contains(&id.as_str()) => (
-            None, None, AuthRequirement::None, ValidationProbe::Unsupported,
+            None,
+            None,
+            AuthRequirement::None,
+            ValidationProbe::Unsupported,
         ),
         ProviderKind::Llm => (
             default_llm_endpoint(&id),
@@ -651,10 +654,12 @@ pub fn default_llm_endpoint(provider_type: &str) -> Option<&'static str> {
 pub fn default_llm_model(provider_type: &str) -> Option<&'static str> {
     match provider_type {
         "ark" => Some("deepseek-v3-2"),
-        "deepseek" | "opencode" => Some("deepseek-v4-flash"),
+        "deepseek" => Some("deepseek-flash"),
+        "opencode" => Some("deepseek-v4-flash"),
         "siliconflow" => Some("Qwen/Qwen2.5-7B-Instruct"),
         "atlascloud" => Some("qwen/qwen3.5-flash"),
-        "openai" | "cometapi" => Some("gpt-4o"),
+        "openai" => Some("gpt-6-luna"),
+        "cometapi" => Some("gpt-4o"),
         "gemini" => Some("gemini-2.5-flash"),
         crate::polish::CODEX_OAUTH_PROVIDER_ID => Some(crate::polish::CODEX_DEFAULT_MODEL),
         "mimo" => Some("xiaomi/mimo-v2-flash"),
@@ -1173,7 +1178,10 @@ pub fn experimental_transcribe_timeout(duration_ms: u64) -> Duration {
 /// Include capture-stop and polishing time instead of cutting off a valid
 /// local inference at the unrelated legacy 30-second total deadline.
 pub fn dictation_processing_timeout(provider: &str, duration_ms: u64) -> Duration {
-    if matches!(provider, "experimental-sensevoice" | "experimental-embedding-gemma") {
+    if matches!(
+        provider,
+        "experimental-sensevoice" | "experimental-embedding-gemma"
+    ) {
         experimental_transcribe_timeout(duration_ms) + Duration::from_secs(35)
     } else {
         Duration::from_secs(30)

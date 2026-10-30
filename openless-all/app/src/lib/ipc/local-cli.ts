@@ -11,6 +11,13 @@ export interface LocalCliDetection {
   models: string[];
   supported: boolean;
   error: string | null;
+  errorCode?:
+    | 'cliNotFound'
+    | 'cliNotLoggedIn'
+    | 'cliUnsupportedVersion'
+    | 'cliIsolationUnavailable'
+    | 'cliProbeFailed'
+    | null;
 }
 
 /** Read-only version/login/capability inspection. Does not run an inference request. */

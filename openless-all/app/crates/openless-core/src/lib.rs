@@ -40,6 +40,8 @@ pub mod experimental_asr;
 pub mod external_audio;
 pub mod history;
 pub mod temporary_results;
+pub mod recovery;
+pub use recovery::{RecoveryAvailability, RecoveryKind, RecoveryResult, RecoveryTicket};
 pub mod github_private_sync;
 pub mod host_document;
 mod hotkey_interpreter;
@@ -305,12 +307,13 @@ pub use model_store::{
 pub use ports::PreparedTranscription;
 pub use ports::{
     ActiveRecording, AudioConsumer, AudioRecorder, CaptureStartRequest, CapturedTextTarget,
+    CommitTargetCapture,
     DictationEngine, DirectoryResourceResolver, EditObservationAdapter, EditObservationSink,
     EngineFailure, EngineFailureStage, EngineProgress, EngineProgressSink, EngineResult,
     EngineStage, HostAction, HostActions, HostContextAdapter, HostContextCapture, InsertOutcome,
     InsertWriteResult, NoopEditObservationAdapter, NoopHostActions, NoopHostContextAdapter,
     PendingAudioCapture, PolishOutput, RecordingArchive, RecordingControlSink, RecordingEvent,
-    RecordingProgressSink, ResourceResolver, TextInserter, TextInsertionSession, TextPolisher,
+    RecordingProgressSink, ResourceResolver, StopTargetCapture, TextInserter, TextInsertionSession, TextPolisher,
     TextStreamChunk, TextStreamSink, TranscriptOutput, TranscriptionEngine, TranscriptionSession,
     UnsupportedTextInserter, UnsupportedVoiceActivationRuntime, VoiceActivationError,
     VoiceActivationHandle, VoiceActivationRuntime, VoiceActivationSink, VoiceCapture,

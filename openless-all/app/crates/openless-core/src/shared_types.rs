@@ -323,7 +323,7 @@ pub const VOCAB_SUGGESTION_TTL_MS: u64 = 10_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VocabularyLearningSettings {
-    /// Off for existing installations: retain explicit-confirmation learning.
+    /// Automatically save confirmed corrections; an explicit false keeps confirmation mode.
     pub auto_add: bool,
     pub observation_seconds: u32,
     pub suggestion_seconds: u32,
@@ -333,7 +333,7 @@ pub struct VocabularyLearningSettings {
 impl Default for VocabularyLearningSettings {
     fn default() -> Self {
         Self {
-            auto_add: false,
+            auto_add: true,
             observation_seconds: 60,
             suggestion_seconds: 10,
             max_phrase_chars: 12,
@@ -845,7 +845,7 @@ pub struct UserPreferences {
     #[serde(default)]
     pub cursor_context_enabled: bool,
     /// Observe corrections locally after insertion; independent of LLM context.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub vocabulary_learning_enabled: bool,
     #[serde(default)]
     pub vocabulary_learning_settings: VocabularyLearningSettings,
@@ -1220,7 +1220,7 @@ struct UserPreferencesWire {
     windows_composition_input: bool,
     #[serde(default)]
     cursor_context_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     vocabulary_learning_enabled: bool,
     vocabulary_learning_settings: VocabularyLearningSettings,
     #[serde(default = "default_true")]
@@ -2043,7 +2043,7 @@ impl Default for UserPreferences {
             streaming_insert_save_clipboard: true,
             windows_composition_input: false,
             cursor_context_enabled: false,
-            vocabulary_learning_enabled: false,
+            vocabulary_learning_enabled: true,
             vocabulary_learning_settings: VocabularyLearningSettings::default(),
             show_overview_activity_heatmap: true,
             stacked_row_layout: false,
@@ -2746,7 +2746,16 @@ impl Default for HotkeyBinding {
             }
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                trigger: HotkeyTrigger::Fn,
+                mode: HotkeyMode::Toggle,
+                keys: None,
+            }
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             Self {
                 trigger: HotkeyTrigger::RightOption,
@@ -3067,6 +3076,45 @@ mod translation_effective_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_and_missing_preferences_use_automatic_learning_defaults() {
+        for preferences in [UserPreferences::default(), serde_json::from_str("{}").unwrap()] {
+            assert!(preferences.vocabulary_learning_enabled);
+            assert!(preferences.vocabulary_learning_settings.auto_add);
+            #[cfg(target_os = "macos")]
+            {
+                assert_eq!(preferences.dictation_hotkey.primary, "Fn");
+                assert!(preferences.dictation_hotkey.modifiers.is_empty());
+                assert_eq!(preferences.hotkey.trigger, HotkeyTrigger::Fn);
+                assert_eq!(preferences.hotkey.mode, HotkeyMode::Toggle);
+                assert!(preferences.hotkey.keys.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn saved_learning_opt_out_and_custom_or_legacy_shortcuts_are_preserved() {
+        for value in [
+            serde_json::json!({
+                "vocabularyLearningEnabled": false,
+                "vocabularyLearningSettings": {"autoAdd": false},
+                "dictationHotkey": {"primary":"D","modifiers":["cmd","shift"]}
+            }),
+            serde_json::json!({
+                "vocabularyLearningEnabled": false,
+                "hotkey": {"trigger":"rightOption","mode":"hold"}
+            }),
+        ] {
+            let preferences: UserPreferences = serde_json::from_value(value).unwrap();
+            assert!(!preferences.vocabulary_learning_enabled);
+            assert_ne!(preferences.dictation_hotkey.primary, "Fn");
+            let restored: UserPreferences = serde_json::from_value(serde_json::to_value(&preferences).unwrap()).unwrap();
+            assert!(!restored.vocabulary_learning_enabled);
+            assert_eq!(restored.vocabulary_learning_settings.auto_add, preferences.vocabulary_learning_settings.auto_add);
+            assert_eq!(restored.dictation_hotkey, preferences.dictation_hotkey);
+        }
+    }
 
     #[test]
     fn ask_companion_migrates_legacy_shortcuts_and_round_trips_custom_or_disabled_keys() {

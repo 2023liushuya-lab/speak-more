@@ -3,9 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
-/// v2: the default (OpenLess) capsule needs warming/operating/inserted counts,
-/// the translation target, theme, the leaving (exit) frame and the full label set.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// v3 adds independent learning and recovery notices. Older helpers must not
+/// silently render a recovery frame without its retry/dismiss controls.
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 #[cfg(feature = "ui")]
@@ -45,9 +45,20 @@ pub struct CapsulePopupState {
     /// Selection polish shares the capsule window but shows a one-line notice.
     #[serde(default)]
     pub selection_polish: bool,
+    /// Independent host notices never borrow selection-polish or recording
+    /// ownership. The host supplies only a short status, never dictation text.
+    #[serde(default)]
+    pub notice_kind: Option<CapsuleNoticeKind>,
     /// Display name of the translation target, already localized by the host.
     #[serde(default)]
     pub translation_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapsuleNoticeKind {
+    VocabularyLearned,
+    Recovery,
 }
 
 /// Copy shared with the WebView capsule (`src/i18n/*.ts`, `capsule.*`).
@@ -66,6 +77,8 @@ pub struct CapsuleLabels {
     pub replaced: String,
     pub no_selection: String,
     pub polish_failed: String,
+    pub retry: String,
+    pub dismiss: String,
 }
 
 impl Default for CapsuleLabels {
@@ -191,6 +204,23 @@ impl CapsuleLabels {
         };
         let [thinking, using, cancelled, error, inserted, translate_to, translating, polishing, replaced, no_selection, polish_failed] =
             labels.map(String::from);
+        let (retry, dismiss) = if locale.starts_with("zh-TW") || locale.starts_with("zh-HK") {
+            ("重試", "關閉")
+        } else if locale.starts_with("zh") {
+            ("重试", "关闭")
+        } else if locale.starts_with("ja") {
+            ("再試行", "閉じる")
+        } else if locale.starts_with("ko") {
+            ("다시 시도", "닫기")
+        } else if locale.starts_with("es") {
+            ("Reintentar", "Cerrar")
+        } else if locale.starts_with("fr") {
+            ("Réessayer", "Fermer")
+        } else if locale.starts_with("de") {
+            ("Erneut versuchen", "Schließen")
+        } else {
+            ("Retry", "Dismiss")
+        };
         Self {
             thinking,
             using,
@@ -203,6 +233,8 @@ impl CapsuleLabels {
             replaced,
             no_selection,
             polish_failed,
+            retry: retry.into(),
+            dismiss: dismiss.into(),
         }
     }
 }
@@ -255,6 +287,7 @@ impl Frame {
     }
     pub fn update_transcript(&mut self, session_id: &str, text: String) -> bool {
         if self.leaving
+            || self.state.notice_kind.is_some()
             || self.session_id != session_id
             || !matches!(
                 self.state.phase.as_str(),
@@ -267,6 +300,17 @@ impl Frame {
         true
     }
     pub fn accepts(&self, session_id: &str, sequence: u64, action: Action) -> bool {
+        if let Some(kind) = self.state.notice_kind {
+            return kind == CapsuleNoticeKind::Recovery
+                && self.interactive
+                && !self.leaving
+                && self.session_id == session_id
+                && sequence == self.sequence
+                && match action {
+                    Action::Confirm => self.state.phase == "failed",
+                    Action::Cancel => matches!(self.state.phase.as_str(), "failed" | "transcribing" | "polishing" | "inserting"),
+                };
+        }
         self.interactive
             && !self.leaving
             && self.session_id == session_id
@@ -392,6 +436,24 @@ mod tests {
         frame.state.phase = "transcribing".into();
         assert!(!frame.accepts("new", 42, Action::Confirm));
         frame.state.phase = "completed".into();
+        assert!(!frame.accepts("new", 42, Action::Cancel));
+    }
+    #[test]
+    fn learning_notice_never_accepts_actions_and_recovery_requires_exact_stage_epoch() {
+        let mut frame = frame();
+        frame.state.notice_kind = Some(CapsuleNoticeKind::VocabularyLearned);
+        assert!(!frame.accepts("new", 42, Action::Confirm));
+        assert!(!frame.accepts("new", 42, Action::Cancel));
+        frame.state.notice_kind = Some(CapsuleNoticeKind::Recovery);
+        frame.state.phase = "failed".into();
+        assert!(frame.accepts("new", 42, Action::Confirm));
+        assert!(frame.accepts("new", 42, Action::Cancel));
+        assert!(!frame.accepts("new", 41, Action::Confirm));
+        assert!(!frame.accepts("old", 42, Action::Confirm));
+        frame.state.phase = "transcribing".into();
+        assert!(!frame.accepts("new", 42, Action::Confirm));
+        assert!(frame.accepts("new", 42, Action::Cancel));
+        frame.leaving = true;
         assert!(!frame.accepts("new", 42, Action::Cancel));
     }
     #[test]

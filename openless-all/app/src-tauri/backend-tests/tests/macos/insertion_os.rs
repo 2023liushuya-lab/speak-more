@@ -27,7 +27,16 @@ impl SendableElement {
     }
 }
 #[derive(Clone)]
-pub struct StrictDictationTarget;
+pub struct StrictDictationTarget {
+    guard: Arc<dictation_guard::CommitGuard>,
+    original: VoiceEditTarget,
+}
+#[derive(Clone)]
+struct VoiceEditTarget {
+    element: SendableElement,
+    text: String,
+    selection_utf16: CFRange,
+}
 struct DictationTargetWatch {
     stop: Arc<AtomicBool>,
 }
@@ -129,6 +138,31 @@ fn capture_strict_dictation_target(
 ) -> Result<StrictDictationTarget, String> {
     STRICT_READS.fetch_add(1, Ordering::SeqCst);
     Err("voiceEditDocumentLengthUnknown".into())
+}
+unsafe fn canonical_focused_element(original: &SendableElement) -> Result<SendableElement, String> {
+    let GatedElement::Ready(current) = focused_insertion_element(voice_edit_gate()) else {
+        return Err("dictationTargetUnavailable".into());
+    };
+    if current != original.as_ref() {
+        return Err("dictationTargetElementChanged".into());
+    }
+    Ok(original.clone())
+}
+unsafe fn checked_voice_edit_text(_: AxUiElementRef) -> Result<String, &'static str> {
+    STRICT_READS.fetch_add(1, Ordering::SeqCst);
+    // This harness models an incomplete AX control. A strict read can also
+    // expose a focus transition, exactly as a real synchronous AX call can.
+    let next = FOCUS_CHANGE_ON_BODY_READ.swap(0, Ordering::SeqCst);
+    if next != 0 {
+        OS.lock().unwrap().element = next;
+    }
+    Err("voiceEditDocumentLengthUnknown")
+}
+fn capture_strict_dictation_target_from_original(
+    _: selection::SelectionInsertionTarget,
+    _: VoiceEditTarget,
+) -> Result<StrictDictationTarget, String> {
+    unreachable!("the fixture's unsupported document read cannot produce a strict baseline")
 }
 fn apply_strict_dictation_target(
     _: &StrictDictationTarget,

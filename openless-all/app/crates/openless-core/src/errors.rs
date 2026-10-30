@@ -32,12 +32,21 @@ impl BackendError {
         match self.message.as_str() {
             "处理超过 30 秒，已停止；请复制已有文字或重试。" | "处理超过本次时限，已停止；请重试。" => "processingDeadlineExceeded",
             "Experimental transcription timed out" => "localAsrTimeout",
+            "Experimental chunk drain timed out" => "localAsrChunkDrainTimeout",
+            "Experimental native task timed out" => "localAsrNativeTaskTimeout",
             "Unable to load SenseVoice" => "localAsrLoadFailed",
             "Experimental model was unloaded; enable it again" => "localAsrUnloaded",
             "Experimental model is not enabled and ready" => "localAsrNotReady",
             "SenseVoice returned no result" => "localAsrNoResult",
             "Invalid PCM length" => "invalidPcmLength",
             "未收到有效音频，请检查麦克风输入设备后重试" => "noValidAudio",
+            "未开始录音：请先在系统设置中允许 Speak More 的辅助功能权限。" => "accessibilityDenied",
+            "未开始录音：当前处于安全输入状态，请在普通输入框中重试。" => "secureInputActive",
+            "未开始录音：密码输入框不支持语音回填。" => "secureTextField",
+            "未开始录音：当前应用受隐私保护，请切换到普通输入框。" => "blockedApp",
+            "未开始录音：请先点击可编辑的输入框，再按快捷键。" => "dictationTargetUnavailable",
+            "未开始录音：暂时无法获取当前应用的输入框信息，请稍后重试。" => "dictationCaptureFocusQueryFailed",
+            "未开始录音：原输入位置在启动期间发生变化，请重新点击输入框后再试。" => "dictationTargetChanged",
             _ => match self.code {
                 BackendErrorCode::InvalidArgument => "InvalidArgument",
                 BackendErrorCode::InvalidState => "InvalidState",
@@ -77,6 +86,22 @@ impl BackendError {
         self.details
             .as_ref()
             .and_then(|details| details.get("target_unavailable"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// Startup was rejected before the recorder/recognizer ran. Hosts may show
+    /// the failure without creating a completed-recording history row.
+    pub fn recording_not_started(mut self) -> Self {
+        let mut details = self.details.take().and_then(|value| value.as_object().cloned()).unwrap_or_default();
+        details.insert("recording_not_started".into(), serde_json::Value::Bool(true));
+        self.details = Some(serde_json::Value::Object(details));
+        self
+    }
+
+    pub fn is_recording_not_started(&self) -> bool {
+        self.details.as_ref()
+            .and_then(|details| details.get("recording_not_started"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
     }

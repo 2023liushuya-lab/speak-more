@@ -40,10 +40,9 @@ export function defaultLessComputerShortcut(): ShortcutBinding {
   return { primary: 'LeftControl', modifiers: [] };
 }
 
-// Default recording hotkey: right Control. Matches the mock-data default and the Rust legacy
-// trigger (the rightControl mapping in shortcut_binding.rs).
+// Keep the macOS recording default aligned with the native preferences.
 export function defaultDictationHotkey(): ShortcutBinding {
-  return { primary: 'RightControl', modifiers: [] };
+  return { primary: currentPlatform().isMac ? 'Fn' : 'RightControl', modifiers: [] };
 }
 
 export function getHotkeyTriggerLabel(trigger: HotkeyTrigger | null | undefined): string {

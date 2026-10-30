@@ -129,6 +129,13 @@ impl DictionaryStore {
         crate::persistence::read_lossless_rows(&self.path, &["notes", "hitCount"])
     }
 
+    /// Resolve a single entry for a transient host notice without exposing the
+    /// rest of the user's dictionary to the presentation layer.
+    pub fn get(&self, id: &str) -> Result<Option<DictionaryEntry>, BackendError> {
+        let _guard = self.lock_store()?;
+        Ok(self.read_locked()?.into_iter().find(|entry| entry.id == id))
+    }
+
     pub(crate) fn sync_snapshot(
         &self,
         permit: &crate::cloud_sync_e2ee_store::gate::ExclusivePermit,

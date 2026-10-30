@@ -6,6 +6,11 @@ mod privacy_gate;
 use privacy_gate::{evaluate_insertion_gate, is_terminal_bundle_id, BlockReason, GateInputs};
 #[path = "../../src/host_document/dictation_guard.rs"]
 mod dictation_guard;
+#[path = "../../src/host_document/stop_target.rs"]
+mod stop_target;
+use openless_core::host_document::{
+    utf16_offset_to_char_offset, window_around_cursor, DocumentWindow,
+};
 mod types {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum InsertStatus {
@@ -20,6 +25,7 @@ use std::sync::{
 };
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 static STRICT_READS: AtomicUsize = AtomicUsize::new(0);
+static FOCUS_CHANGE_ON_BODY_READ: AtomicUsize = AtomicUsize::new(0);
 #[derive(Clone)]
 struct OsState {
     pid: i32,
@@ -59,7 +65,9 @@ mod selection {
 #[path = "macos/insertion_os.rs"]
 mod macos;
 
-use macos::insertion_target::{apply_dictation_target, capture_dictation_target};
+use macos::insertion_target::{
+    apply_dictation_target, capture_dictation_target, capture_dictation_target_at_stop,
+};
 fn reset(bundle: &'static str) -> selection::SelectionInsertionTarget {
     *OS.lock().unwrap() = OsState {
         pid: 42,
@@ -71,6 +79,7 @@ fn reset(bundle: &'static str) -> selection::SelectionInsertionTarget {
         range: None,
     };
     STRICT_READS.store(0, Ordering::SeqCst);
+    FOCUS_CHANGE_ON_BODY_READ.store(0, Ordering::SeqCst);
     selection::SelectionInsertionTarget {
         pid: 42,
         bundle: bundle.into(),
@@ -166,4 +175,46 @@ fn password_or_non_input_focus_is_never_captured() {
         OS.lock().unwrap().role = role;
         assert!(capture_dictation_target(selection).is_err());
     }
+}
+
+#[test]
+fn stopped_terminal_target_keeps_the_identity_guard_without_reading_scrollback() {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let target = capture_dictation_target_at_stop(reset("com.apple.Terminal")).unwrap();
+    assert_eq!(STRICT_READS.load(Ordering::SeqCst), 0);
+    assert!(target.captured_cursor_window(600).is_none());
+    assert_eq!(STRICT_READS.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        apply_dictation_target(&target, "fixture", |current| {
+            assert!(current());
+            types::InsertStatus::PasteSent
+        })
+        .unwrap(),
+        types::InsertStatus::PasteSent
+    );
+}
+
+#[test]
+fn stop_does_not_recapture_a_sibling_when_the_strict_read_loses_its_original_focus() {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let selection = reset("com.openai.codex");
+    FOCUS_CHANGE_ON_BODY_READ.store(11, Ordering::SeqCst);
+    let result = capture_dictation_target_at_stop(selection);
+    assert!(matches!(result, Err(reason) if reason == "dictationTargetElementChanged"));
+    assert_eq!(STRICT_READS.load(Ordering::SeqCst), 1);
+    assert_eq!(OS.lock().unwrap().element, 11);
+}
+
+#[test]
+fn stopped_incomplete_editor_uses_only_its_frozen_focus_and_no_document_context() {
+    let _lock = TEST_LOCK.lock().unwrap();
+    let target = capture_dictation_target_at_stop(reset("com.openai.codex")).unwrap();
+    let reads = STRICT_READS.load(Ordering::SeqCst);
+    assert!(target.captured_cursor_window(600).is_none());
+    assert_eq!(STRICT_READS.load(Ordering::SeqCst), reads);
+    OS.lock().unwrap().element = 11;
+    assert!(apply_dictation_target(&target, "fixture", |_| panic!(
+        "stop must not redirect to a sibling"
+    ))
+    .is_err());
 }

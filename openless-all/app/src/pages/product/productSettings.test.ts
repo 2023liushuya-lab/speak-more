@@ -26,6 +26,8 @@ import {
   credentialFields,
   localModelAction,
   createWriteQueue,
+  prepareService,
+  localCliSetupHint,
 } from './productSettingsLogic';
 import type { Channel } from '../../lib/ipc/channels';
 const channel = (id: string, providerType: string, enabled = false): Channel => ({
@@ -36,6 +38,29 @@ const channel = (id: string, providerType: string, enabled = false): Channel => 
   order: 0,
   lastTest: null,
 });
+{
+  const drafts = [channel('working', 'volcengine', true), channel('saved', 'tencent-cloud')];
+  const candidateApi = {
+    list: async () => drafts,
+    create: async (_kind: string, provider: string) => {
+      drafts.push(channel('candidate', provider, true));
+      return 'candidate';
+    },
+    enable: async (_kind: string, id: string, enabled: boolean) => {
+      drafts.find((candidate) => candidate.id === id)!.enabled = enabled;
+    },
+    activate: async () => {
+      throw Error('choosing a draft must not activate it');
+    },
+  };
+  assert.equal(await prepareService(candidateApi, 'asr', 'tencent-cloud'), 'saved');
+  assert.equal(await prepareService(candidateApi, 'llm', 'deepseek'), 'candidate');
+  assert.deepEqual(
+    drafts.filter((item) => item.enabled).map((item) => item.id),
+    ['working'],
+  );
+  assert.equal(drafts.length, 3, 'saved channels and their credentials are retained');
+}
 let channels = [channel('saved-tencent', 'tencent-cloud'), channel('old', 'volcengine', true)];
 const created: string[] = [];
 const selected: string[] = [];
@@ -133,3 +158,44 @@ await Promise.all([
 ]);
 assert.deepEqual(writes, [1, 2], 'one failed autosave does not block later edits');
 console.log('product settings behavior passed');
+assert(
+  localCliSetupHint({
+    installed: false,
+    loggedIn: false,
+    supported: false,
+    errorCode: 'cliNotFound',
+  }).includes('未找到'),
+);
+assert(
+  localCliSetupHint({
+    installed: true,
+    loggedIn: false,
+    supported: true,
+    errorCode: 'cliNotLoggedIn',
+  }).includes('登录'),
+);
+assert(
+  localCliSetupHint({
+    installed: true,
+    loggedIn: true,
+    supported: false,
+    errorCode: 'cliUnsupportedVersion',
+  }).includes('版本'),
+);
+assert(
+  localCliSetupHint({
+    installed: true,
+    loggedIn: true,
+    supported: false,
+    errorCode: 'cliIsolationUnavailable',
+  }).includes('隔离'),
+);
+assert(
+  localCliSetupHint({
+    installed: true,
+    loggedIn: false,
+    supported: false,
+    errorCode: 'cliProbeFailed',
+  }).includes('检查失败'),
+);
+assert.equal(localCliSetupHint({ installed: true, loggedIn: true, supported: true }), '');

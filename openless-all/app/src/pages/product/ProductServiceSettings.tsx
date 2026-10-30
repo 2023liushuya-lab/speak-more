@@ -1,27 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   listChannels,
   createChannel,
   setChannelEnabled,
+  recordChannelTest,
   type ChannelKind,
 } from '../../lib/ipc/channels';
 import { listProviderDescriptors, type ProviderDescriptor } from '../../lib/ipc/providers';
 import {
   readCredential,
   setCredential,
-  getCredentialPresence,
   setActiveAsrProvider,
   setActiveLlmProvider,
   validateProviderCredentials,
 } from '../../lib/ipc/asr-credentials';
 import { updateSettingFields } from '../../lib/ipc/settings';
-import {
-  selectService,
-  credentialFields,
-  createWriteQueue,
-  type CredentialField,
-} from './productSettingsLogic';
+import { selectService, prepareService, credentialFields } from './productSettingsLogic';
 import { ProductModelSelect } from './ProductModelSelect';
+import { CredentialEditor } from './ProductCredentialEditor';
+import { ProductLocalCli } from './ProductLocalCli';
+import { detectLocalCliProvider } from '../../lib/ipc/local-cli';
+import { ProviderFormContext, useProviderForm } from '../settings/ProviderForm';
+export { CredentialEditor } from './ProductCredentialEditor';
 
 const serviceApi = {
   list: listChannels,
@@ -39,149 +40,31 @@ const serviceApi = {
 export const activateProductService = (kind: ChannelKind, provider: string, preferredId?: string) =>
   selectService(serviceApi, kind, provider, preferredId);
 
-export function CredentialEditor({
-  channelId,
-  field,
-  onSaved,
-  onPending,
-  disabled = false,
-}: {
-  channelId: string;
-  disabled?: boolean;
-  field: CredentialField;
-  onSaved?: () => void;
-  onPending?: (pending: boolean) => void;
-}) {
-  const [value, setValue] = useState('');
-  const [message, setMessage] = useState('');
-  const [shown, setShown] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [configured, setConfigured] = useState<boolean | null>(null);
-  const draftRevision = useRef(0);
-  const queue = useRef(createWriteQueue());
-  const edited = useRef(false);
-  useEffect(() => {
-    let active = true;
-    if (field.secret) {
-      void getCredentialPresence([field.account], channelId)
-        .then((presence) => {
-          if (active) setConfigured(presence[field.account] === true);
-        })
-        .catch((e) => {
-          if (active) setMessage(`读取配置状态失败：${String(e)}`);
-        })
-        .finally(() => {
-          if (active) setLoading(false);
-        });
-      return () => {
-        active = false;
-      };
-    } // Never fetch a saved secret into the webview.
-    void readCredential(field.account, channelId)
-      .then((v) => {
-        if (active && !edited.current) setValue(v ?? '');
-      })
-      .catch((e) => {
-        if (active) setMessage(`读取失败：${String(e)}`);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [channelId, field.account, field.secret]);
-  const persist = (next: string) => {
-    if (disabled) {
-      setMessage('正在录音或处理，请结束后再保存配置。');
-      return;
-    }
-    const savedRevision = draftRevision.current;
-    onPending?.(true);
-    setMessage('正在保存…');
-    void queue
-      .current(async () => {
-        await setCredential(field.account, next.trim(), channelId);
-        onSaved?.();
-      })
-      .then(() => {
-        setConfigured(!!next.trim());
-        if (savedRevision === draftRevision.current) {
-          setMessage(next.trim() ? '已保存' : '已清除');
-          if (field.secret) setValue('');
-        }
-      })
-      .catch((e) => setMessage(`保存失败：${String(e)}；请重试`))
-      .finally(() => onPending?.(false));
-  };
-  return (
-    <div className="sm-field">
-      <label>
-        {field.label}
-        <input
-          disabled={loading || disabled}
-          type={field.secret && !shown ? 'password' : 'text'}
-          autoComplete="off"
-          value={value}
-          placeholder={
-            field.secret
-              ? configured === true
-                ? '已配置 · 输入以替换'
-                : configured === false
-                  ? '尚未配置'
-                  : '读取配置状态…'
-              : field.placeholder
-          }
-          onChange={(e) => {
-            ++draftRevision.current;
-            edited.current = true;
-            setValue(e.target.value);
-          }}
-          onBlur={() => {
-            if (edited.current) {
-              edited.current = false;
-              persist(value);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
-          }}
-        />
-      </label>
-      {field.secret && (
-        <span className="sm-field-actions">
-          <button type="button" onClick={() => setShown(!shown)}>
-            {shown ? '隐藏' : '显示'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setValue('');
-              persist('');
-            }}
-          >
-            清除
-          </button>
-        </span>
-      )}
-      <small role="status">{message}</small>
-    </div>
-  );
-}
+const selectionApi = {
+  list: listChannels,
+  recordTest: recordChannelTest,
+  activate: activateProductService,
+};
 
 export function ProductServiceSettings({
   kind,
   frozen = false,
   onEditPrompt,
-  cliSlot,
   onReady,
+  validationProbe = validateProviderCredentials,
+  cliDetection = detectLocalCliProvider,
+  completionApi = selectionApi,
 }: {
   kind: ChannelKind;
   onReady?: (ready: boolean) => void;
   frozen?: boolean;
   onEditPrompt?: () => void;
-  cliSlot?: (provider: 'local-codex' | 'local-claude-code', channelId: string) => React.ReactNode;
+  validationProbe?: typeof validateProviderCredentials;
+  cliDetection?: typeof detectLocalCliProvider;
+  completionApi?: typeof selectionApi;
 }) {
+  const { t } = useTranslation();
+  const form = useProviderForm();
   const [provider, setProvider] = useState('');
   const [channelId, setChannelId] = useState('');
   const [descriptors, setDescriptors] = useState<ProviderDescriptor[]>([]);
@@ -190,14 +73,17 @@ export function ProductServiceSettings({
   const [local, setLocal] = useState(false);
   const [volcMode, setVolcMode] = useState('app_id_token');
   const [volcService, setVolcService] = useState('standard');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [verifiedChannelId, setVerifiedChannelId] = useState('');
   const generation = useRef(0);
   const remembered = useRef(new Map<string, string>());
-  const [pendingWrites, setPendingWrites] = useState(0);
-  const credentialPending = (pending: boolean) => {
-    if (pending) onReady?.(false);
-    setPendingWrites((count) => Math.max(0, count + (pending ? 1 : -1)));
+  const invalidate = () => {
+    ++generation.current;
+    setVerifiedChannelId('');
+    setMessage('');
+    onReady?.(false);
   };
-  const blocked = frozen || busy || pendingWrites > 0;
+  const blocked = frozen || busy || form.leaving;
   useEffect(() => {
     let active = true;
     onReady?.(false);
@@ -210,6 +96,11 @@ export function ProductServiceSettings({
           remembered.current.set(current.providerType, current.id);
           setProvider(current.providerType);
           setChannelId(current.id);
+          if (current.lastTest?.ok) {
+            setVerifiedChannelId(current.id);
+            setMessage('已完成');
+            onReady?.(true);
+          }
           setLocal(
             kind === 'asr' &&
               ['experimental-sensevoice', 'experimental-textstream'].includes(current.providerType),
@@ -247,22 +138,25 @@ export function ProductServiceSettings({
   const choose = async (next: string, preferredId?: string) => {
     onReady?.(false);
     const request = ++generation.current;
-    setBusy(true);
-    setMessage('正在保存…');
     try {
-      const id = await activateProductService(
-        kind,
-        next,
-        preferredId ?? remembered.current.get(next),
-      );
-      if (request !== generation.current) return;
-      remembered.current.set(next, id);
-      setProvider(next);
-      setChannelId(id);
-      setMessage('已保存 · 待验证');
-      if (kind === 'asr')
-        setLocal(['experimental-sensevoice', 'experimental-textstream'].includes(next));
-      return true;
+      return await form.finish(async () => {
+        setBusy(true);
+        const id = await prepareService(
+          serviceApi,
+          kind,
+          next,
+          preferredId ?? remembered.current.get(next),
+        );
+        if (request !== generation.current) return;
+        remembered.current.set(next, id);
+        setProvider(next);
+        setChannelId(id);
+        setVerifiedChannelId('');
+        setAdvancedOpen(!descriptors.find((item) => item.providerType === next)?.defaultModel);
+        setMessage('');
+        if (kind === 'asr')
+          setLocal(['experimental-sensevoice', 'experimental-textstream'].includes(next));
+      });
     } catch (e) {
       if (request === generation.current) setMessage(`保存失败：${String(e)}`);
       return false;
@@ -272,30 +166,89 @@ export function ProductServiceSettings({
   };
   const descriptor = descriptors.find((d) => d.providerType === provider);
   const isCli = provider === 'local-codex' || provider === 'local-claude-code';
+  const presets = descriptors
+    .filter(
+      (item) =>
+        item.defaultEndpoint &&
+        item.defaultModel &&
+        ['api_key', 'api_key_unless_custom_endpoint'].includes(item.authRequirement),
+    )
+    .sort((a, b) => Number(b.providerType === 'deepseek') - Number(a.providerType === 'deepseek'));
+  const isPreset = kind === 'llm' && presets.some((item) => item.providerType === provider);
   const visibleCloud =
     kind === 'llm' || ['tencent-cloud', 'volcengine', 'bailian-qwen3-realtime'].includes(provider);
+  const completeSelection = async (
+    nextProvider = provider,
+    id = channelId,
+    request = generation.current,
+  ) => {
+    if (request !== generation.current) return;
+    await completionApi.recordTest(kind, id, true, null, null);
+    if (request !== generation.current) return;
+    await completionApi.activate(kind, nextProvider, id);
+    if (request !== generation.current) return;
+    setProvider(nextProvider);
+    setChannelId(id);
+    setVerifiedChannelId(id);
+    setMessage('已完成');
+    onReady?.(true);
+  };
+  const validationError = (error: unknown) => {
+    const text = String(error);
+    if (/4004/.test(text))
+      return '腾讯云额度不足或未开通后付费，请在腾讯云控制台检查语音识别服务（4004）。';
+    if (/provider model is not configured|model.*missing/i.test(text))
+      return '请在高级设置中填写模型名称。';
+    if (/endpoint.*not configured|endpoint.*missing/i.test(text))
+      return '请在高级设置中填写服务地址。';
+    if (/providerRequestTimedOut|providerRequestTimeout/.test(text))
+      return '连接超时，请检查网络后重试。';
+    if (/providerConnectionFailed/.test(text)) return '无法连接服务，请检查网络或代理后重试。';
+    if (/providerResponseInvalid/.test(text))
+      return '服务返回了无法识别的结果，请检查服务商与模型配置。';
+    if (/providerHttpStatus:401|providerHttpStatus:403/.test(text))
+      return '密钥或账号权限未通过验证，请检查后重试。';
+    if (/providerHttpStatus:429/.test(text)) return '服务请求受限，请检查账号额度或稍后重试。';
+    return `验证失败：${text}`;
+  };
   const validate = async () => {
-    setBusy(true);
-    setMessage('正在验证…');
+    const request = generation.current;
     onReady?.(false);
     try {
-      const result = await validateProviderCredentials(kind, channelId);
-      setMessage(result.ok ? '连接可用；仍需实际语音测试' : '验证失败，请检查配置');
-      onReady?.(result.ok);
+      const finished = await form.finish(async () => {
+        setBusy(true);
+        setMessage('正在验证…');
+        if (kind === 'llm' && provider.startsWith('custom')) {
+          if (!(await readCredential('ark.model_id', channelId))?.trim())
+            throw Error('provider model is not configured');
+          if (!(await readCredential('ark.endpoint', channelId))?.trim())
+            throw Error('provider endpoint is not configured');
+        }
+        if (request !== generation.current) return;
+        const result = await validationProbe(kind, channelId);
+        if (request !== generation.current) return;
+        if (!result.ok) throw Error('服务未通过验证，请检查配置。');
+        await completeSelection(provider, channelId, request);
+      });
+      if (!finished) setMessage('配置尚未保存，请检查输入后重试。');
     } catch (e) {
-      setMessage(`验证失败：${String(e)}`);
+      if (request === generation.current) {
+        setMessage(validationError(e));
+        if (/model|endpoint/i.test(String(e))) setAdvancedOpen(true);
+      }
     } finally {
       setBusy(false);
     }
   };
   const saveVolc = async (account: string, value: string) => {
+    invalidate();
     setBusy(true);
     setMessage('正在保存…');
     try {
       await setCredential(account, value, channelId);
       if (account.endsWith('auth_mode')) setVolcMode(value);
       else setVolcService(value);
-      setMessage('已保存 · 待验证');
+      setMessage('');
     } catch (e) {
       setMessage(`保存失败：${String(e)}`);
     } finally {
@@ -303,7 +256,7 @@ export function ProductServiceSettings({
     }
   };
   return (
-    <>
+    <ProviderFormContext.Provider value={form}>
       {kind === 'asr' && (
         <label className="sm-row">
           运行方式
@@ -312,7 +265,7 @@ export function ProductServiceSettings({
             disabled={blocked}
             onChange={(e) => {
               setLocal(e.target.value === 'local');
-              onReady?.(false);
+              invalidate();
             }}
           >
             <option value="cloud">云服务</option>
@@ -322,13 +275,24 @@ export function ProductServiceSettings({
       )}
       {kind === 'asr' && local ? (
         <ProductModelSelect
-          frozen={frozen}
+          frozen={blocked}
           activeChannelId={channelId}
+          verifiedChannelId={verifiedChannelId}
+          onSelectionChange={invalidate}
           onUse={async (id) => {
-            const channel = (await listChannels('asr')).find((c) => c.id === id);
-            if (!channel || !(await choose(channel.providerType, id)))
-              throw Error('模型启用失败，请重试');
-            onReady?.(true);
+            const request = ++generation.current;
+            setBusy(true);
+            try {
+              const finished = await form.finish(async () => {
+                const channel = (await completionApi.list('asr')).find((c) => c.id === id);
+                if (request !== generation.current) return;
+                if (!channel) throw Error('模型通道不可用，请重试验证。');
+                await completeSelection(channel.providerType, id, request);
+              });
+              if (!finished) throw Error('配置尚未保存，请检查输入后重试。');
+            } finally {
+              if (request === generation.current) setBusy(false);
+            }
           }}
         />
       ) : (
@@ -337,7 +301,7 @@ export function ProductServiceSettings({
             {kind === 'asr' ? '服务商' : '接入方式'}
             <select
               aria-label={kind === 'asr' ? '服务商' : '文字整理接入方式'}
-              value={kind === 'llm' && provider && !isCli ? 'custom' : visibleCloud ? provider : ''}
+              value={visibleCloud ? provider : ''}
               disabled={blocked}
               onChange={(e) => void choose(e.target.value)}
             >
@@ -352,104 +316,145 @@ export function ProductServiceSettings({
                 </>
               ) : (
                 <>
-                  <option value="custom">LLM API</option>
+                  {presets.map((item) => (
+                    <option value={item.providerType} key={item.providerType}>
+                      {t(`settings.providers.presets.${item.labelKey}`, {
+                        defaultValue: item.providerType,
+                      })}
+                    </option>
+                  ))}
+                  <option value="custom">自定义服务</option>
                   <option value="local-codex">本地 Codex</option>
                   <option value="local-claude-code">本地 Claude Code</option>
+                  {provider &&
+                    !isPreset &&
+                    !['custom', 'local-codex', 'local-claude-code'].includes(provider) && (
+                      <option value={provider}>已保存的服务（{provider}）</option>
+                    )}
                 </>
               )}
             </select>
           </label>
-          {channelId && isCli
-            ? (cliSlot?.(provider, channelId) ?? <p>本机客户端检测正在初始化。</p>)
-            : channelId &&
-              descriptor &&
-              visibleCloud && (
-                <div className="sm-service-fields">
-                  {provider === 'volcengine' && (
-                    <>
+          {channelId && isCli ? (
+            <ProductLocalCli
+              key={channelId}
+              provider={provider}
+              channelId={channelId}
+              frozen={frozen}
+              detectProvider={cliDetection}
+              onReady={(ready) => {
+                if (!ready) {
+                  setVerifiedChannelId('');
+                  setMessage('');
+                  onReady?.(false);
+                }
+              }}
+              onVerified={() => completeSelection()}
+            />
+          ) : (
+            channelId &&
+            descriptor &&
+            visibleCloud && (
+              <div className="sm-service-fields">
+                {provider === 'volcengine' && (
+                  <>
+                    <label className="sm-row">
+                      服务
+                      <select
+                        disabled={blocked}
+                        value={volcService}
+                        onChange={(e) => void saveVolc('volcengine.service', e.target.value)}
+                      >
+                        <option value="standard">标准语音服务</option>
+                        <option value="agent_plan">语音 Agent 套餐</option>
+                      </select>
+                    </label>
+                    {volcService === 'standard' && (
                       <label className="sm-row">
-                        服务
+                        鉴权方式
                         <select
                           disabled={blocked}
-                          value={volcService}
-                          onChange={(e) => void saveVolc('volcengine.service', e.target.value)}
+                          value={volcMode}
+                          onChange={(e) => void saveVolc('volcengine.auth_mode', e.target.value)}
                         >
-                          <option value="standard">标准语音服务</option>
-                          <option value="agent_plan">语音 Agent 套餐</option>
+                          <option value="app_id_token">App ID + Access Token</option>
+                          <option value="api_key">API Key</option>
                         </select>
                       </label>
-                      {volcService === 'standard' && (
-                        <label className="sm-row">
-                          鉴权方式
-                          <select
-                            disabled={blocked}
-                            value={volcMode}
-                            onChange={(e) => void saveVolc('volcengine.auth_mode', e.target.value)}
-                          >
-                            <option value="app_id_token">App ID + Access Token</option>
-                            <option value="api_key">API Key</option>
-                          </select>
-                        </label>
-                      )}
-                    </>
-                  )}
-                  {credentialFields(
-                    kind,
-                    descriptor.authRequirement,
-                    volcService === 'agent_plan' ? 'api_key' : volcMode,
-                  ).map((field) => (
+                    )}
+                  </>
+                )}
+                {credentialFields(
+                  kind,
+                  descriptor.authRequirement,
+                  volcService === 'agent_plan' ? 'api_key' : volcMode,
+                )
+                  .filter((field) => kind !== 'llm' || field.secret)
+                  .map((field) => (
                     <CredentialEditor
                       key={`${channelId}:${field.account}`}
                       channelId={channelId}
                       disabled={frozen || busy}
                       field={field}
-                      onPending={credentialPending}
-                      onSaved={() => setMessage('配置已保存 · 待验证')}
+                      onEdited={invalidate}
                     />
                   ))}
-                  {provider === 'tencent-cloud' && (
-                    <p>
-                      填写 SecretId 和 SecretKey 后，应用会自动查询所属账号，无需填写 AppID。
-                      密钥需有 cam:GetUserAppId 权限，对应账号还需开通语音识别服务。
-                    </p>
-                  )}
-                  {kind === 'asr' && !['volcengine', 'tencent-cloud'].includes(provider) && (
-                    <CredentialEditor
-                      disabled={frozen}
-                      key={`${channelId}:model`}
-                      channelId={channelId}
-                      field={{
-                        account: 'asr.model',
-                        label: '模型',
-                        placeholder: descriptor.defaultModel ?? '',
-                      }}
-                      onPending={credentialPending}
-                      onSaved={() => setMessage('配置已保存 · 待验证')}
-                    />
-                  )}
-                  <button type="button" disabled={blocked} onClick={() => void validate()}>
-                    验证连接
-                  </button>
-                </div>
-              )}
+                {kind === 'llm' && (
+                  <details
+                    open={advancedOpen}
+                    onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+                  >
+                    <summary>高级设置</summary>
+                    {credentialFields(kind, descriptor.authRequirement)
+                      .filter((field) => !field.secret)
+                      .map((field) => (
+                        <CredentialEditor
+                          key={`${channelId}:${field.account}`}
+                          channelId={channelId}
+                          disabled={frozen || busy}
+                          field={{
+                            ...field,
+                            required: !isPreset,
+                            placeholder: field.account.endsWith('endpoint')
+                              ? (descriptor.defaultEndpoint ?? field.placeholder)
+                              : (descriptor.defaultModel ?? field.placeholder),
+                          }}
+                          onEdited={invalidate}
+                        />
+                      ))}
+                  </details>
+                )}
+                {provider === 'tencent-cloud' && (
+                  <p>密钥所属账号需已开通语音识别，并有可用额度。</p>
+                )}
+                {kind === 'asr' && !['volcengine', 'tencent-cloud'].includes(provider) && (
+                  <CredentialEditor
+                    disabled={blocked}
+                    key={`${channelId}:model`}
+                    channelId={channelId}
+                    field={{
+                      account: 'asr.model',
+                      label: '模型',
+                      placeholder: descriptor.defaultModel ?? '',
+                    }}
+                    onEdited={invalidate}
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={blocked || verifiedChannelId === channelId}
+                  onClick={() => void validate()}
+                >
+                  {busy ? '验证中…' : '验证'}
+                </button>
+                <p className="sm-note">验证会发送一次短测试，可能使用服务商额度。</p>
+              </div>
+            )
+          )}
         </>
       )}
-      {kind === 'asr' && channelId && (
-        <p className="sm-note">
-          当前使用：
-          {provider === 'experimental-sensevoice'
-            ? 'SenseVoice Small'
-            : provider === 'experimental-textstream'
-              ? 'Qwen3-ASR 0.6B'
-              : provider === 'tencent-cloud'
-                ? '腾讯云'
-                : provider === 'volcengine'
-                  ? '火山引擎'
-                  : '阿里云'}
-        </p>
-      )}
       <p className="sm-status" role="status">
-        {message || (channelId ? '待验证' : '未配置')}
+        {message || (channelId ? '配置完成后，验证一次即可使用。' : '请选择服务。')}
       </p>
       {kind === 'llm' && onEditPrompt && (
         <>
@@ -458,6 +463,6 @@ export function ProductServiceSettings({
           </button>
         </>
       )}
-    </>
+    </ProviderFormContext.Provider>
   );
 }

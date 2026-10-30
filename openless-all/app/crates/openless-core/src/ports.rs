@@ -45,6 +45,20 @@ pub struct CapturedTextTarget {
     pub host_context: Arc<dyn HostContextAdapter>,
 }
 
+/// Deferred destination capture for hosts that paste once into the current input.
+/// Creating this action must not sample focus. Core invokes it only after
+/// recognition/polishing and old insertion cleanup have completed.
+pub type CommitTargetCapture =
+    Box<dyn FnOnce() -> Result<CapturedTextTarget, BackendError> + Send>;
+
+/// A synchronous stop-time snapshot. `Unavailable` revokes the old destination
+/// but must not discard the recording: final recognition is still recoverable.
+pub enum StopTargetCapture {
+    KeepExisting,
+    Captured(CapturedTextTarget),
+    Unavailable(BackendError),
+}
+
 pub trait HostContextAdapter: Send + Sync {
     /// Capture foreground application metadata for attribution and input policy.
     /// `include_cursor=false` forbids reading document/AX text, not querying the
@@ -282,6 +296,8 @@ pub enum EngineStage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineProgress {
+    /// Memory-only retry source, consumed inside Core; never published as a backend event.
+    RecoveryAudio(crate::recovery::RecoveryPcm),
     /// The recorder is registered; provider preparation may still be pending.
     CaptureReady,
     RecordingLevel { elapsed_ms: u64, level: f32 },
@@ -796,10 +812,31 @@ pub trait TextPolisher: Send + Sync {
 }
 
 pub trait TextInserter: Send + Sync {
+    /// Dictation startup may prepare a target-independent, non-streaming session
+    /// and metadata-only context. Hosts that bind only at commit must not query
+    /// an editor here; legacy/streaming hosts keep their original capture.
+    /// An unbound session must decline streaming, perform no native editing in
+    /// `begin`, and provide `commit_target_capture` before any final delivery.
+    fn prepare_recording(&self) -> Option<CapturedTextTarget> {
+        self.capture_target()
+    }
+
     /// Freeze the native destination and its matching host-context reader before context or
     /// credentials can await. Only capture identity here; input-source changes belong to `begin`
     /// and its existing cancellation cleanup. Target-independent adapters use None.
     fn capture_target(&self) -> Option<CapturedTextTarget> {
+        None
+    }
+
+    /// Freeze the current destination and its matching context reader before
+    /// any stop-time await. Other platforms retain their existing contract.
+    fn capture_target_at_stop(&self, _session_id: SessionId) -> StopTargetCapture {
+        StopTargetCapture::KeepExisting
+    }
+
+    /// Opt in to final-only foreground delivery at the current caret. Streaming,
+    /// composition, and selection-edit sessions retain their original target.
+    fn commit_target_capture(&self, _session_id: SessionId) -> Option<CommitTargetCapture> {
         None
     }
 

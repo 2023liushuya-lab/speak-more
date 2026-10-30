@@ -25,9 +25,9 @@ use crate::events::{
     BackendEventKind, BackendEventPublisher, EventBus, EventReplay, EventSubscription,
 };
 use crate::ports::{
-    ActiveRecording, AudioConsumer, CaptureStartRequest, CapturedPcm, EditObservationSink,
+    ActiveRecording, AudioConsumer, CaptureStartRequest, CapturedPcm, CommitTargetCapture, EditObservationSink,
     EngineFailureStage, EngineProgress, EngineProgressSink, EngineStage, HostAction,
-    HostContextAdapter, InsertOutcome, PendingAudioCapture, TextInserter, TextInsertionSession,
+    HostContextAdapter, InsertOutcome, PendingAudioCapture, StopTargetCapture, TextInserter, TextInsertionSession,
     TextStreamChunk, TextStreamSink, TranscriptionSession,
 };
 use crate::shared_types::{
@@ -136,6 +136,41 @@ struct DictationReservation {
     host_context: Arc<dyn HostContextAdapter>,
     capture_generation: Option<u64>,
     pending_capture: Option<Box<dyn PendingAudioCapture>>,
+}
+
+struct StopRequestAbortGuard<'a> {
+    backend: &'a OpenLessBackend,
+    session_id: SessionId,
+    armed: bool,
+    rebound: bool,
+    binding_in_progress: Arc<AtomicBool>,
+}
+impl Drop for StopRequestAbortGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed { return; }
+        let owns_claim = {
+            let mut state = self.backend.state.write().expect("backend state lock poisoned");
+            if state.dictation.session_id != Some(self.session_id)
+                || state.dictation_stop_claim != Some(self.session_id) { return; }
+            if !self.rebound || !self.binding_in_progress.load(Ordering::Acquire) {
+                // Legacy adapters retain their owned early-stop request. A
+                // dropped waiter may later resume stop for this same session.
+                state.dictation_stop_claim = None;
+                return;
+            }
+            // While binding_in_progress is true even Inserting is pre-commit:
+            // no native final write has been posted and an abandoned caller
+            // must release preparation. Posted writes set it false first.
+            true
+        };
+        if !owns_claim { return; }
+        // The cleanup future takes its native resource hold synchronously.
+        // Resetting the logical session cannot let a successor overlap cleanup.
+        let cleanup = self.backend.cancel_session_adapters(self.session_id);
+        let _ = self.backend.hide_dictation_feedback(self.session_id);
+        self.backend.reset_dictation_session(self.session_id);
+        self.backend.deps.task_spawner.spawn(Box::pin(async move { let _ = cleanup.await; }));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1791,6 +1826,8 @@ struct MutableState {
     /// by every stop entry; no Host latch survives into the next session.
     dictation_translation_requested: Option<bool>,
     dictation_destination_changed: bool,
+    dictation_stop_claim: Option<SessionId>,
+    dictation_start_insert_text: bool,
     credentials: CredentialsStatus,
     transcripts: HashMap<SessionId, crate::types::TranscriptAccumulator>,
     recording_fault_cleanup: Option<SessionId>,
@@ -2329,6 +2366,8 @@ impl ActiveTextInsertion {
 }
 
 struct BackendEngineProgress {
+    recovery: Arc<Mutex<crate::recovery::RecoveryStore>>,
+    task_spawner: Arc<dyn TaskSpawner>,
     events: Arc<EventBus>,
     state: Arc<RwLock<MutableState>>,
     phase_changed: Arc<tokio::sync::Notify>,
@@ -2339,6 +2378,14 @@ struct BackendEngineProgress {
 impl EngineProgressSink for BackendEngineProgress {
     fn publish(&self, session_id: SessionId, progress: EngineProgress) -> Result<(), BackendError> {
         match progress {
+            EngineProgress::RecoveryAudio(pcm) => {
+                let state = self.state.read().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                if let Some(context) = state.dictation_context.as_ref() {
+                    self.recovery.lock().unwrap().audio(session_id, pcm, Arc::clone(context));
+                    recovery_api::schedule_expiry(Arc::clone(&self.recovery), Arc::clone(&self.task_spawner));
+                }
+            }
             EngineProgress::CaptureReady => {
                 let state = self.state.read().expect("backend state lock poisoned");
                 ensure_active_session(&state, session_id)?;
@@ -2615,6 +2662,7 @@ pub struct OpenLessBackend {
     vocabulary_revision: Arc<AtomicU64>,
     history: Arc<HistoryStore>,
     temporary_results: Mutex<crate::temporary_results::TemporaryResults>,
+    recovery: Arc<Mutex<crate::recovery::RecoveryStore>>,
     history_revision: Arc<AtomicU64>,
     activity: Arc<ActivityStore>,
     style_packs: Arc<StylePackStore>,
@@ -2659,6 +2707,8 @@ impl Drop for VoiceActivationHandoffGuard {
 
 #[path = "cloud_sync_e2ee/api.rs"]
 mod encrypted_sync_api;
+#[path = "recovery/api.rs"]
+mod recovery_api;
 #[path = "github_private_sync/backend.rs"]
 mod private_sync_api;
 
@@ -2735,12 +2785,16 @@ impl EditObservationSink for CoreEditObservationSink {
                 {
                     Ok(added) => {
                         published = true;
-                        if added.is_some() {
+                        if let Some(entry) = added {
                             let revision =
                                 self.vocabulary_revision.fetch_add(1, Ordering::AcqRel) + 1;
                             self.events.publish(
                                 None,
                                 BackendEventKind::VocabularyChanged(VocabularyChange { revision }),
+                            );
+                            self.events.publish(
+                                Some(self.session_id),
+                                BackendEventKind::VocabularyLearned { entry_id: entry.id },
                             );
                         }
                     }
@@ -3406,6 +3460,8 @@ impl OpenLessBackend {
                 dictation_start_output_target: None,
                 dictation_translation_requested: None,
                 dictation_destination_changed: false,
+                dictation_stop_claim: None,
+                dictation_start_insert_text: false,
                 credentials: CredentialsStatus::default(),
                 transcripts: HashMap::new(),
                 recording_fault_cleanup: None,
@@ -3421,6 +3477,7 @@ impl OpenLessBackend {
             vocabulary_revision,
             history: repositories.history,
             temporary_results: Mutex::new(Default::default()),
+            recovery: Arc::new(Mutex::new(Default::default())),
             history_revision,
             activity: repositories.activity,
             style_packs: repositories.style_packs,
@@ -5014,6 +5071,8 @@ impl OpenLessBackend {
 
     fn engine_progress_sink(&self) -> Arc<dyn EngineProgressSink> {
         Arc::new(BackendEngineProgress {
+            recovery: Arc::clone(&self.recovery),
+            task_spawner: Arc::clone(&self.deps.task_spawner),
             events: Arc::clone(&self.events),
             state: Arc::clone(&self.state),
             phase_changed: Arc::clone(&self.phase_changed),
@@ -5112,6 +5171,7 @@ impl OpenLessBackend {
     }
 
     pub async fn shutdown(&self) -> Result<(), BackendError> {
+        self.clear_recoveries();
         let _lifecycle_gate = self.backend_lifecycle_gate.lock().await;
         self.backend_shutdown_requested
             .store(true, Ordering::Release);
@@ -7286,6 +7346,7 @@ impl OpenLessBackend {
             .pending_count()
     }
     pub fn dismiss_temporary_result(&self, id: &str) {
+        self.discard_recovery_source(id);
         self.temporary_results
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -7378,6 +7439,7 @@ impl OpenLessBackend {
     }
 
     pub fn delete_history(&self, id: &str) -> Result<(), BackendError> {
+        self.discard_recovery_source(id);
         self.history.delete(id)?;
         self.publish_history_changed();
         Ok(())
@@ -7484,6 +7546,7 @@ impl OpenLessBackend {
     }
 
     pub fn clear_history(&self) -> Result<(), BackendError> {
+        self.clear_recoveries();
         self.history.clear()?;
         self.temporary_results
             .lock()
@@ -7514,6 +7577,10 @@ impl OpenLessBackend {
 
     pub fn list_vocabulary(&self) -> Result<Vec<DictionaryEntry>, BackendError> {
         self.vocabulary.list()
+    }
+
+    pub fn get_vocabulary_entry(&self, id: &str) -> Result<Option<DictionaryEntry>, BackendError> {
+        self.vocabulary.get(id)
     }
 
     /// Return enabled vocabulary phrases in persisted order. Hosts reuse this
@@ -7575,11 +7642,20 @@ impl OpenLessBackend {
     }
 
     fn arm_edit_observation(
-        &self,
-        session_id: SessionId,
-        enabled: bool,
-        insert_outcome: Option<InsertOutcome>,
-        typed_text: &str,
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+    ) {
+        self.arm_owned_edit_observation(session_id, enabled, insert_outcome, typed_text, false);
+    }
+
+    fn arm_recovery_edit_observation(
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+    ) {
+        self.arm_owned_edit_observation(session_id, enabled, insert_outcome, typed_text, true);
+    }
+
+    fn arm_owned_edit_observation(
+        &self, session_id: SessionId, enabled: bool, insert_outcome: Option<InsertOutcome>, typed_text: &str,
+        recovery_owner: bool,
     ) {
         // Privacy changes are not a frozen dictation option. Serialize this
         // native registration with settings updates so a mid-session opt-out
@@ -7593,9 +7669,10 @@ impl OpenLessBackend {
         // reading any document for an obsolete completion.
         {
             let state = self.state.read().expect("backend state lock poisoned");
-            if state.dictation.session_id != Some(session_id)
-                || state.dictation.phase != DictationPhase::Completed
-            {
+            if recovery_owner {
+                if !self.recovery_attempt_active(session_id) { return; }
+            } else if state.dictation.session_id != Some(session_id)
+                || state.dictation.phase != DictationPhase::Completed {
                 return;
             }
         }
@@ -7915,10 +7992,10 @@ impl OpenLessBackend {
             crate::voice_session::VoiceSessionKind::Dictation,
         )?;
         let starting_resources = self.voice_sessions.hold_resources(session_id)?;
-        // Freeze the destination and its matching host-context reader before context/credential
-        // awaits or feedback can change foreground focus. No native preparation happens yet.
+        // The host chooses a bound target or a target-independent recording
+        // environment. Final-only hosts must not require an editor at startup.
         let (inserter, host_context) = if insert_text {
-            match self.deps.text_inserter.capture_target() {
+            match self.deps.text_inserter.prepare_recording() {
                 Some(captured) => (captured.inserter, captured.host_context),
                 None => (
                     Arc::clone(&self.deps.text_inserter),
@@ -7949,6 +8026,8 @@ impl OpenLessBackend {
             state.dictation_start_output_target = Some(output_target);
             state.dictation_translation_requested = None;
             state.dictation_destination_changed = false;
+            state.dictation_stop_claim = None;
+            state.dictation_start_insert_text = insert_text;
             self.events.publish(
                 Some(session_id),
                 BackendEventKind::DictationStateChanged(state.dictation.clone()),
@@ -8174,21 +8253,26 @@ impl OpenLessBackend {
                         .expect("text insertion registry lock poisoned")
                         .remove(&session_id);
                     self.mark_dictation_failed(session_id, &error);
-                    self.persist_failed_dictation(
-                        &context,
-                        session_id,
-                        "insertFailed",
-                        String::new(),
-                        String::new(),
-                        None,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                        None,
-                        None,
-                    );
+                    // A rejected preflight did not start audio or recognition.
+                    // Keep its Starting failure event, without inventing an
+                    // empty "recorded, then failed to insert" history item.
+                    if !error.is_recording_not_started() {
+                        self.persist_failed_dictation(
+                            &context,
+                            session_id,
+                            "insertFailed",
+                            String::new(),
+                            String::new(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            None,
+                            None,
+                        );
+                    }
                     let _ = self.hide_dictation_feedback(session_id);
                     self.schedule_pending_audio_capture_discard(pending_capture.take());
                     self.reset_dictation_session(session_id);
@@ -8332,28 +8416,76 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
     ) -> Result<DictationResult, BackendError> {
-        let processing_budget = {
-            let state = self.state.read().expect("backend state lock poisoned");
-            state.dictation_context.as_ref().map_or(std::time::Duration::from_secs(30), |context| {
+        let (session_id, capture_final_target, processing_budget) = {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            ensure_running(&state)?;
+            let session_id = state.dictation.session_id.ok_or_else(|| BackendError::new(
+                BackendErrorCode::InvalidState, "no active dictation session"))?;
+            if expected_session_id.is_some_and(|expected| expected != session_id) {
+                return Err(BackendError::new(BackendErrorCode::InvalidState, "dictation stop targets a different session"));
+            }
+            if !matches!(state.dictation.phase, DictationPhase::Starting | DictationPhase::Recording)
+                || state.dictation_stop_claim.is_some() {
+                return Err(BackendError::new(BackendErrorCode::Busy, "dictation session is already being finalized"));
+            }
+            let context = state.dictation_context.as_ref();
+            let original_target = context.map(|context| context.output_target)
+                .or(state.dictation_start_output_target).unwrap_or(DictationOutputTarget::ForegroundApp);
+            let final_target = output_target.unwrap_or_else(|| match options.quick_note {
+                Some(true) => DictationOutputTarget::QuickNote,
+                Some(false) if original_target != DictationOutputTarget::CloudNote => DictationOutputTarget::ForegroundApp,
+                None if original_target == DictationOutputTarget::Undecided => DictationOutputTarget::ForegroundApp,
+                _ => original_target,
+            });
+            let capture = final_target == DictationOutputTarget::ForegroundApp
+                && context.map_or(state.dictation_start_insert_text, |context| context.insertion.enabled);
+            let budget = context.map_or(std::time::Duration::from_secs(30), |context| {
                 crate::provider_rules::dictation_processing_timeout(&context.asr.provider_type, state.dictation.elapsed_ms)
-            })
+            });
+            state.dictation_stop_claim = Some(session_id);
+            (session_id, capture, budget)
         };
+        let binding_in_progress = Arc::new(AtomicBool::new(true));
+        let mut abort_guard = StopRequestAbortGuard { backend: self, session_id, armed: true, rebound: true,
+            binding_in_progress: binding_in_progress.clone() };
+        let stop_resources = self.voice_sessions.hold_resources(session_id)?;
+        let early_stop = self.deps.dictation_engine.stop_recording(session_id);
+        let early_stop = own_voice_effect(&self.deps.task_spawner, Box::pin(async move {
+            let _resources = stop_resources;
+            tokio::select! {
+                result = early_stop => result,
+                _ = _resources.cancel.cancelled() => Err(VoiceCaptureLifecycle::cancelled_error()),
+            }
+        }));
+        // Native capture is synchronous and may block briefly. Never hold the
+        // state lock: cancellation must remain able to revoke this session.
+        let commit_target_capture = capture_final_target
+            .then(|| self.deps.text_inserter.commit_target_capture(session_id)).flatten();
+        let stop_target = if capture_final_target {
+            self.deps.text_inserter.capture_target_at_stop(session_id)
+        } else { StopTargetCapture::KeepExisting };
+        abort_guard.rebound = !matches!(&stop_target, StopTargetCapture::KeepExisting)
+            || commit_target_capture.is_some();
+        {
+            let state = self.state.read().expect("backend state lock poisoned");
+            ensure_active_session(&state, session_id)?;
+            if state.dictation_stop_claim != Some(session_id) {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+        }
         let processing_deadline = tokio::time::Instant::now() + processing_budget;
-        // Bind before any await. A deadline belonging to A must never cancel B.
-        let bound_session = expected_session_id.or_else(|| {
-            self.state
-                .read()
-                .expect("backend state lock poisoned")
-                .dictation
-                .session_id
-        });
+        let bound_session = Some(session_id);
         let stopping = self.stop_dictation_before_deadline(
             bound_session,
             options,
             output_target,
             processing_deadline,
+            stop_target,
+            commit_target_capture,
+            early_stop,
+            binding_in_progress,
         );
-        match tokio::time::timeout_at(processing_deadline, stopping).await {
+        let result = match tokio::time::timeout_at(processing_deadline, stopping).await {
             Ok(result) => result,
             Err(_) => {
                 let error = BackendError::new(
@@ -8405,7 +8537,12 @@ impl OpenLessBackend {
                 }
                 Err(error)
             }
-        }
+        };
+        // Any early error which still owns this binding must run its cleanup.
+        // Normal terminal branches already reset the matching session, so the
+        // guard is a no-op there; it can never reset a successor.
+        abort_guard.armed = result.is_err();
+        result
     }
 
     async fn stop_dictation_before_deadline(
@@ -8414,8 +8551,15 @@ impl OpenLessBackend {
         options: DictationStopOptions,
         output_target: Option<DictationOutputTarget>,
         processing_deadline: tokio::time::Instant,
+        stop_target: StopTargetCapture,
+        mut commit_target_capture: Option<CommitTargetCapture>,
+        early_stop: futures_util::future::BoxFuture<'static, Result<bool, BackendError>>,
+        binding_in_progress: Arc<AtomicBool>,
     ) -> Result<DictationResult, BackendError> {
-        let (session_id, context, context_changed) = loop {
+        // Stop errors are retained by the engine for finish/recovery. A failed
+        // context read must never keep the microphone running.
+        let _ = early_stop.await;
+        let (session_id, mut context, mut context_changed) = loop {
             // Register before inspecting the phase so a Starting -> Recording
             // transition cannot be lost between the state read and await.
             let changed = self.phase_changed.notified();
@@ -8541,6 +8685,63 @@ impl OpenLessBackend {
             changed.await;
         };
 
+        let mut prior_insertion_cleanup_error = None;
+        if context.insertion.enabled && !matches!(&stop_target, StopTargetCapture::KeepExisting) {
+            // Revocation of the old destination is unconditional. Failure to
+            // bind the stop target is deferred until the transcript is safe.
+            let old_cleanup = self.cancel_text_insertion(session_id).await;
+            prior_insertion_cleanup_error = old_cleanup.as_ref().err().cloned();
+            {
+                let state = self.state.read().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+            }
+            context = Arc::new(context.with_stop_host_context(None));
+            let (inserter, binding_error) = match stop_target {
+                StopTargetCapture::Captured(captured) => {
+                    let include_cursor = context.stop_cursor_context_enabled
+                        && self.preferences.get().cursor_context_enabled;
+                    let mut host = captured.host_context.capture(include_cursor).await.ok();
+                    if !self.preferences.get().cursor_context_enabled {
+                        if let Some(host) = host.as_mut() { host.cursor_context = None; }
+                    }
+                    context = Arc::new(context.with_stop_host_context(host));
+                    (Some(captured.inserter), old_cleanup.err())
+                }
+                StopTargetCapture::Unavailable(error) => (None, Some(error)),
+                StopTargetCapture::KeepExisting => unreachable!(),
+            };
+            let insertion_context = Arc::clone(&context);
+            let spawner = Arc::clone(&self.deps.task_spawner);
+            let resources = self.voice_sessions.hold_resources(session_id)?;
+            let preparing = Box::pin(async move {
+                if let Some(error) = binding_error { return Err(error); }
+                let platform = inserter.expect("captured target has an inserter")
+                    .begin(session_id, Arc::clone(&insertion_context)).await?;
+                Ok(ActiveTextInsertion::new(session_id, platform, &insertion_context, spawner, resources))
+            }) as futures_util::future::BoxFuture<'static, Result<Arc<ActiveTextInsertion>, BackendError>>;
+            let preparation = futures_util::FutureExt::shared(preparing);
+            {
+                let mut state = self.state.write().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                state.dictation_context = Some(Arc::clone(&context));
+                self.text_insertions.lock().expect("text insertion registry lock poisoned")
+                    .insert(session_id, preparation.clone());
+            }
+            // Register before polling native effects so cancellation owns them.
+            let _ = preparation.await;
+            {
+                let mut state = self.state.write().expect("backend state lock poisoned");
+                ensure_active_session(&state, session_id)?;
+                if !self.preferences.get().cursor_context_enabled {
+                    let mut cleared = (*context).clone();
+                    cleared.polish.cursor_context = None;
+                    context = Arc::new(cleared);
+                }
+                state.dictation_context = Some(Arc::clone(&context));
+            }
+            context_changed = true;
+        }
+
         // Android's undecided capture prepared a non-streaming insertion
         // resource so an ordinary tap can still finish normally. A quick-note
         // gesture changes the target at the stop boundary, so cancel that
@@ -8581,6 +8782,15 @@ impl OpenLessBackend {
             }
         }
 
+        // Only hosts that paste once may defer their final destination. Other
+        // output modes and already-visible compositions keep their old contract.
+        if context.output_target != DictationOutputTarget::ForegroundApp
+            || context.insertion.streaming || context.insertion.composition_input
+            || context.polish.selection_input || context.polish.edit_plan_input
+        {
+            commit_target_capture = None;
+        }
+        binding_in_progress.store(commit_target_capture.is_some(), Ordering::Release);
         let progress = self.engine_progress_sink();
         let resources = self.voice_sessions.hold_resources(session_id)?;
         let finishing = self.deps.dictation_engine.finish(session_id, progress);
@@ -8782,17 +8992,35 @@ impl OpenLessBackend {
                 crate::output_cleaning::privacy_text_hash(&engine_result.polished_text),
                 engine_result.polish_failed,
             );
-            match self
-                .finish_text_insertion(session_id, engine_result.polished_text.clone())
-                .await
-            {
+            let insertion_result = async {
+                if let Some(capture) = commit_target_capture.take() {
+                    if let Some(error) = prior_insertion_cleanup_error.take() { return Err(error); }
+                    self.rebind_text_insertion_for_commit(session_id, &mut context, capture).await?;
+                }
+                // From this point ActiveTextInsertion owns the final native
+                // effect. No later focus sample can redirect this write.
+                binding_in_progress.store(false, Ordering::Release);
+                self.finish_text_insertion(session_id, engine_result.polished_text.clone()).await
+            }.await;
+            match insertion_result {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
+                    if error.code == BackendErrorCode::Cancelled
+                        || self.ensure_inserting_session(session_id).is_err()
+                    {
+                        if self.ensure_inserting_session(session_id).is_ok() {
+                            let _ = self.cancel_session_adapters(session_id).await;
+                            let _ = self.hide_dictation_feedback(session_id);
+                            self.reset_dictation_session(session_id);
+                        }
+                        self.cleanup_voice_activation_after_dictation(session_id).await;
+                        return Err(VoiceCaptureLifecycle::cancelled_error());
+                    }
                     self.mark_dictation_failed(session_id, &error);
                     self.persist_failed_dictation(
                         &context,
                         session_id,
-                        "insertFailed",
+                        if error.code == BackendErrorCode::OutcomeUnknown { "outcomeUnknown" } else { "insertFailed" },
                         engine_result.raw_text.clone(),
                         engine_result.polished_text.clone(),
                         engine_result.polish_source.clone(),
@@ -8915,7 +9143,7 @@ impl OpenLessBackend {
         }
         let preferences = self.get_preferences();
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let pipeline_mode = match context.pipeline_mode {
             crate::shared_types::PipelineMode::Traditional => "traditional",
             crate::shared_types::PipelineMode::Multimodal => "multimodal",
@@ -9042,7 +9270,7 @@ impl OpenLessBackend {
             }
         };
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let insert_status = match insert_outcome {
             Some(InsertOutcome::Inserted) => HistoryInsertStatus::Inserted,
             Some(InsertOutcome::PasteSent) => HistoryInsertStatus::PasteSent,
@@ -9091,6 +9319,11 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
         };
+        if matches!(insert_outcome, Some(InsertOutcome::Inserted)) || !context.insertion.enabled {
+            self.discard_recovery_source(&result.session_id.to_string());
+        } else {
+            self.retain_recovery_failure(result.session_id, session.clone(), Arc::new(context.clone()));
+        }
         if let Err(error) = self.upsert_history(
             session,
             preferences.history_retention_days,
@@ -9131,7 +9364,7 @@ impl OpenLessBackend {
         }
         let preferences = self.get_preferences();
         let front_app =
-            crate::shared_types::split_front_app_opt(context.polish.front_app.as_deref());
+            crate::shared_types::split_front_app_opt(context.history_front_app());
         let pipeline_mode = match context.pipeline_mode {
             crate::shared_types::PipelineMode::Traditional => "traditional",
             crate::shared_types::PipelineMode::Multimodal => "multimodal",
@@ -9174,6 +9407,7 @@ impl OpenLessBackend {
             asr_ms: attribution.asr_ms,
             polish_ms: attribution.polish_ms,
         };
+        self.retain_recovery_failure(session_id, session.clone(), Arc::new(context.clone()));
         if let Err(error) = self.upsert_history(
             session,
             preferences.history_retention_days,
@@ -9214,9 +9448,17 @@ impl OpenLessBackend {
         if state.dictation.session_id != Some(session_id) {
             return;
         }
+        {
+            let mut recovery = self.recovery.lock().unwrap();
+            if recovery.records.get(&session_id).is_some_and(|record| record.entry.is_none()) {
+                recovery.remove(session_id);
+            }
+        }
         state.dictation = DictationStateSnapshot::default();
         state.dictation_context = None;
         state.dictation_start_output_target = None;
+        state.dictation_stop_claim = None;
+        state.dictation_start_insert_text = false;
         state.silence_monitor = None;
         state.transcripts.remove(&session_id);
         state.recording_fault_cleanup = None;
@@ -9250,6 +9492,110 @@ impl OpenLessBackend {
                 inserter_result
             }),
         )
+    }
+
+    fn ensure_inserting_session(&self, session_id: SessionId) -> Result<(), BackendError> {
+        let state = self.state.read().expect("backend state lock poisoned");
+        ensure_active_session(&state, session_id)?;
+        if state.dictation.phase != DictationPhase::Inserting {
+            return Err(VoiceCaptureLifecycle::cancelled_error());
+        }
+        Ok(())
+    }
+
+    async fn rebind_text_insertion_for_commit(
+        &self,
+        session_id: SessionId,
+        context: &mut Arc<DictationContext>,
+        capture: CommitTargetCapture,
+    ) -> Result<(), BackendError> {
+        self.ensure_inserting_session(session_id)?;
+        let resources = self.voice_sessions.hold_resources(session_id)?;
+        let previous = self
+            .text_insertions
+            .lock()
+            .expect("text insertion registry lock poisoned")
+            .get(&session_id)
+            .cloned();
+        if let Some(previous) = previous {
+            let initialized = previous.await;
+            self.ensure_inserting_session(session_id)?;
+            if initialized
+                .as_ref()
+                .is_ok_and(|insertion| insertion.has_written_text())
+            {
+                return Err(BackendError::new(
+                    BackendErrorCode::InvalidState,
+                    "cannot retarget text that is already visible",
+                ));
+            }
+            let cleanup = self.cancel_text_insertion(session_id).await;
+            self.ensure_inserting_session(session_id)?;
+            // A failed begin produced no native resource. Its old target error
+            // must not prevent a valid current caret. Real cleanup errors do.
+            if initialized.is_ok() {
+                cleanup?;
+            }
+        }
+
+        // A failed current-target capture is not a delivery attempt to the
+        // old stop-time app. Preserve unknown attribution until capture succeeds.
+        *context = Arc::new(context.with_commit_front_app(None));
+        let captured = capture();
+        self.ensure_inserting_session(session_id)?;
+        let captured = captured?;
+        // Formatting has finished. Request only app metadata here, without
+        // collecting or sending new LLM context. Native input guards still
+        // retain their local baseline checks on the captured destination.
+        let host = captured.host_context.capture(false).await;
+        self.ensure_inserting_session(session_id)?;
+        let front_app = host.ok().and_then(|capture| capture.front_app);
+        *context = Arc::new(context.with_commit_front_app(front_app));
+        let insertion_context = Arc::clone(context);
+        let spawner = Arc::clone(&self.deps.task_spawner);
+        let preparing = Box::pin(async move {
+            if resources.cancel.is_cancelled() {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            let platform = captured
+                .inserter
+                .begin(session_id, Arc::clone(&insertion_context))
+                .await?;
+            if resources.cancel.is_cancelled() {
+                platform.cancel().await?;
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            Ok(ActiveTextInsertion::new(
+                session_id,
+                platform,
+                &insertion_context,
+                spawner,
+                resources,
+            ))
+        })
+            as futures_util::future::BoxFuture<
+                'static,
+                Result<Arc<ActiveTextInsertion>, BackendError>,
+            >;
+        let preparation = futures_util::FutureExt::shared(preparing);
+        {
+            let mut state = self.state.write().expect("backend state lock poisoned");
+            ensure_active_session(&state, session_id)?;
+            if state.dictation.phase != DictationPhase::Inserting {
+                return Err(VoiceCaptureLifecycle::cancelled_error());
+            }
+            state.dictation_context = Some(Arc::clone(context));
+            // Register before polling begin so cancellation and an abandoned
+            // stop request own the same native cleanup and resource hold.
+            self.text_insertions
+                .lock()
+                .expect("text insertion registry lock poisoned")
+                .insert(session_id, preparation.clone());
+        }
+        let prepared = preparation.await;
+        self.ensure_inserting_session(session_id)?;
+        prepared?;
+        Ok(())
     }
 
     async fn finish_text_insertion(
@@ -9321,7 +9667,7 @@ impl OpenLessBackend {
                     {
                         insertions.remove(&session_id);
                     }
-                    return Err(error);
+                    return if error.code == BackendErrorCode::Cancelled { Ok(()) } else { Err(error) };
                 }
             };
             let result = insertion.cancel().await;
@@ -9518,6 +9864,7 @@ impl OpenLessBackend {
             self.phase_changed.notify_waiters();
             (active, preserve_quick_note)
         };
+        self.discard_recovery_source(&active.to_string());
         // Settle history before tearing down adapters. The abandoned starter can
         // observe Cancelled as soon as cancel_session_adapters runs; rewriting or
         // deleting the draft first prevents it from racing remove_recording_draft
@@ -9912,7 +10259,7 @@ mod tests {
     #[test]
     fn vocabulary_learning_settings_migrate_normalize_and_roundtrip() {
         let old: UserPreferences = serde_json::from_str("{}").unwrap();
-        assert!(!old.vocabulary_learning_enabled);
+        assert!(old.vocabulary_learning_enabled);
         assert_eq!(old.vocabulary_learning_settings, Default::default());
         let prefs: UserPreferences = serde_json::from_value(serde_json::json!({
             "vocabularyLearningSettings": {
@@ -9936,6 +10283,7 @@ mod tests {
         let (backend, _) = backend();
         let mut prefs = backend.get_preferences();
         prefs.vocabulary_learning_enabled = true;
+        prefs.vocabulary_learning_settings.auto_add = false;
         prefs.vocabulary_learning_settings.observation_seconds = 20;
         prefs.vocabulary_learning_settings.suggestion_seconds = 30;
         prefs.vocabulary_learning_settings.max_phrase_chars = 16;
@@ -9998,6 +10346,7 @@ mod tests {
     #[test]
     fn auto_learning_adds_correct_word_once_and_rejects_stale_edits() {
         let (backend, _) = backend();
+        let before_learning = backend.events.replay_after(0).latest_sequence;
         let mut prefs = backend.get_preferences();
         prefs.vocabulary_learning_enabled = true;
         prefs.vocabulary_learning_settings = serde_json::from_value(serde_json::json!({"autoAdd":true})).unwrap();
@@ -10018,6 +10367,14 @@ mod tests {
         assert!(sink.publish(edit.clone()));
         let entries = backend.list_vocabulary().unwrap();
         assert_eq!(entries.iter().filter(|entry| entry.phrase=="Codex").count(),1);
+        let learned = backend.events.replay_after(before_learning).events.into_iter()
+            .filter(|event| matches!(event.kind, BackendEventKind::VocabularyLearned { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].session_id, Some(sink.session_id));
+        let BackendEventKind::VocabularyLearned { entry_id } = &learned[0].kind else { unreachable!() };
+        assert_eq!(backend.get_vocabulary_entry(entry_id).unwrap().unwrap().phrase, "Codex");
+        assert!(!serde_json::to_string(&learned[0]).unwrap().contains("Codex"));
         assert!(backend.pending_corrections().is_empty());
         assert!(sink.publish(edit.clone()));
         assert_eq!(backend.list_vocabulary().unwrap().len(),entries.len());
@@ -10034,11 +10391,40 @@ mod tests {
         prefs.vocabulary_learning_enabled = false;
         backend.update_settings(prefs, crate::SettingsUpdateOptions::STRICT, &crate::NoopSettingsRuntime).unwrap();
         assert!(!sink.publish(edit));
+        assert_eq!(backend.events.replay_after(before_learning).events.iter()
+            .filter(|event| matches!(event.kind, BackendEventKind::VocabularyLearned { .. })).count(), 1);
+    }
+
+    #[test]
+    fn automatic_learning_never_announces_a_failed_persistence() {
+        let (backend, _) = backend();
+        let directory = TestDataDir::new("learning-notice-save-failure");
+        std::fs::create_dir_all(&directory.path).unwrap();
+        // A directory cannot be decoded/replaced as the dictionary file. The
+        // fixture is isolated and contains no user vocabulary.
+        let vocabulary = Arc::new(crate::vocabulary::DictionaryStore::at_path(directory.path.clone()));
+        let sink = CoreEditObservationSink {
+            session_id: SessionId::new(), vocabulary,
+            vocabulary_revision: Arc::clone(&backend.vocabulary_revision),
+            settings_write_gate: Arc::clone(&backend.settings_write_gate),
+            settings: crate::shared_types::VocabularyLearningSettings { auto_add: true, ..Default::default() },
+            expected_generation: backend.edit_observation_generation.load(Ordering::Acquire),
+            generation: Arc::clone(&backend.edit_observation_generation),
+            typed_text: "项目代号是 ZIP".into(),
+            pending: Arc::clone(&backend.pending_corrections), events: Arc::clone(&backend.events),
+        };
+        let before_learning = backend.events.replay_after(0).latest_sequence;
+        assert!(!sink.publish(crate::host_document::minimal_edit("项目代号是 ZIP", "项目代号是 VIP").unwrap()));
+        assert!(backend.events.replay_after(before_learning).events.iter()
+            .all(|event| !matches!(event.kind, BackendEventKind::VocabularyLearned { .. })));
     }
 
     #[test]
     fn observed_spelling_correction_saves_only_the_complete_confirmed_word() {
         let (backend, _) = backend();
+        let mut preferences = backend.get_preferences();
+        preferences.vocabulary_learning_settings.auto_add = false;
+        backend.set_preferences(preferences).unwrap();
         let sink = CoreEditObservationSink {
             session_id: SessionId::new(),
             vocabulary: Arc::clone(&backend.vocabulary),
@@ -10094,6 +10480,9 @@ mod tests {
     #[test]
     fn vocabulary_learning_explicit_collection_is_confirmed_and_idempotent() {
         let (backend, _) = backend();
+        let mut preferences = backend.get_preferences();
+        preferences.vocabulary_learning_enabled = false;
+        backend.set_preferences(preferences).unwrap();
         assert!(!backend.get_preferences().vocabulary_learning_enabled);
         let word = backend
             .add_learned_vocabulary(" Codex ".into())
@@ -14085,6 +14474,7 @@ mod tests {
         .unwrap();
         let mut preferences = backend.get_preferences();
         preferences.vocabulary_learning_enabled = true;
+        preferences.vocabulary_learning_settings.auto_add = false;
         preferences.cursor_context_enabled = false;
         assert!(
             !preferences.cursor_context_enabled,
@@ -19054,6 +19444,8 @@ mod tests {
         backend.start().await.unwrap();
         let session = backend.start_dictation().await.unwrap();
         let progress = BackendEngineProgress {
+            recovery: Arc::clone(&backend.recovery),
+            task_spawner: Arc::clone(&backend.deps.task_spawner),
             events: Arc::clone(&backend.events),
             state: Arc::clone(&backend.state),
             phase_changed: Arc::clone(&backend.phase_changed),

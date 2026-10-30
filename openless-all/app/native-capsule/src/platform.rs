@@ -8,7 +8,49 @@ pub fn configure_early() -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 }
 
 pub fn configure_window(viewport: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    #[cfg(target_os = "macos")]
+    return viewport.with_mouse_passthrough(true);
+    #[cfg(not(target_os = "macos"))]
     viewport
+}
+
+/// Read-only cursor sampling keeps hover alive while the entire native window
+/// passes real mouse events to the application underneath it.
+#[cfg(target_os = "macos")]
+pub fn pointer_position(window: &winit::window::Window, ctx: &egui::Context) -> Option<egui::Pos2> {
+    use objc2::{
+        msg_send,
+        runtime::{AnyObject, Bool},
+    };
+    use objc2_foundation::{NSPoint, NSRect};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    unsafe {
+        let view: *mut AnyObject = handle.ns_view.as_ptr().cast();
+        let native_window: *mut AnyObject = msg_send![view, window];
+        if native_window.is_null() {
+            return None;
+        }
+        let point: NSPoint = msg_send![native_window, mouseLocationOutsideOfEventStream];
+        let point: NSPoint =
+            msg_send![view, convertPoint: point fromView: std::ptr::null::<AnyObject>()];
+        let bounds: NSRect = msg_send![view, bounds];
+        let flipped: Bool = msg_send![view, isFlipped];
+        crate::pointer_region::view_point_to_egui(
+            [point.x, point.y],
+            [
+                bounds.origin.x,
+                bounds.origin.y,
+                bounds.size.width,
+                bounds.size.height,
+            ],
+            flipped.as_bool(),
+            window.scale_factor(),
+            f64::from(ctx.pixels_per_point()),
+        )
+    }
 }
 
 pub fn configure_event_loop(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {

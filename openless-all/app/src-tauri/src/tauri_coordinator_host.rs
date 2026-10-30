@@ -2129,6 +2129,13 @@ impl TauriCoordinatorHost {
     }
 
     #[cfg(not(mobile))]
+    pub(crate) fn dismiss_terminal_native_capsule(&self, source: &str) {
+        if let Some(native) = self.native.lock().as_ref() {
+            native.dismiss_terminal(source);
+        }
+    }
+
+    #[cfg(not(mobile))]
     pub(crate) fn stop_native_capsule(&self) {
         if let Some(native) = self.native.lock().as_ref() {
             native.stop();

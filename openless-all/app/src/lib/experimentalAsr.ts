@@ -15,6 +15,28 @@ export interface ExperimentalAsrStatus {
   channelId: string | null;
   needsGuidance: boolean;
   error: string | null;
+  failureStage?: 'download' | 'runtimePreparation' | 'channelRegistration' | 'removal' | null;
+  errorCode?: string | null;
+}
+export interface ExperimentalAsrReadyCheck {
+  ok: boolean;
+  errorCode?: string;
+  message: string;
+  checks: ('pinnedFiles' | 'runtimeFiles' | 'runtimeInitialization')[];
+}
+/** Local files/runtime self-check only; never records or sends a model request. */
+export function checkExperimentalAsrReady(
+  model: ExperimentalAsrModel,
+): Promise<ExperimentalAsrReadyCheck> {
+  return invokeOrMock('experimental_asr_check_ready', { model }, () => {
+    const ready = mock.find((item) => item.model === model)?.phase === 'ready';
+    return {
+      ok: ready,
+      errorCode: ready ? undefined : 'localModelNotReady',
+      message: ready ? '模型文件与运行环境就绪。' : '请先完成模型下载。',
+      checks: ready ? ['pinnedFiles', 'runtimeFiles'] : [],
+    };
+  });
 }
 export const EXPERIMENTAL_ASR_MODELS = ['text-stream', 'sense-voice', 'embedding-gemma'] as const;
 export function experimentalAsrModelFromDownloadId(id: string): ExperimentalAsrModel | null {

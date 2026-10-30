@@ -445,7 +445,7 @@
     {
       "authRequirement": "api_key_unless_custom_endpoint",
       "defaultEndpoint": "https://api.deepseek.com/v1",
-      "defaultModel": "deepseek-v4-flash",
+      "defaultModel": "deepseek-flash",
       "defaultRequestFormat": "chat_completions",
       "kind": "llm",
       "labelKey": "deepseek",
@@ -493,7 +493,7 @@
     {
       "authRequirement": "api_key_unless_custom_endpoint",
       "defaultEndpoint": "https://api.openai.com/v1",
-      "defaultModel": "gpt-4o",
+      "defaultModel": "gpt-6-luna",
       "defaultRequestFormat": "chat_completions",
       "kind": "llm",
       "labelKey": "openai",
