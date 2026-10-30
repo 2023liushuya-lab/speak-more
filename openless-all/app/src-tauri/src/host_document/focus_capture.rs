@@ -1,5 +1,14 @@
 //! Query alternatives provide candidates only. Native callers must still validate
 //! ownership, privacy, role, foreground identity and window before any text read.
+/// The foreground owner must be verified. Application names do not determine
+/// compatibility; supported attributes are negotiated with the OS separately.
+pub(crate) fn allows_accessibility_initialization(
+    front: Option<&str>,
+    owner: Option<&str>,
+) -> bool {
+    front.is_some_and(|identity| !identity.trim().is_empty()) && front == owner
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureStop {
     TimedOut,
@@ -41,12 +50,36 @@ pub(crate) fn checked_focused_candidate<T>(
     Ok(None)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusInitialization {
     Applied,
     /// No app mutation was attempted; safe queries can retry within their budget.
     NotNeeded,
     Failed,
+}
+
+/// Negotiate supported assistive-technology capabilities, not app identities.
+/// Unsupported framework attributes are not permission failures.
+pub(crate) fn negotiate_accessibility_mode(
+    already_enabled: impl FnOnce() -> Result<bool, CaptureStop>,
+    manual: impl FnOnce() -> Result<i32, CaptureStop>,
+    enhanced: impl FnOnce() -> Result<(i32, bool), CaptureStop>,
+) -> Result<FocusInitialization, CaptureStop> {
+    if already_enabled()? {
+        return Ok(FocusInitialization::Applied);
+    }
+    match manual()? {
+        0 => Ok(FocusInitialization::Applied),
+        // Only AttributeUnsupported permits trying another framework mode.
+        -25205 => match enhanced()? {
+            (0, true) => Ok(FocusInitialization::Applied),
+            (-25205 | -25208, _) => Ok(FocusInitialization::NotNeeded),
+            _ => Ok(FocusInitialization::Failed),
+        },
+        // Native controls may implement no framework-specific mode at all.
+        -25208 => Ok(FocusInitialization::NotNeeded),
+        _ => Ok(FocusInitialization::Failed),
+    }
 }
 
 pub(crate) fn resolve_focused_candidate<T>(
@@ -332,19 +365,16 @@ mod initialization_tests {
 
 /// No repeated pokes, and no treating permission/transport errors as lack of
 /// support. Only AXAttributeUnsupported allows the Chromium alternative.
+#[cfg(test)]
 pub(crate) fn initialize_accessibility(
     already_enabled: impl FnOnce() -> Result<bool, CaptureStop>,
     manual: impl FnOnce() -> Result<i32, CaptureStop>,
     chromium: impl FnOnce() -> Result<bool, CaptureStop>,
 ) -> Result<bool, CaptureStop> {
-    if already_enabled()? {
-        return Ok(true);
-    }
-    match manual()? {
-        0 => Ok(true),
-        -25205 => chromium(),
-        _ => Ok(false),
-    }
+    negotiate_accessibility_mode(already_enabled, manual, || {
+        chromium().map(|ready| (0, ready))
+    })
+    .map(|result| result == FocusInitialization::Applied)
 }
 #[cfg(test)]
 mod initializer_policy_tests {

@@ -1,6 +1,46 @@
-//! Reject a known unusable dictation destination before the engine opens audio.
+//! Recording admission and strict final-target checks are separate policies.
 //! Only fixed messages and diagnostic codes may leave this boundary.
 use openless_core::{BackendError, BackendErrorCode};
+
+/// No editor identity, role, selection or focus is required to start recording.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordingChecks {
+    pub accessibility_granted: bool,
+    pub microphone_blocked: bool,
+    pub secure_input: bool,
+    pub blocked_app: bool,
+}
+
+pub(crate) fn validate_recording_start(
+    checks: RecordingChecks,
+    record_rejection: impl FnOnce(&'static str),
+) -> Result<(), BackendError> {
+    let reason = if !checks.accessibility_granted {
+        Some("accessibilityDenied")
+    } else if checks.microphone_blocked {
+        Some("PermissionDenied")
+    } else if checks.secure_input {
+        Some("secureInputActive")
+    } else if checks.blocked_app {
+        Some("blockedApp")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        record_rejection(reason);
+        let code = if matches!(reason, "accessibilityDenied" | "PermissionDenied") {
+            BackendErrorCode::PermissionDenied
+        } else {
+            BackendErrorCode::Platform
+        };
+        return Err(BackendError::new(
+            code,
+            failure_message(reason).expect("fixed recording admission reason"),
+        )
+        .recording_not_started());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct StartChecks<'a> {
@@ -62,7 +102,7 @@ pub(crate) fn validate_stop(
     validate_start(checks, record_rejection).map_err(|error| {
         BackendError::new(
             error.code,
-            "未自动填入：结束录音时的输入位置已变化或不可用，请在识别完成后手动复制。",
+            "未自动填入：当前输入位置不可用或已变化，文字已保留，可选择输入框后重试。",
         )
     })
 }

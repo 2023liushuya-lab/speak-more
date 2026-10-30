@@ -11,7 +11,9 @@ Approved folded S ribbon + three voice bars. The AI-assisted transparent master 
 
 After submission, bars settle into a centered 64×3-point track that accumulates at recognition, cleanup and insertion milestones. The track represents workflow stages, not an exact provider percentage or ETA; only successful completion fills it. Preserve 35ms attack / 90ms release, immediate submit disable, pre-commit cancellation, focus-safe native window behavior, reduced motion, and readable error text above the shell. The geometry exporter at `openless-all/app/native-capsule/examples/visual-reference.rs` renders the actual painter's shapes for review without opening a microphone.
 
-录音和整理期间可以换应用、输入框或移动光标；文字准备好后，在实际回填前绑定当前输入位置一次，随后保持目标校验。整理上下文保留结束录音时的快照，不因最终输入位置变化追加读取或发送。
+按 Fn 即可开始录音，不要求当时位于输入框，不查询或绑定启动时的焦点控件；只保留权限、安全输入和敏感应用的粗粒度保护。录音和整理期间可以换应用、输入框或移动光标；文字准备好后，在实际回填前绑定当前输入位置一次，随后保持目标校验。密码框与不可编辑目标不能接收回填，失败时保留结果并提供手动重试。整理上下文仅在结束录音时按偏好采集，不因最终输入位置变化追加读取或发送。
+
+普通输入框的回填按当前控件能力统一处理，不设置业务场景或应用名称白名单。缺少焦点时，只对经过身份及隐私检查的当前应用协商其支持的辅助功能属性；不支持框架属性的原生应用仍可进行限时的只读焦点重查。权限、系统安全输入、密码框和提交期间的目标保护不因兼容协商而放宽；系统不暴露的自绘控件不能被当成已验证可写入的输入框。
 
 ## First run
 A standalone four-step setup workspace owns the initial window: permissions, recognition, cleanup, shortcut/first-use instructions. It reuses the real service forms and saved channels. Permissions and local-model activation or provider checks gate progress. Users can defer setup and reopen it in Settings. No background download or chargeable validation happens just by opening the guide.

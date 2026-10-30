@@ -40,6 +40,7 @@ impl CaptureGate {
 
 #[derive(Default)]
 struct NativeState {
+    deferred_start: AtomicBool,
     current: AtomicUsize,
     commit_hooks: AtomicUsize,
     commit_captures: AtomicUsize,
@@ -127,7 +128,22 @@ impl Inserter {
 }
 
 impl TextInserter for Inserter {
+    fn prepare_recording(&self) -> Option<CapturedTextTarget> {
+        if self.state.deferred_start.load(Ordering::Acquire) {
+            Some(CapturedTextTarget {
+                inserter: Arc::new(self.clone()),
+                host_context: Arc::new(NoopHostContextAdapter),
+            })
+        } else {
+            self.capture_target()
+        }
+    }
+
     fn capture_target(&self) -> Option<CapturedTextTarget> {
+        assert!(
+            !self.state.deferred_start.load(Ordering::Acquire),
+            "recording startup must not query an input target"
+        );
         Some(self.captured())
     }
 
@@ -176,6 +192,11 @@ impl TextInserter for Inserter {
         _: SessionId,
         context: Arc<DictationContext>,
     ) -> Task<Result<Arc<dyn TextInsertionSession>, BackendError>> {
+        if self.bound.is_none() && self.state.deferred_start.load(Ordering::Acquire) {
+            return Box::pin(async {
+                Ok(Arc::new(RecordingSession) as Arc<dyn TextInsertionSession>)
+            });
+        }
         let state = self.state.clone();
         let target = self.bound.expect("the fixture must use a captured target");
         let gate = state
@@ -205,6 +226,25 @@ impl TextInserter for Inserter {
             state.begun.lock().unwrap().push((target, context));
             Ok(Arc::new(Session { state, target }) as Arc<dyn TextInsertionSession>)
         })
+    }
+}
+
+struct RecordingSession;
+impl TextInsertionSession for RecordingSession {
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+    fn write(&self, _: String) -> Task<Result<InsertWriteResult, BackendError>> {
+        panic!("unbound startup cannot write")
+    }
+    fn copy(&self, _: String) -> Task<Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn finish(&self, _: String) -> Task<Result<InsertOutcome, BackendError>> {
+        panic!("startup placeholder must be replaced by a real commit target")
+    }
+    fn cancel(&self) -> Task<Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -441,6 +481,61 @@ fn assert_cancel_did_not_become_insertion_failure(backend: &OpenLessBackend, id:
             );
         }
     }
+}
+
+#[tokio::test]
+async fn recording_without_a_start_or_stop_editor_inserts_only_at_the_final_current_focus() {
+    let (backend, state, engine, _dir) = fixture().await;
+    state.deferred_start.store(true, Ordering::Release);
+    state.current.store(0, Ordering::Release);
+    state.stop_unavailable.store(true, Ordering::Release);
+    let id = backend
+        .start_dictation()
+        .await
+        .expect("Fn must start without an input target");
+    assert_eq!(
+        backend.snapshot().dictation.phase,
+        DictationPhase::Recording
+    );
+    assert!(
+        state.reads.lock().unwrap().is_empty(),
+        "startup must not read an editor"
+    );
+    assert!(engine
+        .actions()
+        .contains(&openless_core::testing::FixtureEngineAction::Start(id)));
+    let stopping = stopping(&backend);
+    entered(&state.finish_gate).await;
+    state.current.store(2, Ordering::Release);
+    state.finish_gate.release.notify_one();
+    let result = stopping
+        .await
+        .unwrap()
+        .expect("current final editor must receive the result");
+    assert_eq!(result.inserted, DictationInsertStatus::Inserted);
+    assert_eq!(*state.delivered.lock().unwrap(), [2]);
+    assert_eq!(state.commit_captures.load(Ordering::Acquire), 1);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn starting_anywhere_does_not_bypass_an_unavailable_final_destination() {
+    let (backend, state, _engine, _dir) = fixture().await;
+    state.deferred_start.store(true, Ordering::Release);
+    state.current.store(0, Ordering::Release);
+    state.stop_unavailable.store(true, Ordering::Release);
+    state.commit_unavailable.store(true, Ordering::Release);
+    backend.start_dictation().await.unwrap();
+    let stopping = stopping(&backend);
+    entered(&state.finish_gate).await;
+    state.finish_gate.release.notify_one();
+    stopping
+        .await
+        .unwrap()
+        .expect_err("an invalid final destination must never receive text");
+    assert!(state.delivered.lock().unwrap().is_empty());
+    assert_retained_result(&backend);
+    backend.shutdown().await.unwrap();
 }
 
 #[tokio::test]

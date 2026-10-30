@@ -23,6 +23,7 @@ pub(crate) enum Phase {
 enum AppFamily {
     Unknown,
     Codex,
+    Deepseek,
     Terminal,
     TextEdit,
     Browser,
@@ -32,6 +33,7 @@ fn app_family(bundle: Option<&str>) -> AppFamily {
     match bundle {
         None => AppFamily::Unknown,
         Some("com.openai.codex") => AppFamily::Codex,
+        Some("com.deepseek.dsh") => AppFamily::Deepseek,
         Some("com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty") => {
             AppFamily::Terminal
         }
@@ -338,6 +340,14 @@ mod tests {
         assert_eq!(reason_code("dictationFocusOwnerQueryFailed"), "focus_owner_query_failed");
         assert_eq!(reason_code("private editor text is never a diagnostic"), "unclassified");
         assert_eq!(value.as_object().unwrap().len(), 8);
+    }
+    #[test]
+    fn deepseek_diagnostics_use_a_fixed_application_family_without_document_data() {
+        let case = Case::new(Phase::Capture, "dictationCaptureFocusUnavailable", None, Some("com.deepseek.dsh"));
+        let value = serde_json::to_value(case).unwrap();
+        assert_eq!(value["target_app"], "deepseek");
+        assert_eq!(value["reason"], "capture_focus_unavailable");
+        assert_eq!(value.as_object().unwrap().len(), 7);
     }
     #[test]
     fn rotation_keeps_only_two_bounded_valid_jsonl_files() {

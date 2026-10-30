@@ -812,6 +812,15 @@ pub trait TextPolisher: Send + Sync {
 }
 
 pub trait TextInserter: Send + Sync {
+    /// Dictation startup may prepare a target-independent, non-streaming session
+    /// and metadata-only context. Hosts that bind only at commit must not query
+    /// an editor here; legacy/streaming hosts keep their original capture.
+    /// An unbound session must decline streaming, perform no native editing in
+    /// `begin`, and provide `commit_target_capture` before any final delivery.
+    fn prepare_recording(&self) -> Option<CapturedTextTarget> {
+        self.capture_target()
+    }
+
     /// Freeze the native destination and its matching host-context reader before context or
     /// credentials can await. Only capture identity here; input-source changes belong to `begin`
     /// and its existing cancellation cleanup. Target-independent adapters use None.

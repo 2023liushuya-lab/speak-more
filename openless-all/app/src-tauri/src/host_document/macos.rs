@@ -450,17 +450,17 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
         |candidate| accept_focus_candidate(candidate, front_pid, evaluate, query_deadline.get(), require_editable, &diagnostics),
         || {
             // Electron documents AXManualAccessibility for assistive clients.
-            // Only initialize the explicitly supported foreground app after
-            // both focus endpoints returned no candidate. Never inspect a tree.
-            if gate.bundle_id.as_deref() != Some("com.openai.codex")
-                || crate::selection::bundle_id_for_pid(front_pid).as_deref() != Some("com.openai.codex")
+            // Negotiate capabilities for the verified foreground owner after
+            // both focus endpoints fail. No per-app allowlist or tree search.
+            if !super::focus_capture::allows_accessibility_initialization(
+                gate.bundle_id.as_deref(), crate::selection::bundle_id_for_pid(front_pid).as_deref())
                 || crate::permissions::check_accessibility() != crate::permissions::PermissionStatus::Granted {
                 // Read-only, bounded recapture also helps apps that expose focus
                 // asynchronously. It does not enable a mode in another app.
                 return Ok(super::focus_capture::FocusInitialization::NotNeeded);
             }
             let initialization_deadline = Instant::now() + Duration::from_millis(900);
-            super::focus_capture::initialize_accessibility(
+            super::focus_capture::negotiate_accessibility_mode(
                 || {
                     limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
                     let enabled=bool_attribute_is_true(application, b"AXEnhancedUserInterface\0");
@@ -484,7 +484,7 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
                     // Chromium's documented assistive-technology request. This
                     // does not toggle global VoiceOver or traverse AXChildren.
                     limit_focus_message(application, front_pid, evaluate, initialization_deadline)?;
-                    let Some(attribute)=cfstring_from_static(b"AXEnhancedUserInterface\0") else {return Ok(false);};
+                    let Some(attribute)=cfstring_from_static(b"AXEnhancedUserInterface\0") else {return Ok((-25200, false));};
                     let result=AXUIElementSetAttributeValue(application, attribute, kCFBooleanTrue);
                     CFRelease(attribute);
                     let confirmed = if result == AX_ERROR_SUCCESS {
@@ -495,10 +495,9 @@ unsafe fn focused_element_with_gate(mut gate: GateInputs, evaluate: fn(&GateInpu
                     crate::failure_cases::record_native(crate::failure_cases::Phase::Capture,
                         if confirmed {"chromiumAccessibilityInitialized"} else {"chromiumAccessibilityInitializationFailed"},
                         gate.bundle_id.as_deref(), result);
-                    Ok(confirmed)
+                    Ok((result, confirmed))
                 },
-            ).map(|ready| if ready { super::focus_capture::FocusInitialization::Applied }
-                else { super::focus_capture::FocusInitialization::Failed })
+            )
         },
         || check_focus_capture(front_pid, evaluate, query_deadline.get()),
         || query_deadline.set(Instant::now() + Duration::from_millis(900)),

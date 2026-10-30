@@ -7992,10 +7992,10 @@ impl OpenLessBackend {
             crate::voice_session::VoiceSessionKind::Dictation,
         )?;
         let starting_resources = self.voice_sessions.hold_resources(session_id)?;
-        // Freeze the destination and its matching host-context reader before context/credential
-        // awaits or feedback can change foreground focus. No native preparation happens yet.
+        // The host chooses a bound target or a target-independent recording
+        // environment. Final-only hosts must not require an editor at startup.
         let (inserter, host_context) = if insert_text {
-            match self.deps.text_inserter.capture_target() {
+            match self.deps.text_inserter.prepare_recording() {
                 Some(captured) => (captured.inserter, captured.host_context),
                 None => (
                     Arc::clone(&self.deps.text_inserter),

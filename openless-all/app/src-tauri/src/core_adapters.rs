@@ -4124,6 +4124,28 @@ where
 }
 
 impl CoreTextInserter for TauriTextInserter {
+    fn prepare_recording(&self) -> Option<CapturedTextTarget> {
+        #[cfg(target_os = "macos")]
+        {
+            // NSWorkspace identity only: no AX focus, role, document, selection
+            // or target watch. The commit hook owns the first required editor.
+            let snapshot = crate::selection::capture_selection_insertion_target();
+            let front_app = crate::selection::front_app_for_target(&snapshot);
+            Some(CapturedTextTarget {
+                inserter: Arc::new(Self {
+                    insertion_target: Some(snapshot),
+                    macos_target: None,
+                    macos_capture_error: None,
+                    macos_captured_at_stop: false,
+                    ..self.clone()
+                }),
+                host_context: Arc::new(stop_target_capture::BoundHostContext::new(front_app, || None)),
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        { self.capture_target() }
+    }
+
     fn capture_target(&self) -> Option<CapturedTextTarget> {
         let insertion_target = crate::selection::capture_selection_insertion_target();
         #[cfg(target_os = "windows")]
@@ -4247,14 +4269,6 @@ impl CoreTextInserter for TauriTextInserter {
         Box::pin(async move {
             #[cfg(target_os = "macos")]
             {
-                let checks = insertion_preflight::StartChecks {
-                    target_available: macos_target.is_some(),
-                    capture_error: macos_capture_error.as_deref(),
-                    sticky_target_error: macos_target.as_ref().and_then(|target| target.rejection_cause()),
-                    accessibility_granted: crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
-                    microphone_blocked: !macos_captured_at_stop && context.audio_source == openless_core::DictationAudioSource::Microphone
-                        && matches!(crate::permissions::check_microphone(), crate::permissions::PermissionStatus::Denied | crate::permissions::PermissionStatus::Restricted),
-                };
                 let rejection = |reason| {
                     crate::product_metrics::record_target_failure(reason, Some(session_id));
                     let phase = if macos_captured_at_stop { crate::failure_cases::Phase::Guard } else { crate::failure_cases::Phase::Capture };
@@ -4262,14 +4276,32 @@ impl CoreTextInserter for TauriTextInserter {
                         Some(session_id.as_uuid()), insertion_target.as_ref().and_then(crate::selection::bundle_id_for_target).as_deref());
                 };
                 if macos_captured_at_stop {
-                    insertion_preflight::validate_stop(checks, rejection)?;
+                    insertion_preflight::validate_stop(insertion_preflight::StartChecks {
+                        target_available: macos_target.is_some(),
+                        capture_error: macos_capture_error.as_deref(),
+                        sticky_target_error: macos_target.as_ref().and_then(|target| target.rejection_cause()),
+                        accessibility_granted: crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
+                        microphone_blocked: false,
+                    }, rejection)?;
                 } else {
-                    insertion_preflight::validate_start(checks, rejection)?;
+                    let gate = crate::host_document::GateInputs {
+                        secure_input: crate::unicode_keystroke::is_secure_input_enabled(),
+                        bundle_id: crate::selection::current_front_app_parts().1,
+                        role: None,
+                        subrole: None,
+                    };
+                    let blocked = crate::host_document::evaluate_insertion_gate(&gate);
+                    insertion_preflight::validate_recording_start(insertion_preflight::RecordingChecks {
+                        accessibility_granted: crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
+                        microphone_blocked: context.audio_source == openless_core::DictationAudioSource::Microphone
+                            && matches!(crate::permissions::check_microphone(), crate::permissions::PermissionStatus::Denied | crate::permissions::PermissionStatus::Restricted),
+                        secure_input: matches!(blocked, Some(crate::host_document::BlockReason::SecureInput)),
+                        blocked_app: matches!(blocked, Some(crate::host_document::BlockReason::BlockedApp | crate::host_document::BlockReason::SecureTextField)),
+                    }, rejection)?;
                 }
             }
-            // Start/stop captures serve admission and polishing context. Core may
-            // replace this factory once immediately before commit; finalization
-            // validates that frozen destination without recapturing focus.
+            // Startup is target-independent; stop optionally supplies context.
+            // Core binds the destination once immediately before final commit.
             let insertion_target = insertion_target
                 .unwrap_or_else(crate::selection::capture_selection_insertion_target);
             #[cfg(target_os = "macos")]
