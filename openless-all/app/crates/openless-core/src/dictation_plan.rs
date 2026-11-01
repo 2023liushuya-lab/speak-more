@@ -1,0 +1,266 @@
+//! Internal draft plans never cross the text insertion seam as JSON.
+
+use serde::Deserialize;
+
+const INVALID: &str = "invalid_dictation_plan";
+pub const CONTRACT: &str = include_str!("prompts/dictation_plan.md");
+
+/// Only the unmodified product default participates. Custom rules, selection
+/// editing and translation keep their existing plain-text protocol.
+pub fn accepts(context: &crate::dictation_context::DictationContext) -> bool {
+    let polish = &context.polish;
+    polish.mode == crate::types::PolishMode::Structured
+        && !polish.translation_active
+        && !polish.edit_plan_input
+        && !polish.selection_input
+        && polish.style_system_prompt.trim() == include_str!("prompts/voice_default.md").trim()
+}
+
+pub fn transport_prompt(style: &str) -> String {
+    format!("{style}\n\n{CONTRACT}")
+}
+
+/// Called after the ordinary context/defense composition so the body and wire
+/// format cannot contradict each other. The transcript envelope stays escaped.
+pub fn prepare_envelopes(system: String, user: String) -> (String, String) {
+    (
+        format!("{system}\n\n{CONTRACT}"),
+        user.replace(
+            "整理结果会被原样插入到当前 app 的光标位置。",
+            "应用会落实成稿计划后插入正文。",
+        )
+        .replace("只输出整理后的文本正文。", "只返回规定的 JSON 成稿计划。"),
+    )
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Layout {
+    Paragraphs,
+    Bullets,
+    Steps,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    layout: Layout,
+    items: Vec<Item>,
+    edits: Vec<Edit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Item {
+    id: usize,
+    topic: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Edit {
+    Replace { id: usize, text: String },
+    Remove { id: usize },
+    Restore { id: usize },
+}
+
+pub fn render(response: &str) -> Result<String, &'static str> {
+    // Bound untrusted provider output before parsing and never log its contents.
+    if response.len() > 512 * 1024 {
+        return Err(INVALID);
+    }
+    let trimmed = response.trim();
+    let json = trimmed
+        .strip_prefix("```json\n")
+        .and_then(|text| text.strip_suffix("```"))
+        .unwrap_or(trimmed);
+    let plan: Plan = serde_json::from_str(json).map_err(|_| INVALID)?;
+    if plan.items.is_empty() || plan.items.len() > 256 || plan.edits.len() > 512 {
+        return Err(INVALID);
+    }
+    for (index, item) in plan.items.iter().enumerate() {
+        if item.id != index + 1 || item.topic.len() > 512 || item.topic.contains(['\n', '\r']) {
+            return Err(INVALID);
+        }
+        validate_text(&item.text)?;
+    }
+    let mut current: Vec<Option<String>> = plan
+        .items
+        .iter()
+        .map(|item| Some(item.text.trim().to_owned()))
+        .collect();
+    for edit in plan.edits {
+        let id = match &edit {
+            Edit::Replace { id, .. } | Edit::Remove { id } | Edit::Restore { id } => *id,
+        };
+        let slot = id
+            .checked_sub(1)
+            .filter(|index| *index < current.len())
+            .ok_or(INVALID)?;
+        match edit {
+            Edit::Replace { text, .. } => {
+                validate_text(&text)?;
+                current[slot] = Some(text.trim().to_owned());
+            }
+            Edit::Remove { .. } => current[slot] = None,
+            Edit::Restore { .. } => current[slot] = Some(plan.items[slot].text.trim().to_owned()),
+        }
+    }
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    for (item, text) in plan
+        .items
+        .iter()
+        .zip(current)
+        .filter_map(|(item, text)| text.map(|text| (item, text)))
+    {
+        let topic = item.topic.trim();
+        if plan.layout == Layout::Bullets && !topic.is_empty() {
+            if let Some((_, items)) = groups.iter_mut().find(|(key, _)| *key == topic) {
+                items.push(text);
+                continue;
+            }
+        }
+        groups.push((topic, vec![text]));
+    }
+    if groups.is_empty() {
+        return Err(INVALID);
+    }
+    let grouped = groups.len() > 1 && groups.iter().any(|(_, items)| items.len() > 1);
+    let mut number = 0;
+    Ok(groups
+        .into_iter()
+        .map(|(topic, items)| {
+            let body = items
+                .into_iter()
+                .map(|text| {
+                    number += 1;
+                    match plan.layout {
+                        Layout::Paragraphs => text,
+                        Layout::Bullets => format!("- {}", text.replace('\n', "\n  ")),
+                        Layout::Steps => format!("{number}. {}", text.replace('\n', "\n   ")),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(if plan.layout == Layout::Paragraphs {
+                    "\n\n"
+                } else {
+                    "\n"
+                });
+            if grouped && plan.layout == Layout::Bullets && !topic.is_empty() {
+                format!("{topic}：\n{body}")
+            } else {
+                body
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(
+            if (plan.layout == Layout::Bullets && grouped) || plan.layout == Layout::Paragraphs {
+                "\n\n"
+            } else {
+                "\n"
+            },
+        ))
+}
+
+fn validate_text(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty()
+        || text.len() > 128 * 1024
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t' | '\r'))
+    {
+        Err(INVALID)
+    } else {
+        Ok(())
+    }
+}
+
+/// Prefer the original wording over an unsolicited translation. This narrowly
+/// covers Latin-dominant source text turned predominantly into Chinese; it is
+/// not a language detector or a substitute for semantic quality evaluation.
+/// The default dictation policy preserves language; explicit translation and
+/// custom styles never enter this path.
+pub fn render_for_transcript(response: &str, transcript: &str) -> Result<String, &'static str> {
+    let rendered = render(response)?;
+    let latin = |text: &str| text.chars().filter(char::is_ascii_alphabetic).count();
+    let cjk = |text: &str| {
+        text.chars()
+            .filter(|c| matches!(*c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff))
+            .count()
+    };
+    let source_letters = transcript.chars().filter(|c| c.is_alphabetic()).count();
+    if latin(transcript) >= 20
+        && latin(transcript) * 5 >= source_letters * 4
+        && cjk(transcript) == 0
+        && cjk(&rendered) >= 8
+        && cjk(&rendered) > latin(&rendered)
+    {
+        Ok(transcript.trim().to_owned())
+    } else {
+        Ok(rendered)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unexpected_translation_preserves_english_source_but_allows_a_chinese_name() {
+        let source =
+            "Please update the README, keep the API names unchanged, and do not run deployment.";
+        let translated = r#"{"layout":"paragraphs","items":[{"id":1,"topic":"","text":"请更新说明文档，保持接口名称不变，不要运行部署。"}],"edits":[]}"#;
+        assert_eq!(render_for_transcript(translated, source).unwrap(), source);
+        let named = translated.replace(
+            "请更新说明文档，保持接口名称不变，不要运行部署。",
+            "Please send the original README to 刘书雅, and do not deploy.",
+        );
+        assert!(render_for_transcript(&named, source)
+            .unwrap()
+            .contains("刘书雅"));
+        assert!(render_for_transcript(
+            translated,
+            "请更新文档，不要部署。 含有 README 和 API 术语。"
+        )
+        .unwrap()
+        .starts_with("请更新"));
+    }
+
+    #[test]
+    fn replacement_removes_old_value_without_renumbering() {
+        let plan = r#"{"layout":"bullets","items":[{"id":1,"topic":"a","text":"large button"},{"id":2,"topic":"b","text":"search"},{"id":3,"topic":"c","text":"retry"}],"edits":[{"op":"remove","id":2},{"op":"replace","id":3,"text":"pause and resume"}]}"#;
+        assert_eq!(render(plan).unwrap(), "- large button\n- pause and resume");
+    }
+
+    #[test]
+    fn nonadjacent_topics_merge_but_steps_keep_order() {
+        let plan = r#"{"layout":"bullets","items":[{"id":1,"topic":"a","text":"A1"},{"id":2,"topic":"b","text":"B1"},{"id":3,"topic":"a","text":"A2"}],"edits":[]}"#;
+        assert_eq!(render(plan).unwrap(), "a：\n- A1\n- A2\n\nb：\n- B1");
+        assert_eq!(
+            render(&plan.replace("bullets", "steps")).unwrap(),
+            "1. A1\n2. B1\n3. A2"
+        );
+    }
+
+    #[test]
+    fn restore_uses_original_text_and_quotes_are_ordinary_content() {
+        let plan = r#"{"layout":"paragraphs","items":[{"id":1,"topic":"","text":"quote: remove the second item"}],"edits":[{"op":"replace","id":1,"text":"temporary"},{"op":"remove","id":1},{"op":"restore","id":1}]}"#;
+        assert_eq!(render(plan).unwrap(), "quote: remove the second item");
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_plans_never_return_internal_json() {
+        for plan in [
+            "not json",
+            "{}",
+            r#"{"layout":"table","items":[],"edits":[]}"#,
+            r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":""}],"edits":[]}"#,
+            r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":"a"}],"edits":[{"op":"remove","id":2}]}"#,
+            r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":"a"},{"id":1,"topic":"","text":"b"}],"edits":[]}"#,
+            r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":"a"}],"edits":[{"op":"remove","id":1}]}"#,
+        ] {
+            assert!(render(plan).is_err(), "{plan}");
+        }
+    }
+}

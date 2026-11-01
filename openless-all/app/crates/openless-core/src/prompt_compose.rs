@@ -305,6 +305,8 @@ fn compose_polish_prompts_with_hotwords(
     has_prior_turns: bool,
     edit_plan_input: bool,
 ) -> (String, String) {
+    let plan_style = style_system_prompt.strip_suffix(crate::dictation_plan::CONTRACT);
+    let style_system_prompt = plan_style.map(str::trim_end).unwrap_or(style_system_prompt);
     let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
     if let Some(premise) = context_premise(
         working_languages,
@@ -359,7 +361,11 @@ fn compose_polish_prompts_with_hotwords(
     } else {
         prompts::user_prompt(raw_text)
     };
-    (system_prompt, user_prompt)
+    if plan_style.is_some() {
+        crate::dictation_plan::prepare_envelopes(system_prompt, user_prompt)
+    } else {
+        (system_prompt, user_prompt)
+    }
 }
 
 /// Translation-path `(system_prompt, user_prompt)` assembly — shared by both

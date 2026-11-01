@@ -30,6 +30,7 @@ impl BackendError {
     /// Fixed, content-free diagnostics. Never return provider response bodies.
     pub fn diagnostic_reason(&self) -> &'static str {
         match self.message.as_str() {
+            "整理结果格式不完整，请重试。" => "invalidDictationPlan",
             "处理超过 30 秒，已停止；请复制已有文字或重试。" | "处理超过本次时限，已停止；请重试。" => "processingDeadlineExceeded",
             "Experimental transcription timed out" => "localAsrTimeout",
             "Experimental chunk drain timed out" => "localAsrChunkDrainTimeout",
