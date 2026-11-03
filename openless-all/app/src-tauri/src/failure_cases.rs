@@ -117,6 +117,7 @@ fn reason_code(reason: &str) -> &'static str {
         "localAsrNoResult" => "local_asr_no_result",
         "invalidPcmLength" => "invalid_pcm_length",
         "noValidAudio" => "no_valid_audio",
+        "invalidDictationPlan" => "invalid_dictation_plan",
         "Provider" => "provider_failure",
         "Network" => "network_failure",
         "Timeout" => "processing_timeout",
@@ -280,6 +281,11 @@ fn enqueue(case: Case) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_polish_plans_have_a_fixed_reason_without_logging_provider_text() {
+        assert_eq!(reason_code("invalidDictationPlan"), "invalid_dictation_plan");
+        assert_eq!(reason_code("invalidDictationPlan PRIVATE provider text"), "unclassified");
+    }
     #[test]
     fn raw_errors_and_unrecognized_app_names_never_enter_the_record() {
         let case = Case::new(

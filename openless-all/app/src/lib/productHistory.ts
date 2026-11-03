@@ -37,20 +37,28 @@ export function historyRecoveryAction(
       reason: '可用原录音重新识别，完成后回填到当前输入框。',
       confirmation: null,
     };
-  if (!item.finalText.trim()) return null;
   const uncertain =
     recovery.requiresConfirmation ||
     item.insertStatus === 'pasteSent' ||
     item.errorCode === 'outcomeUnknown';
+  const confirmation = uncertain
+    ? '上次可能已填入文字。请先检查目标输入框，确认没有填入后再重试，以免重复。确认继续？'
+    : null;
+  if (recovery.kind === 'polishing')
+    return {
+      kind: recovery.kind,
+      label: '重试整理',
+      reason: '识别原文已保留，重新整理完成后回填到当前输入框。',
+      confirmation,
+    };
+  if (!item.finalText.trim()) return null;
   return {
     kind: recovery.kind,
     label: '重试回填',
     reason: uncertain
       ? '尚未确认是否已填入。请先检查输入框，避免重复。'
       : '文字已保留，可重新填入当前输入框。',
-    confirmation: uncertain
-      ? '上次可能已填入文字。请先检查目标输入框，确认没有填入后再重试，以免重复。确认继续？'
-      : null,
+    confirmation,
   };
 }
 

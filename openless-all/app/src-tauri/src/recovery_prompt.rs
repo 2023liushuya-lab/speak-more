@@ -126,12 +126,14 @@ pub(crate) fn prompt_text(kind: RecoveryKind, stage: Stage, uncertain: bool) -> 
     match stage {
         Stage::Running => match kind {
             RecoveryKind::Transcription => "正在重新识别…",
+            RecoveryKind::Polishing => "正在重新整理…",
             RecoveryKind::Insertion => "正在重新回填…",
         },
         Stage::ConfirmMissing => "确认没有填入？再次重试可能重复输入",
         Stage::Ready if uncertain => "请先检查文字是否已填入，避免重复",
         Stage::Ready => match kind {
             RecoveryKind::Transcription => "识别失败 · 回到输入框后重试",
+            RecoveryKind::Polishing => "整理失败 · 回到输入框后重试",
             RecoveryKind::Insertion => "回填失败 · 回到输入框后重试",
         },
     }
@@ -140,6 +142,15 @@ pub(crate) fn prompt_text(kind: RecoveryKind, stage: Stage, uncertain: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn polishing_recovery_names_its_stage_and_keeps_duplicate_input_warning() {
+        assert_eq!(prompt_text(RecoveryKind::Polishing, Stage::Ready, false),
+            "整理失败 · 回到输入框后重试");
+        assert_eq!(prompt_text(RecoveryKind::Polishing, Stage::Running, false),
+            "正在重新整理…");
+        assert_eq!(prompt_text(RecoveryKind::Polishing, Stage::ConfirmMissing, true),
+            "确认没有填入？再次重试可能重复输入");
+    }
     fn completed(id: SessionId, inserted: DictationInsertStatus) -> BackendEventKind {
         BackendEventKind::DictationCompleted(openless_core::DictationResult {
             session_id: id,
