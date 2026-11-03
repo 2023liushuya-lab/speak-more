@@ -66,6 +66,10 @@ enum Edit {
 }
 
 pub fn render(response: &str) -> Result<String, &'static str> {
+    render_plan(response, None)
+}
+
+fn render_plan(response: &str, transcript: Option<&str>) -> Result<String, &'static str> {
     // Bound untrusted provider output before parsing and never log its contents.
     if response.len() > 512 * 1024 {
         return Err(INVALID);
@@ -147,7 +151,11 @@ pub fn render(response: &str) -> Result<String, &'static str> {
                 } else {
                     "\n"
                 });
-            if grouped && plan.layout == Layout::Bullets && !topic.is_empty() {
+            // Topics are grouping metadata, not permission to invent a title.
+            // With a source transcript, only publish a title literally present
+            // in it. Keep the grouping and every item's content either way.
+            let spoken_topic = transcript.is_none_or(|source| source.contains(topic));
+            if grouped && plan.layout == Layout::Bullets && !topic.is_empty() && spoken_topic {
                 format!("{topic}：\n{body}")
             } else {
                 body
@@ -182,7 +190,7 @@ fn validate_text(text: &str) -> Result<(), &'static str> {
 /// The default dictation policy preserves language; explicit translation and
 /// custom styles never enter this path.
 pub fn render_for_transcript(response: &str, transcript: &str) -> Result<String, &'static str> {
-    let rendered = render(response)?;
+    let rendered = render_plan(response, Some(transcript))?;
     let latin = |text: &str| text.chars().filter(char::is_ascii_alphabetic).count();
     let cjk = |text: &str| {
         text.chars()
@@ -240,6 +248,29 @@ mod tests {
         assert_eq!(
             render(&plan.replace("bullets", "steps")).unwrap(),
             "1. A1\n2. B1\n3. A2"
+        );
+    }
+
+    #[test]
+    fn transcript_render_does_not_publish_invented_topic_headings() {
+        let source = "我们用 Claude Code 写前端，DeepSeek 负责整理，SenseVoice 负责转录。请检查 Codex 的 worktree，再把 React Hooks 的修改提交到 GitHub。";
+        let plan = r#"{"layout":"bullets","items":[{"id":1,"topic":"前端开发分工","text":"用 cloud code 写前端，Deep S 整理，Sense voice 转录。"},{"id":2,"topic":"待办","text":"检查 codex 的 VO。"},{"id":3,"topic":"待办","text":"把 react hooks 的修改提交到 GitHub。"}],"edits":[]}"#;
+        assert_eq!(
+            render_for_transcript(plan, source).unwrap(),
+            "- 用 cloud code 写前端，Deep S 整理，Sense voice 转录。\n\n- 检查 codex 的 VO。\n- 把 react hooks 的修改提交到 GitHub。"
+        );
+    }
+
+    #[test]
+    fn transcript_render_preserves_spoken_topics_and_revision_protections() {
+        let plan = r#"{"layout":"bullets","items":[{"id":1,"topic":"登录","text":"登录按钮放大。"},{"id":2,"topic":"词典","text":"词典支持导入。"},{"id":3,"topic":"登录","text":"登录失败别清空手机号。"}],"edits":[{"op":"replace","id":2,"text":"词典暂时不做导入。"}]}"#;
+        assert_eq!(
+            render_for_transcript(
+                plan,
+                "登录按钮放大，词典支持导入，登录失败别清空手机号。词典导入先不做。"
+            )
+            .unwrap(),
+            "登录：\n- 登录按钮放大。\n- 登录失败别清空手机号。\n\n词典：\n- 词典暂时不做导入。"
         );
     }
 
