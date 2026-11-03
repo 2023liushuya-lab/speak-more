@@ -85,6 +85,7 @@ impl TextStreamSink for PrefixedSink {
 
 pub struct TencentCloudStreamingASR {
     credentials: TencentCloudCredentials,
+    hotword_list: Option<String>,
     endpoint: String,
     task_spawner: Arc<dyn TaskSpawner>,
     shared: Arc<Shared>,
@@ -96,6 +97,12 @@ pub struct TencentCloudStreamingASR {
 }
 
 impl TencentCloudStreamingASR {
+    /// Supplies the same session dictionary used by the polish stage.
+    pub fn with_hotwords(mut self, words: &[super::super::DictionaryHotword]) -> Self {
+        self.hotword_list = hotwords::temporary_hotwords(words);
+        self
+    }
+
     pub fn new(credentials: TencentCloudCredentials) -> Self {
         Self::with_task_spawner(credentials, Arc::new(TokioTaskSpawner))
     }
@@ -114,6 +121,7 @@ impl TencentCloudStreamingASR {
     ) -> Self {
         Self {
             credentials,
+            hotword_list: None,
             endpoint,
             task_spawner,
             shared: Arc::new(Shared::default()),
@@ -136,17 +144,21 @@ impl TencentCloudStreamingASR {
             chrono::Utc::now().timestamp(),
             random_nonce(),
             Uuid::new_v4().to_string(),
+            self.hotword_list.as_deref(),
         )
     }
 
     pub async fn open_session(self: &Arc<Self>) -> Result<(), TencentCloudASRError> {
         let (final_tx, final_rx) = oneshot::channel();
         let (connect_abort, connect_registration) = AbortHandle::new_pair();
-        let session = Arc::new(TencentCloudSession::with_endpoint(
-            self.credentials.clone(),
-            self.task_spawner.clone(),
-            self.endpoint.clone(),
-        ));
+        let session = Arc::new(
+            TencentCloudSession::with_endpoint(
+                self.credentials.clone(),
+                self.task_spawner.clone(),
+                self.endpoint.clone(),
+            )
+            .with_hotword_list(self.hotword_list.clone()),
+        );
         session.set_partial_sink(Arc::new(PrefixedSink {
             shared: Arc::downgrade(&self.shared),
             prefix: String::new(),
@@ -194,7 +206,7 @@ impl TencentCloudStreamingASR {
             *self.worker.lock() = Some(abort);
         }
         let shared = self.shared.clone();
-        let credentials = self.credentials.clone();
+        let recognition = (self.credentials.clone(), self.hotword_list.clone());
         let endpoint = self.endpoint.clone();
         let spawner = self.task_spawner.clone();
         let limits = (self.target_bytes, self.max_bytes);
@@ -203,7 +215,7 @@ impl TencentCloudStreamingASR {
                 receiver,
                 session,
                 shared.clone(),
-                credentials,
+                recognition,
                 endpoint,
                 spawner,
                 limits,
@@ -320,7 +332,7 @@ async fn run(
     mut receiver: mpsc::UnboundedReceiver<Input>,
     first: Arc<TencentCloudSession>,
     shared: Arc<Shared>,
-    credentials: TencentCloudCredentials,
+    (credentials, hotword_list): (TencentCloudCredentials, Option<String>),
     endpoint: String,
     spawner: Arc<dyn TaskSpawner>,
     (target, maximum): (usize, usize),
@@ -337,11 +349,14 @@ async fn run(
                 // Delayed creation avoids an empty trailing connection when stop
                 // lands exactly on the segment boundary.
                 if active.is_none() {
-                    let next = Arc::new(TencentCloudSession::with_endpoint(
-                        credentials.clone(),
-                        spawner.clone(),
-                        endpoint.clone(),
-                    ));
+                    let next = Arc::new(
+                        TencentCloudSession::with_endpoint(
+                            credentials.clone(),
+                            spawner.clone(),
+                            endpoint.clone(),
+                        )
+                        .with_hotword_list(hotword_list.clone()),
+                    );
                     next.set_partial_sink(Arc::new(PrefixedSink {
                         shared: Arc::downgrade(&shared),
                         prefix: completed.clone(),
@@ -414,6 +429,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn session_dictionary_reaches_the_signed_websocket_request() {
+        let asr = TencentCloudStreamingASR::new(credentials()).with_hotwords(&[
+            super::super::super::DictionaryHotword {
+                phrase: "晴舟".into(),
+                enabled: true,
+            },
+            super::super::super::DictionaryHotword {
+                phrase: "Claude Code".into(),
+                enabled: true,
+            },
+            super::super::super::DictionaryHotword {
+                phrase: "忽略词".into(),
+                enabled: false,
+            },
+        ]);
+        let url = url::Url::parse(&asr.connect_url()).unwrap();
+        let params: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            params.get("hotword_list").map(String::as_str),
+            Some("晴舟|5,ClaudeCode|5")
+        );
+    }
+
     fn client(endpoint: String, max_bytes: usize, model: &str) -> Arc<TencentCloudStreamingASR> {
         let mut creds = credentials();
         creds.model = model.into();
@@ -435,6 +474,15 @@ mod tests {
         expected: Vec<Vec<u8>>,
         texts: Vec<&'static str>,
     ) {
+        serve_segments_with_hints(listener, expected, texts, None).await;
+    }
+
+    async fn serve_segments_with_hints(
+        listener: TcpListener,
+        expected: Vec<Vec<u8>>,
+        texts: Vec<&'static str>,
+        expected_hotwords: Option<&'static str>,
+    ) {
         let mut ids = std::collections::HashSet::new();
         for (audio, text) in expected.into_iter().zip(texts) {
             let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
@@ -447,6 +495,15 @@ mod tests {
             #[allow(clippy::result_large_err)]
             let capture_voice_id = |request: &Request, response: Response| {
                 let url = url::Url::parse(&format!("ws://localhost{}", request.uri())).unwrap();
+                if let Some(expected) = expected_hotwords {
+                    assert_eq!(
+                        url.query_pairs()
+                            .find(|(key, _)| key == "hotword_list")
+                            .map(|(_, value)| value.into_owned())
+                            .as_deref(),
+                        Some(expected)
+                    );
+                }
                 voice_id = url
                     .query_pairs()
                     .find(|(name, _)| name == "voice_id")
@@ -496,6 +553,44 @@ mod tests {
                 .is_err(),
             "do not open an empty trailing session"
         );
+    }
+
+    #[tokio::test]
+    async fn dictionary_hints_reach_the_first_and_every_rotated_connection() {
+        let (listener, endpoint) = listener().await;
+        let frame = vec![1; TARGET_AUDIO_CHUNK_BYTES];
+        let server = tokio::spawn(serve_segments_with_hints(
+            listener,
+            vec![frame.clone(), frame.clone()],
+            vec!["第一段。", "第二段。"],
+            Some("晴舟|5,ClaudeCode|5"),
+        ));
+        let mut asr = TencentCloudStreamingASR::with_endpoint(
+            credentials(),
+            Arc::new(TokioTaskSpawner),
+            endpoint,
+        )
+        .with_hotwords(&[
+            super::super::super::DictionaryHotword {
+                phrase: "晴舟".into(),
+                enabled: true,
+            },
+            super::super::super::DictionaryHotword {
+                phrase: "Claude Code".into(),
+                enabled: true,
+            },
+        ]);
+        asr.max_bytes = TARGET_AUDIO_CHUNK_BYTES;
+        asr.target_bytes = TARGET_AUDIO_CHUNK_BYTES;
+        let asr = Arc::new(asr);
+        asr.open_session().await.unwrap();
+        asr.consume_pcm_chunk(&[frame.clone(), frame].concat());
+        asr.send_last_frame().await.unwrap();
+        assert_eq!(
+            asr.await_final_result().await.unwrap().text,
+            "第一段。第二段。"
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

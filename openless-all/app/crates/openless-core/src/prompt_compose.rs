@@ -462,6 +462,8 @@ pub fn compose_qa_system_prompt(
     system_prompt
 }
 
+mod latin_hints;
+
 /// Deterministic LLM-only vocabulary projection. ASR keeps its separate word list.
 /// Count the exact rendered list, including "- " and inter-entry newlines.
 pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> Vec<String> {
@@ -524,12 +526,16 @@ pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> V
         })
         .collect();
     let raw_chars: Vec<char> = raw.chars().take(4096).collect();
-    let exact_han: std::collections::HashSet<Vec<char>> = selected.iter()
-        .filter(|word| word.chars().all(is_han)).map(|word| word.chars().collect()).collect();
+    let exact_han: std::collections::HashSet<Vec<char>> = selected
+        .iter()
+        .filter(|word| word.chars().all(is_han))
+        .map(|word| word.chars().collect())
+        .collect();
     let mut han_signatures = std::collections::HashSet::new();
     for len in han_lengths {
         for window in raw_chars.windows(len) {
-            if exact_han.contains(window) || !window.iter().all(|c| is_han(*c))
+            if exact_han.contains(window)
+                || !window.iter().all(|c| is_han(*c))
                 || window
                     .iter()
                     .any(|c| matches!(c, '不' | '没' | '未' | '无' | '非'))
@@ -544,7 +550,7 @@ pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> V
         }
     }
     let mut added = 0;
-    for (word, needle) in near_candidates {
+    for (word, needle) in &near_candidates {
         if added == 8 || selected.len() == 200 {
             break;
         }
@@ -571,6 +577,27 @@ pub(crate) fn select_relevant_hotwords(raw_text: &str, hotwords: &[String]) -> V
         };
         let cost = word.chars().count() + 2 + usize::from(!selected.is_empty());
         if nearby && chars + cost <= 4000 {
+            chars += cost;
+            selected.push(word.clone());
+            added += 1;
+        }
+    }
+    // ASR can split or misspell a technical name by more than one character.
+    // These are candidates only, after exact and single-error matches, sharing
+    // their eight-word budget. The model still decides from the full context.
+    let latin_windows = latin_hints::windows(&raw);
+    let mut spelling_checks = latin_hints::MAX_DISTANCE_CHECKS;
+    for (word, needle) in near_candidates {
+        if added == 8 || selected.len() == 200 {
+            break;
+        }
+        if selected.contains(&word)
+            || !latin_hints::matches(&needle, &latin_windows, &mut spelling_checks)
+        {
+            continue;
+        }
+        let cost = word.chars().count() + 2 + usize::from(!selected.is_empty());
+        if chars + cost <= 4000 {
             chars += cost;
             selected.push(word);
             added += 1;
@@ -771,19 +798,75 @@ mod relevant_hotword_tests {
         let words = ["Codex", "GPT4", "React", "GitHub"].map(str::to_owned);
         assert!(request_block("请用 codx 检查代码", &words).contains("- Codex"));
         assert_eq!(request_block("GPT5 Reacts GitHubber", &words), "");
-        assert_eq!(request_block("转变今天", &["不变".into(), "昨天".into()]), "");
+        assert_eq!(
+            request_block("转变今天", &["不变".into(), "昨天".into()]),
+            ""
+        );
         let chinese = ["转录", "词典"].map(str::to_owned);
         assert!(request_block("检查这次转路结果", &chinese).contains("- 转录"));
     }
 
     #[test]
     fn near_miss_hints_are_bounded_and_exact_terms_keep_priority() {
-        let mut words: Vec<String> = (b'a'..=b'z').filter(|letter| *letter!=b'd')
-            .map(|letter| format!("Co{}ex",letter as char)).collect();
+        let mut words: Vec<String> = (b'a'..=b'z')
+            .filter(|letter| *letter != b'd')
+            .map(|letter| format!("Co{}ex", letter as char))
+            .collect();
         words.push("GitHub".into());
         let block = request_block("GitHub codex", &words);
         assert!(block.starts_with("- GitHub\n"));
-        assert_eq!(block.lines().count(),9);
+        assert_eq!(block.lines().count(), 9);
+    }
+
+    #[test]
+    fn expanded_spelling_hints_share_the_existing_eight_candidate_budget() {
+        let mut words: Vec<String> = (b'a'..=b'z')
+            .map(|letter| format!("DeepSeek{}", letter as char))
+            .collect();
+        words.push("GitHub".into());
+        let block = request_block("deep sea GitHub", &words);
+        assert!(block.starts_with("- GitHub\n"));
+        assert_eq!(block.lines().count(), 9);
+    }
+
+    #[test]
+    fn split_and_nearby_technical_spellings_recall_dictionary_without_rewriting_input() {
+        let words = ["Claude Code", "DeepSeek", "SenseVoice"].map(str::to_owned);
+        assert_eq!(
+            request_block(
+                "用 cloud code 写前端，deep sea 整理，Sense voice 转录。",
+                &words
+            ),
+            "- Claude Code\n- DeepSeek\n- SenseVoice"
+        );
+        assert_eq!(request_block("Deep sig负责整理", &words), "- DeepSeek");
+        assert_eq!(request_block("KO VO HS", &words), "");
+        assert_eq!(
+            request_block(
+                "cloud.code@example.com /tmp/deep_sea SenseVoiceClient",
+                &words
+            ),
+            ""
+        );
+    }
+
+    #[test]
+    fn large_nearby_dictionary_does_not_hide_exact_compacted_spellings() {
+        let mut words: Vec<String> = (0..10_000)
+            .map(|mut index| {
+                let mut suffix = String::new();
+                for _ in 0..7 {
+                    suffix.push((b'a' + (index % 26) as u8) as char);
+                    index /= 26;
+                }
+                format!("Deep{suffix}")
+            })
+            .collect();
+        words.push("Sense Voice".into());
+        assert_eq!(
+            request_block("deepzzzzzzzz SenseVoice", &words),
+            "- Sense Voice"
+        );
     }
 
     #[test]

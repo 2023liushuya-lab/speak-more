@@ -1003,15 +1003,28 @@ async fn build_cloud_transcription_session(
             }
             let model = non_blank_owned(preparation.model.clone())
                 .unwrap_or_else(|| crate::asr::tencent_cloud::DEFAULT_MODEL.to_string());
-            let provider = Arc::new(TencentCloudStreamingASR::with_task_spawner(
-                TencentCloudCredentials {
-                    app_id,
-                    secret_id,
-                    secret_key,
-                    model: model.clone(),
-                },
-                Arc::clone(&task_spawner),
-            ));
+            let hotwords: Vec<_> = context
+                .polish
+                .hotwords
+                .iter()
+                .cloned()
+                .map(|phrase| DictionaryHotword {
+                    phrase,
+                    enabled: true,
+                })
+                .collect();
+            let provider = Arc::new(
+                TencentCloudStreamingASR::with_task_spawner(
+                    TencentCloudCredentials {
+                        app_id,
+                        secret_id,
+                        secret_key,
+                        model: model.clone(),
+                    },
+                    Arc::clone(&task_spawner),
+                )
+                .with_hotwords(&hotwords),
+            );
             provider.set_partial_sink(Arc::clone(&partials));
             // Per-instance test observer intercepts the exact WebSocket dispatch;
             // cancellation regressions must never contact the real ASR service.
