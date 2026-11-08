@@ -715,14 +715,19 @@ unsafe fn voice_edit_text(element: AxUiElementRef) -> Option<String> {
 
 unsafe fn checked_voice_edit_text(element: AxUiElementRef) -> Result<String, &'static str> {
     // A context window or the selection module's 4000-char summary cannot be an edit baseline.
-    let total = copy_index_attr(element, b"AXNumberOfCharacters\0")
-        .ok_or("voiceEditDocumentLengthUnknown")?;
-    if total > FULL_TEXT_MAX_UTF16 {
+    let total = copy_index_attr(element, b"AXNumberOfCharacters\0");
+    if total.is_some_and(|total| total > FULL_TEXT_MAX_UTF16) {
         return Err("voiceEditDocumentTooLarge");
     }
-    let text = copy_string_attr(element, b"AXValue\0")
-        .or_else(|| copy_string_for_range(element, 0, total))
-        .ok_or("voiceEditValueUnavailable")?;
+    if let Some(text) = copy_string_attr(element, b"AXValue\0") {
+        return if text.encode_utf16().count() <= FULL_TEXT_MAX_UTF16 {
+            Ok(text)
+        } else {
+            Err("voiceEditDocumentTooLarge")
+        };
+    }
+    let total = total.ok_or("voiceEditDocumentLengthUnknown")?;
+    let text = copy_string_for_range(element, 0, total).ok_or("voiceEditValueUnavailable")?;
     if text.encode_utf16().count() != total {
         return Err("voiceEditValueLengthMismatch");
     }
@@ -757,6 +762,10 @@ pub(super) fn capture_voice_edit_target() -> Result<
         CFRelease(element as CFTypeRef);
         let text = checked_voice_edit_text(retained.as_ref()).map_err(str::to_owned)?;
         let range = copy_selected_range(retained.as_ref())
+            .filter(|range| range.location >= 0 && range.length >= 0)
+            .or_else(|| {
+                text.is_empty().then_some(CFRange { location: 0, length: 0 })
+            })
             .filter(|range| {
                 range.location >= 0
                     && range.length >= 0
@@ -1992,6 +2001,7 @@ impl Drop for DictationTargetWatch {
     }
 }
 struct DictationObserverContext {
+    stop: Arc<AtomicBool>,
     target_bundle: Option<String>,
     original: VoiceEditTarget,
     guard: Arc<super::dictation_guard::CommitGuard>,
@@ -2003,6 +2013,9 @@ unsafe extern "C" fn dictation_target_changed(
     context: *mut c_void,
 ) {
     if let Some(context) = (context as *const DictationObserverContext).as_ref() {
+        if context.stop.load(Ordering::Acquire) {
+            return;
+        }
         let stage = match cfstring_to_rust(notification).as_deref() {
             Some("AXValueChanged") => crate::product_metrics::Stage::TargetValueChanged,
             Some("AXSelectedTextChanged") => crate::product_metrics::Stage::TargetSelectionChanged,
@@ -2046,6 +2059,11 @@ unsafe fn dictation_editable(element: AxUiElementRef) -> bool {
                 return true;
             }
         }
+    }
+    if let Some(focused) = copy_attr(element, b"AXFocused\0") {
+        let is_focused = CFEqual(focused, kCFBooleanTrue) != 0;
+        CFRelease(focused);
+        return is_focused;
     }
     false
 }
@@ -2170,6 +2188,10 @@ fn current_dictation_fingerprint(
         }
         let text = checked_voice_edit_text(current.as_ref()).map_err(str::to_owned)?;
         let range = copy_selected_range(current.as_ref())
+            .filter(|range| range.location >= 0 && range.length >= 0)
+            .or_else(|| {
+                text.is_empty().then_some(CFRange { location: 0, length: 0 })
+            })
             .ok_or_else(|| "voiceEditRangeUnavailable".to_string())?;
         let mut pid = 0;
         if AXUIElementGetPid(current.as_ref(), &mut pid) != AX_ERROR_SUCCESS {
@@ -2177,7 +2199,11 @@ fn current_dictation_fingerprint(
         }
         let after = canonical_focused_element(&target.element)?;
         let stable = CFEqual(after.as_ref() as CFTypeRef, current.as_ref() as CFTypeRef) != 0
-            && copy_selected_range(after.as_ref()) == Some(range);
+            && copy_selected_range(after.as_ref())
+                .filter(|range| range.location >= 0 && range.length >= 0)
+                .or_else(|| {
+                    text.is_empty().then_some(CFRange { location: 0, length: 0 })
+                }) == Some(range);
         if !stable {
             crate::product_metrics::record_target_failure("dictationTargetReadChanged", None);
             return Err("dictationTargetChanged".into());
@@ -2222,6 +2248,7 @@ fn capture_strict_dictation_target_from_original(
             // The boxed context outlives registration and is dropped only after
             // all notifications and the runloop source have been removed.
             let observer_context = Box::new(DictationObserverContext {
+                stop: Arc::clone(&stop),
                 target_bundle: crate::selection::bundle_id_for_target(&selection_target),
                 original: observer_original,
                 guard: Arc::clone(&thread_guard),
@@ -2304,7 +2331,7 @@ fn capture_strict_dictation_target_from_original(
             CFRelease(observer as CFTypeRef);
         })
         .map_err(|_| "dictationTargetUnavailable".to_string())?;
-    match ready_rx.recv_timeout(Duration::from_millis(20)) {
+    match ready_rx.recv_timeout(Duration::from_secs(1)) {
         Ok(true) => {}
         Ok(false) => return Err("dictationTargetUnobservable".into()),
         Err(_) => return Err("dictationTargetObserverTimeout".into()),
@@ -2349,7 +2376,14 @@ pub(crate) fn apply_strict_dictation_target(
     let still_current = || {
         current_dictation_fingerprint(&target.original)
             .ok()
-            .is_some_and(|(current, same)| target.guard.validate(&current, same, true).is_ok())
+            .is_some_and(|(current, same)| {
+                if target.guard.validate(&current, same, true).is_err() {
+                    return false;
+                }
+                // Ignore AX notifications caused by our own imminent paste.
+                target.watch.stop.store(true, Ordering::Release);
+                true
+            })
     };
     let result = insert(&still_current);
     target.watch.stop.store(true, Ordering::Release);
@@ -2410,7 +2444,7 @@ pub(crate) fn insert_with_delivery_check(
     should_observe: impl Fn() -> bool,
     insert: impl FnOnce() -> Result<crate::types::InsertStatus, String>,
 ) -> Result<crate::types::InsertStatus, String> {
-    if !should_observe() {
+    if target.is_terminal() || !should_observe() {
         return insert();
     }
     // Reuse the original, privacy-gated control. A renderer may report its

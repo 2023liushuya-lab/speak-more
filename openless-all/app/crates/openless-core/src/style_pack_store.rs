@@ -971,9 +971,12 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
                 local.version = builtin.version;
                 changed = true;
             }
-            // A version is not evidence that text is untouched. Existing nonempty
-            // Prompts belong to the user; only an explicit restore may replace them.
-            if local.prompt.trim().is_empty() {
+            // Only migrate the exact previous product default. A pack version
+            // cannot distinguish that default from a user's own wording.
+            let uses_previous_default = local.id
+                == crate::style_packs::BUILTIN_STYLE_PACK_STRUCTURED_ID
+                && local.prompt == include_str!("prompts/voice_default_legacy.md");
+            if local.prompt.trim().is_empty() || uses_previous_default {
                 local.prompt = builtin.prompt;
                 local.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 changed = true;

@@ -840,6 +840,7 @@ mod relevant_hotword_tests {
             "- Claude Code\n- DeepSeek\n- SenseVoice"
         );
         assert_eq!(request_block("Deep sig负责整理", &words), "- DeepSeek");
+        assert_eq!(request_block("Deep S", &words), "- DeepSeek");
         assert_eq!(request_block("KO VO HS", &words), "");
         assert_eq!(
             request_block(

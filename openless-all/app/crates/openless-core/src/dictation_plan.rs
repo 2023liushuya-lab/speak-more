@@ -46,6 +46,7 @@ enum Layout {
 struct Plan {
     layout: Layout,
     items: Vec<Item>,
+    #[serde(default)]
     edits: Vec<Edit>,
 }
 
@@ -53,6 +54,7 @@ struct Plan {
 #[serde(deny_unknown_fields)]
 struct Item {
     id: usize,
+    #[serde(default)]
     topic: String,
     text: String,
 }
@@ -76,17 +78,30 @@ fn render_plan(response: &str, transcript: Option<&str>) -> Result<String, &'sta
     }
     let trimmed = response.trim();
     let json = trimmed
-        .strip_prefix("```json\n")
+        .strip_prefix("```")
+        .and_then(|text| {
+            let text = text.strip_prefix("json").unwrap_or(text);
+            text.strip_prefix("\r\n")
+                .or_else(|| text.strip_prefix('\n'))
+        })
         .and_then(|text| text.strip_suffix("```"))
         .unwrap_or(trimmed);
-    let plan: Plan = serde_json::from_str(json).map_err(|_| INVALID)?;
+    let mut plan: Plan = serde_json::from_str(json).map_err(|_| INVALID)?;
     if plan.items.is_empty() || plan.items.len() > 256 || plan.edits.len() > 512 {
         return Err(INVALID);
     }
-    for (index, item) in plan.items.iter().enumerate() {
-        if item.id != index + 1 || item.topic.len() > 512 || item.topic.contains(['\n', '\r']) {
+    let mut previous_id = None;
+    for (index, item) in plan.items.iter_mut().enumerate() {
+        let valid_id = if plan.edits.is_empty() {
+            previous_id.is_none_or(|previous| item.id > previous)
+        } else {
+            item.id == index + 1
+        };
+        if !valid_id || item.topic.len() > 512 {
             return Err(INVALID);
         }
+        previous_id = Some(item.id);
+        item.topic = item.topic.replace(['\n', '\r'], " ");
         validate_text(&item.text)?;
     }
     let mut current: Vec<Option<String>> = plan
@@ -278,6 +293,42 @@ mod tests {
     fn restore_uses_original_text_and_quotes_are_ordinary_content() {
         let plan = r#"{"layout":"paragraphs","items":[{"id":1,"topic":"","text":"quote: remove the second item"}],"edits":[{"op":"replace","id":1,"text":"temporary"},{"op":"remove","id":1},{"op":"restore","id":1}]}"#;
         assert_eq!(render(plan).unwrap(), "quote: remove the second item");
+    }
+
+    #[test]
+    fn omitted_metadata_and_sparse_increasing_ids_are_accepted_without_edits() {
+        let plan =
+            r#"{"layout":"steps","items":[{"id":3,"text":"first"},{"id":9,"text":"second"}]}"#;
+        assert_eq!(render(plan).unwrap(), "1. first\n2. second");
+        assert_eq!(render(&plan.replace("9", "2")), Err(INVALID));
+        assert_eq!(render(&plan.replace("9", "3")), Err(INVALID));
+        let with_edit = plan.replace("}]}", "}],\"edits\":[{\"op\":\"remove\",\"id\":3}]}");
+        assert_eq!(render(&with_edit), Err(INVALID));
+    }
+
+    #[test]
+    fn json_and_plain_fences_accept_lf_and_crlf() {
+        let plan = r#"{"layout":"paragraphs","items":[{"id":1,"text":"fixture"}]}"#;
+        for language in ["json", ""] {
+            for newline in ["\n", "\r\n"] {
+                assert_eq!(
+                    render(&format!("```{language}{newline}{plan}{newline}```")).unwrap(),
+                    "fixture"
+                );
+            }
+        }
+        assert!(render(&format!("```javascript\n{plan}\n```")).is_err());
+    }
+
+    #[test]
+    fn multiline_topics_are_flattened_before_grouping() {
+        let plan = r#"{"layout":"bullets","items":[{"id":1,"topic":"a\nb\rc","text":"first"},{"id":2,"topic":"other","text":"second"},{"id":3,"topic":"a b c","text":"third"}]}"#;
+        assert_eq!(
+            render(plan).unwrap(),
+            "a b c：\n- first\n- third\n\nother：\n- second"
+        );
+        let too_long = plan.replace("a\\nb\\rc", &"x".repeat(513));
+        assert_eq!(render(&too_long), Err(INVALID));
     }
 
     #[test]

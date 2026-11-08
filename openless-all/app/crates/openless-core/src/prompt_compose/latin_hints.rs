@@ -68,7 +68,18 @@ pub(super) fn matches(word: &str, candidates: &[Vec<u8>], remaining: &mut usize)
         return true;
     }
     candidates.iter().any(|token| {
-        // Do not guess short acronyms or invent names from missing syllables.
+        // Recall a bounded trailing-syllable truncation, including split ASR words.
+        if canonical.len() >= 7
+            && token.len() >= 5
+            && canonical.len() >= token.len()
+            && canonical.len() - token.len() <= 3
+            && canonical.starts_with(token)
+            && *remaining > 0
+        {
+            *remaining -= 1;
+            return true;
+        }
+        // Do not guess short acronyms with edit-distance matching.
         if canonical.len().min(token.len()) < 7
             || canonical.len().max(token.len()) < 8
             || canonical[..2] != token[..2]
@@ -104,4 +115,25 @@ fn within_distance(a: &[u8], b: &[u8], limit: usize) -> bool {
         previous = current;
     }
     previous[b.len()] <= limit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trailing_truncation_is_bounded_and_consumes_budget() {
+        let mut remaining = 1;
+        assert!(matches("DeepSeek", &windows("Deep S"), &mut remaining));
+        assert_eq!(remaining, 0);
+        assert!(!matches("DeepSeek", &windows("Deep S"), &mut remaining));
+        for (word, input) in [
+            ("DeepSeek", "Deep"),
+            ("DeepSeeks", "Deep S"),
+            ("Codex", "Codexx"),
+            ("DeepSeek", "deepsx"),
+        ] {
+            assert!(!matches(word, &windows(input), &mut 1));
+        }
+    }
 }

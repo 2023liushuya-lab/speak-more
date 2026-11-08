@@ -40,6 +40,24 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
         67_365,
         true,
     );
+    failure_cases::record_target_capture(
+        failure_cases::TargetCaptureStage::StopContext,
+        "dictationCaptureFocusUnavailable",
+        session,
+        Some("com.openai.codex"),
+    );
+    failure_cases::record_target_capture(
+        failure_cases::TargetCaptureStage::Commit,
+        "dictationTargetNotEditable",
+        session,
+        Some("com.liushuya.voiceinput.dev"),
+    );
+    failure_cases::record(
+        failure_cases::Phase::Activation,
+        "mainWindowActivationRequested",
+        Some(session),
+        Some("com.liushuya.voiceinput.dev"),
+    );
     let path = directory.path().join("failure-cases.jsonl");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
@@ -48,7 +66,7 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        if events.len() == 4 {
+        if events.len() == 7 {
             assert_eq!(events[0]["reason"], "provider_failure");
             assert_eq!(events[0]["session_id"], session.to_string());
             assert_eq!(events[1]["native_error"], -25207);
@@ -63,6 +81,17 @@ fn production_queue_writes_a_redacted_case_without_a_diagnostics_switch() {
             assert_eq!(events[3]["failure_stage"], "inserting");
             assert_eq!(events[3]["session_id"], session.to_string());
             assert_eq!(events[3]["target_app"], "unknown");
+            assert_eq!(events[4]["target_capture_stage"], "stop_context");
+            assert_eq!(events[4]["target_app"], "codex");
+            assert_eq!(events[5]["phase"], "capture");
+            assert_eq!(events[5]["target_capture_stage"], "commit");
+            assert_eq!(events[5]["target_app"], "speak_more");
+            assert_eq!(events[5]["reason"], "target_not_editable");
+            assert_eq!(events[5]["session_id"], session.to_string());
+            assert_eq!(events[6]["phase"], "activation");
+            assert_eq!(events[6]["reason"], "main_window_activation_requested");
+            assert_eq!(events[6]["session_id"], session.to_string());
+            assert!(!text.contains("com.liushuya.voiceinput.dev"));
             break;
         }
         assert!(

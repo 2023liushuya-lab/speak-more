@@ -795,6 +795,31 @@ fn startup_preserves_existing_nonempty_prompt_even_with_old_builtin_version() {
     );
 }
 #[test]
+fn startup_updates_only_the_untouched_legacy_default_prompt() {
+    let root = TestDir::new("upgrade-product-prompt");
+    let path = root.path().join("style-packs.json");
+    let mut packs = builtin_style_packs();
+    let structured = packs
+        .iter_mut()
+        .find(|p| p.id == "builtin.structured")
+        .unwrap();
+    structured.prompt = include_str!("prompts/voice_default_legacy.md").into();
+    let legacy_prompt = structured.prompt.clone();
+    structured.name = "我的整理".into();
+    structured.enabled = false;
+    super::write_packs(&path, &packs).unwrap();
+
+    for _ in 0..2 {
+        let store = StylePackStore::at_path(path.clone()).unwrap();
+        let saved = store.get("builtin.structured").unwrap();
+        assert_ne!(saved.prompt, legacy_prompt);
+        assert_eq!(saved.prompt, include_str!("prompts/voice_default.md"));
+        assert_eq!(saved.name, "我的整理");
+        assert!(!saved.enabled);
+    }
+}
+
+#[test]
 fn fresh_store_uses_exact_product_default_prompt() {
     let root = TestDir::new("fresh-product-prompt");
     let store = StylePackStore::at_data_dir(root.path()).unwrap();

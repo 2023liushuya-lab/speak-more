@@ -10,6 +10,13 @@ pub(crate) enum DictationTarget {
 }
 
 impl DictationTarget {
+    pub(crate) fn is_terminal(&self) -> bool {
+        match self {
+            Self::Strict(_) => false,
+            Self::Focus(target) => target.anchor.terminal,
+        }
+    }
+
     /// The stopped control's already captured baseline only. Never query current focus here.
     pub(crate) fn captured_cursor_window(
         &self,
@@ -198,7 +205,10 @@ pub(crate) fn capture_dictation_target_at_stop(
                 canonical_focused_element(&anchor.element)?;
                 let text =
                     checked_voice_edit_text(anchor.element.as_ref()).map_err(str::to_owned)?;
-                let range = anchor.range.ok_or("voiceEditRangeUnavailable")?;
+                let range = anchor.range
+                    .filter(|range| range.location >= 0 && range.length >= 0)
+                    .or_else(|| text.is_empty().then_some(CFRange { location: 0, length: 0 }))
+                    .ok_or("voiceEditRangeUnavailable")?;
                 if range.location < 0
                     || range.length < 0
                     || (range.location as usize)
