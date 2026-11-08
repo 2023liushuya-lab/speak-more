@@ -774,6 +774,54 @@ mod literal_placeholder_tests {
 mod relevant_hotword_tests {
     use super::*;
 
+    #[test]
+    fn mixed_speech_confusions_recall_only_dictionary_candidates() {
+        let words = [
+            "GitHub",
+            "Typeless",
+            "Tauri",
+            "Codex",
+            "Claude Code",
+            "DeepSeek",
+            "WebSocket",
+            "useEffect",
+            "worktree",
+            "macOS",
+        ]
+        .map(str::to_owned);
+        // Synthetic regressions from the supplied confusion pairs. These are
+        // not claimed to be the missing S08/M01..M05 WAV transcriptions.
+        for (raw, expected) in [
+            (
+                "用 gtop 提交，choless 输入，tory 打包",
+                vec!["GitHub", "Typeless", "Tauri"],
+            ),
+            ("用 codeux 和 cloud code 检查", vec!["Codex", "Claude Code"]),
+            ("deepse the 请求", vec!["DeepSeek"]),
+            ("weve socket time", vec!["WebSocket"]),
+            ("use effect 和 work tree", vec!["useEffect", "worktree"]),
+            (
+                "m OS 上用 type less 和 git hub",
+                vec!["macOS", "Typeless", "GitHub"],
+            ),
+            ("deep s 和 codeux", vec!["DeepSeek", "Codex"]),
+        ] {
+            let selected = select_relevant_hotwords(raw, &words);
+            for word in expected {
+                assert!(
+                    selected.iter().any(|candidate| candidate == word),
+                    "{raw}: missing {word}, got {selected:?}"
+                );
+            }
+        }
+        assert!(select_relevant_hotwords("今天天气很好", &words).is_empty());
+        assert!(select_relevant_hotwords("gtop tory", &[]).is_empty());
+        assert_eq!(
+            select_relevant_hotwords("这个react hooks的问题，先开一个work tree修复。", &words),
+            vec!["worktree"]
+        );
+    }
+
     fn request_block(raw: &str, words: &[String]) -> String {
         let (system, _) = compose_polish_prompts(
             raw,

@@ -38,7 +38,7 @@ pub(super) fn windows(raw: &str) -> Vec<Vec<u8>> {
                 .filter(|byte| byte.is_ascii_alphabetic())
                 .map(|byte| byte.to_ascii_lowercase())
                 .collect();
-            if (4..=MAX_BYTES).contains(&token.len()) && seen.insert(token.clone()) {
+            if (3..=MAX_BYTES).contains(&token.len()) && seen.insert(token.clone()) {
                 candidates.push(token);
                 if candidates.len() == MAX_CANDIDATES {
                     return candidates;
@@ -68,6 +68,20 @@ pub(super) fn matches(word: &str, candidates: &[Vec<u8>], remaining: &mut usize)
         return true;
     }
     candidates.iter().any(|token| {
+        // Narrow ASR confusions, activated only by an existing dictionary entry.
+        // Avoid broad phonetic guessing (and plural/prefix expansion of short words).
+        let aliases: &[&[u8]] = match canonical.as_slice() {
+            b"github" => &[b"gtop"],
+            b"typeless" => &[b"choless"],
+            b"tauri" => &[b"tory"],
+            b"macos" => &[b"mos"],
+            b"websocket" => &[b"wevesocket"],
+            _ => &[],
+        };
+        if aliases.contains(&token.as_slice()) && *remaining > 0 {
+            *remaining -= 1;
+            return true;
+        }
         // Recall a bounded trailing-syllable truncation, including split ASR words.
         if canonical.len() >= 7
             && token.len() >= 5
@@ -79,7 +93,21 @@ pub(super) fn matches(word: &str, candidates: &[Vec<u8>], remaining: &mut usize)
             *remaining -= 1;
             return true;
         }
-        // Do not guess short acronyms with edit-distance matching.
+        // Short technical names need a strong anchor and at most two edits.
+        // Never recall a word just because ASR appended a plural/name suffix.
+        if (5..=7).contains(&canonical.len())
+            && token.len() >= 5
+            && !token.starts_with(&canonical)
+            && ((canonical.first() == token.first() && canonical.last() == token.last())
+                || (canonical.len() >= 6
+                    && (canonical[..3] == token[..3]
+                        || canonical[canonical.len() - 3..] == token[token.len() - 3..])))
+            && *remaining > 0
+        {
+            *remaining -= 1;
+            return within_distance(&canonical, token, 2);
+        }
+        // Keep the established conservative rule for longer words and acronyms.
         if canonical.len().min(token.len()) < 7
             || canonical.len().max(token.len()) < 8
             || canonical[..2] != token[..2]
@@ -120,6 +148,41 @@ fn within_distance(a: &[u8], b: &[u8], limit: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchored_short_names_and_explicit_phonetic_aliases() {
+        for (word, input) in [
+            ("GitHub", "gtop"),
+            ("GitHub", "git hub"),
+            ("Typeless", "choless"),
+            ("Typeless", "type less"),
+            ("Tauri", "tory"),
+            ("Codex", "codeux"),
+            ("Claude Code", "cloud code"),
+            ("DeepSeek", "deepse the"),
+            ("DeepSeek", "deep s"),
+            ("WebSocket", "weve socket"),
+            ("useEffect", "use effect"),
+            ("worktree", "work tree"),
+            ("macOS", "m OS"),
+            ("token", "tooken"),
+            ("merge", "merdge"),
+        ] {
+            assert!(matches(word, &windows(input), &mut 512), "{word}: {input}");
+        }
+        for (word, input) in [
+            ("React", "Reacts"),
+            ("GitHub", "GitHubber"),
+            ("Tauri", "story"),
+            ("Codex", "codes"),
+            ("GitHub", "gtop@example.com"),
+            ("macOS", "/tmp/m OS"),
+            ("API", "ATI"),
+            ("Typeless", "hopeless"),
+        ] {
+            assert!(!matches(word, &windows(input), &mut 512), "{word}: {input}");
+        }
+    }
 
     #[test]
     fn trailing_truncation_is_bounded_and_consumes_budget() {

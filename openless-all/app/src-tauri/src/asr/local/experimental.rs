@@ -8,10 +8,10 @@ use openless_core::{
     AudioConsumer, BackendError, BackendErrorCode, DictationContext, SessionId, TextStreamSink,
     TranscriptOutput, TranscriptionEngine, TranscriptionSession,
 };
-#[path = "experimental/compute_policy.rs"]
-mod compute_policy;
 #[path = "experimental/chunked_capture.rs"]
 mod chunked_capture;
+#[path = "experimental/compute_policy.rs"]
+mod compute_policy;
 
 use std::path::PathBuf;
 use std::sync::{
@@ -50,6 +50,10 @@ pub struct ExperimentalNativeRuntime {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     textstream: textstream::Runtime,
 }
+fn sensevoice_threads() -> i32 {
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)) as i32
+}
+
 fn index(model: Model) -> usize {
     match model {
         Model::SenseVoice => 0,
@@ -115,16 +119,19 @@ impl ExperimentalNativeRuntime {
             let timeout = if model == Model::SenseVoice {
                 std::time::Duration::from_secs(180)
             } else {
-                openless_core::provider_rules::experimental_transcribe_timeout(pcm.len() as u64 / 32)
+                openless_core::provider_rules::experimental_transcribe_timeout(
+                    pcm.len() as u64 / 32,
+                )
             };
             let task = tokio::task::spawn_blocking(move || {
-                let _background = compute_policy::BackgroundScope::enter();
+                let paced = compute_policy::needs_pacing(model == Model::SenseVoice, pcm.len() / 2);
+                let _background = paced.then(compute_policy::BackgroundScope::enter);
                 // A preceding recording may still be draining a native chunk.
                 // Serialize off the UI/audio threads instead of dropping the
                 // next recording with a transient Busy error.
                 let _work = work.lock().map_err(failure)?;
-                let budget = compute_policy::Budget::capture();
-                let pacer = compute_policy::Pacer::new(budget);
+                let budget = paced.then(compute_policy::Budget::capture);
+                let pacer = budget.map(compute_policy::Pacer::new);
                 let mut guard = loaded.lock().map_err(failure)?;
                 let ready = guard
                     .as_mut()
@@ -162,26 +169,52 @@ impl ExperimentalNativeRuntime {
                             let stream = recognizer.create_stream();
                             stream.accept_waveform(16_000, chunk);
                             let decode_started = std::time::Instant::now();
-                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrDecodeStarted, None, None, None);
+                            crate::product_metrics::record(
+                                crate::product_metrics::Stage::LocalAsrDecodeStarted,
+                                None,
+                                None,
+                                None,
+                            );
                             recognizer.decode(&stream);
-                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrDecoded, None, None, None);
+                            crate::product_metrics::record(
+                                crate::product_metrics::Stage::LocalAsrDecoded,
+                                None,
+                                None,
+                                None,
+                            );
                             log::info!("[experimental-asr] model=sensevoice stage=decode audio_ms={} elapsed_ms={}", chunk.len() / 16, decode_started.elapsed().as_millis());
                             let text = stream
                                 .get_result()
                                 .ok_or_else(|| failure("SenseVoice returned no result"))?
                                 .text;
                             parts.push(text);
-                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrPacingStarted, None, None, None);
-                            if !pacer.checkpoint(|| check().is_err()) {
-                                check()?;
+                            if let Some(pacer) = &pacer {
+                                crate::product_metrics::record(
+                                    crate::product_metrics::Stage::LocalAsrPacingStarted,
+                                    None,
+                                    None,
+                                    None,
+                                );
+                                if !pacer.checkpoint(|| check().is_err()) {
+                                    check()?;
+                                }
+                                crate::product_metrics::record(
+                                    crate::product_metrics::Stage::LocalAsrPacingFinished,
+                                    None,
+                                    None,
+                                    None,
+                                );
                             }
-                            crate::product_metrics::record(crate::product_metrics::Stage::LocalAsrPacingFinished, None, None, None);
                         }
                         openless_core::asr::whisper::join_transcript_chunks(&parts)
                     }
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
                     Engine::Gemma(handle) => {
-                        let result = handle.transcribe(&samples, budget, &|| check().is_err());
+                        let result = handle.transcribe(
+                            &samples,
+                            budget.expect("Gemma uses a compute budget"),
+                            &|| check().is_err(),
+                        );
                         check()?;
                         result?
                     }
@@ -227,7 +260,11 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
         let _ = directory;
         true
     }
-    fn check_initialization(&self, model: Model, directory: PathBuf) -> BoxFuture<'static, Result<bool, BackendError>> {
+    fn check_initialization(
+        &self,
+        model: Model,
+        directory: PathBuf,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
         if model == Model::SenseVoice {
             let prepare = self.prepare(model, directory);
             return Box::pin(async move { prepare.await.map(|()| true) });
@@ -250,19 +287,25 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 return Err(failure(reason));
             }
             tokio::task::spawn_blocking(move || {
-                let _background = compute_policy::BackgroundScope::enter();
+                let _background =
+                    (model != Model::SenseVoice).then(compute_policy::BackgroundScope::enter);
                 // A preceding recording may still be draining a native chunk.
                 // Serialize off the UI/audio threads instead of dropping the
                 // next recording with a transient Busy error.
                 let _work = work.lock().map_err(failure)?;
-                let budget = compute_policy::Budget::capture();
+                let budget = (model != Model::SenseVoice).then(compute_policy::Budget::capture);
+                let cpu_threads = if model == Model::SenseVoice {
+                    sensevoice_threads()
+                } else {
+                    budget.expect("non-SenseVoice compute budget").threads
+                };
                 let mut slot = loaded.lock().map_err(failure)?;
                 if generation.load(Ordering::Acquire) != expected {
                     return Err(failure("Experimental model was disabled while loading"));
                 }
                 if slot.as_ref().is_some_and(|v| {
                     v.directory == directory
-                        && (model != Model::SenseVoice || v.cpu_threads <= budget.threads)
+                        && (model != Model::SenseVoice || v.cpu_threads == cpu_threads)
                 }) {
                     return Ok(());
                 }
@@ -275,9 +318,8 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     Model::SenseVoice => {
                         let mut config = sherpa_onnx::OfflineRecognizerConfig::default();
-                        // One CPU thread avoids a persistent ONNX worker pool and
-                        // keeps the cached model valid as the idle budget fluctuates.
-                        config.model_config.num_threads = 1;
+                        // Fixed interactive pool: independent of fluctuating idle telemetry.
+                        config.model_config.num_threads = cpu_threads;
                         config.model_config.provider = Some("cpu".into());
                         config.model_config.tokens =
                             Some(directory.join("tokens.txt").to_string_lossy().into());
@@ -295,11 +337,11 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                         )
                     }
                     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                    Model::EmbeddingGemma => {
-                        Engine::Gemma(gemma::Handle::load(&directory, budget, &|| {
-                            generation.load(Ordering::Acquire) != expected
-                        })?)
-                    }
+                    Model::EmbeddingGemma => Engine::Gemma(gemma::Handle::load(
+                        &directory,
+                        budget.expect("Gemma uses a compute budget"),
+                        &|| generation.load(Ordering::Acquire) != expected,
+                    )?),
                     #[allow(unreachable_patterns)]
                     _ => return Err(failure("Unsupported experimental runtime")),
                 };
@@ -312,11 +354,7 @@ impl ExperimentalAsrRuntime for ExperimentalNativeRuntime {
                 );
                 *slot = Some(Loaded {
                     directory,
-                    cpu_threads: if model == Model::SenseVoice {
-                        1
-                    } else {
-                        budget.threads
-                    },
+                    cpu_threads,
                     engine,
                 });
                 Ok(())
@@ -375,19 +413,24 @@ impl TranscriptionEngine for ExperimentalTranscriptionEngine {
                 let decode_models = models.clone();
                 let decode_directory = directory.clone();
                 let decode_cancelled = cancelled.clone();
-                Some(chunked_capture::Capture::new(Arc::new(move |pcm| {
-                    let runtime = decode_runtime.clone();
-                    let models = decode_models.clone();
-                    let directory = decode_directory.clone();
-                    let cancelled = decode_cancelled.clone();
-                    Box::pin(async move {
-                        models.check_lease(model, generation)?;
-                        let text = runtime.transcribe(model, directory, pcm, cancelled).await?;
-                        models.check_lease(model, generation)?;
-                        Ok(text)
-                    })
-                }), cancelled.clone()))
-            } else { None };
+                Some(chunked_capture::Capture::new(
+                    Arc::new(move |pcm| {
+                        let runtime = decode_runtime.clone();
+                        let models = decode_models.clone();
+                        let directory = decode_directory.clone();
+                        let cancelled = decode_cancelled.clone();
+                        Box::pin(async move {
+                            models.check_lease(model, generation)?;
+                            let text = runtime.transcribe(model, directory, pcm, cancelled).await?;
+                            models.check_lease(model, generation)?;
+                            Ok(text)
+                        })
+                    }),
+                    cancelled.clone(),
+                ))
+            } else {
+                None
+            };
             Ok(Arc::new(ExperimentalSession {
                 chunked,
                 model,
@@ -464,7 +507,10 @@ impl TranscriptionSession for ExperimentalSession {
                 let output = finish.await?;
                 models.check_lease(model, generation)?;
                 if cancelled.load(Ordering::Acquire) {
-                    return Err(BackendError::new(BackendErrorCode::Cancelled, "Transcription cancelled"));
+                    return Err(BackendError::new(
+                        BackendErrorCode::Cancelled,
+                        "Transcription cancelled",
+                    ));
                 }
                 return Ok(output);
             }
@@ -490,7 +536,9 @@ impl TranscriptionSession for ExperimentalSession {
     }
     fn cancel(&self) -> BoxFuture<'static, Result<(), BackendError>> {
         self.cancelled.store(true, Ordering::Release);
-        if let Some(capture) = &self.chunked { capture.cancel(); }
+        if let Some(capture) = &self.chunked {
+            capture.cancel();
+        }
         self.pcm.lock().unwrap().clear();
         Box::pin(async { Ok(()) })
     }
@@ -499,6 +547,97 @@ impl TranscriptionSession for ExperimentalSession {
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 mod tests {
     use super::*;
+    /// Only reads explicitly supplied, synthetic benchmark fixtures, never app history.
+    #[tokio::test]
+    #[ignore = "requires explicit fixture/model/output directories; no user data or downloads"]
+    async fn controlled_mixed_benchmark() {
+        let directory = PathBuf::from(
+            std::env::var_os("OPENLESS_SENSEVOICE_MODEL_DIR").expect("model directory"),
+        );
+        let fixtures =
+            PathBuf::from(std::env::var_os("OPENLESS_MIXED_FIXTURES").expect("fixture directory"));
+        let output = PathBuf::from(std::env::var_os("OPENLESS_MIXED_OUTPUT").expect("output file"));
+        let runtime = ExperimentalNativeRuntime::new();
+        runtime
+            .prepare(Model::SenseVoice, directory.clone())
+            .await
+            .unwrap();
+        let words = [
+            "GitHub",
+            "Typeless",
+            "Tauri",
+            "Codex",
+            "Claude Code",
+            "DeepSeek",
+            "WebSocket",
+            "useEffect",
+            "worktree",
+            "macOS",
+        ]
+        .map(str::to_owned);
+        let cpu_threads = runtime.loaded[index(Model::SenseVoice)]
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .cpu_threads;
+        let mut rows = Vec::new();
+        for id in ["S04", "S08", "M01", "M02", "M03", "M04", "M05"] {
+            let path = fixtures.join(format!("{id}.wav"));
+            if !path.exists() {
+                rows.push(serde_json::json!({"id": id, "status": "missing_fixture"}));
+                continue;
+            }
+            let wav = std::fs::read(path).unwrap();
+            let samples = super::super::test_run::decode_wav_16k_mono(&wav).unwrap();
+            let pcm: Vec<u8> = samples
+                .iter()
+                .flat_map(|s| ((s * 32768.0).clamp(-32768.0, 32767.0) as i16).to_le_bytes())
+                .collect();
+            let mut times = Vec::new();
+            let mut text = String::new();
+            let mut warm_prepare_ms = Vec::new();
+            for _ in 0..4 {
+                let start = std::time::Instant::now();
+                runtime
+                    .prepare(Model::SenseVoice, directory.clone())
+                    .await
+                    .unwrap();
+                warm_prepare_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+                let start = std::time::Instant::now();
+                text = runtime
+                    .transcribe(
+                        Model::SenseVoice,
+                        directory.clone(),
+                        pcm.clone(),
+                        Arc::new(AtomicBool::new(false)),
+                    )
+                    .await
+                    .unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            let (system, user) = openless_core::compose_polish_prompts(
+                &text,
+                openless_core::PolishMode::Structured,
+                &words,
+                include_str!("../../../../crates/openless-core/src/prompts/voice_default.md"),
+                &[],
+                openless_core::shared_types::ChineseScriptPreference::Auto,
+                openless_core::shared_types::OutputLanguagePreference::Auto,
+                None,
+                None,
+                false,
+            );
+            let recalled: Vec<_> = words
+                .iter()
+                .filter(|word| system.lines().any(|line| line == format!("- {word}")))
+                .cloned()
+                .collect();
+            rows.push(serde_json::json!({"id": id, "cpu_threads": cpu_threads, "recalled_hotwords": recalled, "status": "measured", "audio_ms": samples.len() / 16, "asr_text": text, "transcribe_ms": times, "warm_prepare_ms": warm_prepare_ms, "system": system, "user": user}));
+        }
+        std::fs::write(output, serde_json::to_vec_pretty(&rows).unwrap()).unwrap();
+        runtime.release(Model::SenseVoice).await.unwrap();
+    }
     async fn smoke(model: Model, variable: &str) {
         let directory = PathBuf::from(
             std::env::var_os(variable)
