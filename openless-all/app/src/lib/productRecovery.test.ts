@@ -24,6 +24,20 @@ assert.equal(historyRecoveryAction({ ...failed, insertStatus: 'inserted' }, reco
 assert.equal(historyRecoveryAction(failed, undefined, 0, 0), null);
 
 const insertion = { ...recovery, kind: 'insertion' };
+const polishing = { ...recovery, kind: 'polishing' };
+const polishFailed = { ...failed, errorCode: 'polishFailed', finalText: 'synthetic raw' };
+assert.equal(historyRecoveryAction(polishFailed, polishing, 0, 0)?.label, '重试整理');
+assert.equal(
+  historyRecoveryAction({ ...polishFailed, finalText: '' }, polishing, 0, 0)?.label,
+  '重试整理',
+  'Core has retained the raw transcript even if the displayed final text is empty',
+);
+assert.match(
+  historyRecoveryAction(polishFailed, { ...polishing, requiresConfirmation: true }, 0, 0)
+    ?.confirmation ?? '',
+  /确认/,
+  'polishing followed by insertion must retain uncertain-delivery confirmation',
+);
 const insertFailed = { ...failed, errorCode: 'insertFailed', finalText: 'synthetic text' };
 assert.equal(historyRecoveryAction(insertFailed, insertion, 0, 0)?.label, '重试回填');
 assert.equal(historyRecoveryAction(insertFailed, insertion, 0, 0)?.confirmation, null);

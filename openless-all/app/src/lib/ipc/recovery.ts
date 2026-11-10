@@ -1,6 +1,6 @@
 import { invokeOrMock } from './shared';
 
-export type RecoveryKind = 'transcription' | 'insertion';
+export type RecoveryKind = 'transcription' | 'polishing' | 'insertion';
 
 /** Recovery eligibility only: no transcript, recorded audio or previous target. */
 export interface RecoveryAvailability {

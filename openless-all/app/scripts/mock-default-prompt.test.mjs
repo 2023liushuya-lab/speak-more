@@ -7,6 +7,15 @@ const exact = readFileSync(
   'utf8',
 );
 assert.equal(
+  readFileSync(new URL('../crates/openless-core/src/prompts/voice_default.md', import.meta.url), 'utf8'),
+  exact,
+  'native and browser defaults must remain byte-for-byte identical',
+);
+assert.ok(exact.includes('仅在语境完全无法判断时保留原词'));
+for (const correction of ['`work tree`→`worktree`', '`use effect`→`useEffect`', '`gtop`→`GitHub`']) {
+  assert.ok(exact.includes(correction), `missing mixed ASR correction: ${correction}`);
+}
+assert.equal(
   mockSettings.styleSystemPrompts.structured,
   exact,
   'browser stored default must match the exact PRD asset',

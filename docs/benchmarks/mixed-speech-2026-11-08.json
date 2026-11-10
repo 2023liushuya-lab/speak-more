@@ -1,0 +1,132 @@
+{
+  "baseline_commit": "d1a150b07620692f1cbf953f6ad5cb1a6b66c9f0",
+  "fixture_sha256": "e2be0dab567c9e0d190363dc3ba995798ba252379b6817e59d25c55d3721530c",
+  "warmup_runs": 1,
+  "measured_runs": 3,
+  "measured": [
+    {
+      "phase": "before",
+      "id": "S04",
+      "audio_ms": 4131,
+      "cpu_threads": 1,
+      "asr_text": "这个react hooks的问题，先开一个work tree修复。",
+      "recalled_hotwords": [
+        "worktree"
+      ],
+      "transcribe_ms": [
+        687.935167,
+        658.760792,
+        678.923708,
+        746.658667
+      ],
+      "warm_prepare_ms": [
+        100.999584,
+        112.11462499999999,
+        175.081792,
+        100.163
+      ],
+      "transcribe_median_ms": 678.923708,
+      "warm_prepare_median_ms": 112.11462499999999,
+      "prepare_plus_transcribe_median_ms": 846.821667,
+      "missing": [
+        "S08",
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05"
+      ]
+    },
+    {
+      "phase": "after",
+      "id": "S04",
+      "audio_ms": 4131,
+      "cpu_threads": 4,
+      "asr_text": "这个react hooks的问题，先开一个work tree修复。",
+      "recalled_hotwords": [
+        "worktree"
+      ],
+      "transcribe_ms": [
+        136.375041,
+        133.11025,
+        133.433834,
+        137.987708
+      ],
+      "warm_prepare_ms": [
+        0.016834,
+        0.018042000000000002,
+        0.019208999999999997,
+        0.042375
+      ],
+      "transcribe_median_ms": 133.433834,
+      "warm_prepare_median_ms": 0.019208999999999997,
+      "prepare_plus_transcribe_median_ms": 133.45304299999998,
+      "missing": [
+        "S08",
+        "M01",
+        "M02",
+        "M03",
+        "M04",
+        "M05"
+      ]
+    }
+  ],
+  "polish": {
+    "before": {
+      "id": "S04",
+      "model": "gpt-6.1-sol",
+      "harness": "codex exec with composed system/user prompts; not the app provider transport",
+      "exit_code": 0,
+      "elapsed_ms": 29658.866958,
+      "final_text": "这个 React Hooks 的问题，先开一个 worktree 修复。",
+      "input_asr_text": "这个react hooks的问题，先开一个work tree修复。",
+      "composed_prompt_sha256": "deb72c3a2fc66d9d246770788c12a74db0c094895be703a58de0369c49dbde78"
+    },
+    "after": {
+      "id": "S04",
+      "model": "gpt-6.1-sol",
+      "harness": "codex exec with composed system/user prompts; not the app provider transport",
+      "exit_code": 0,
+      "elapsed_ms": 21120.614917000003,
+      "final_text": "这个 React Hooks 的问题，先开一个 worktree 修复。",
+      "input_asr_text": "这个react hooks的问题，先开一个work tree修复。",
+      "composed_prompt_sha256": "dc804b3013584fcaa6e26bd8356179ca2d006566bbe90b176f255e4fd9df2e05"
+    }
+  },
+  "tests": {
+    "core-tests": {
+      "passed": 1833,
+      "ignored": 9,
+      "suites": 28
+    },
+    "backend-tests": {
+      "passed": 40,
+      "ignored": 0,
+      "suites": 3
+    }
+  },
+  "installation": {
+    "installed": "/Applications/Speak More.app",
+    "backup": "/tmp/speak-more-controlled-benchmark/installed-previous.app",
+    "identity": "574942ADB0C86DB10B317061FAF5B56827BC6A81",
+    "requirements": [
+      "identifier \"com.liushuya.voiceinput.dev\" and certificate leaf = H\"574942adb0c86db10b317061faf5b56827bc6a81\"",
+      "identifier \"com.liushuya.voiceinput.dev.capsule\" and certificate leaf = H\"574942adb0c86db10b317061faf5b56827bc6a81\""
+    ],
+    "strictSignatureVerified": true,
+    "compatibility": {
+      "older": "/Applications/Speak More.app",
+      "newer": "/Users/liushuya/Documents/Codex/2026-10-25/nin/speak more/openless-all/app/src-tauri/target/release/bundle/macos/Speak More.app",
+      "identity": "574942ADB0C86DB10B317061FAF5B56827BC6A81",
+      "compatible": true,
+      "runtimePermissionsVerified": false
+    },
+    "previousPids": [
+      65111
+    ],
+    "runningPids": [
+      84410
+    ],
+    "binarySha256": "0f9d19eaa1f913e39ab4f7ee6e1533e63198f8f24d3b9f8bab90db7fef107ddb"
+  }
+}

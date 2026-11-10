@@ -944,7 +944,12 @@ pub fn migrate_style_packs_from_preferences(
             }
         } else {
             let mut pack = builtin;
-            pack.prompt = legacy_prompts.for_mode(pack.base_mode).to_string();
+            let previous = legacy_prompts.for_mode(pack.base_mode);
+            if pack.base_mode != PolishMode::Structured
+                || !is_untouched_legacy_default_voice_prompt(previous)
+            {
+                pack.prompt = previous.to_string();
+            }
             pack.enabled = preferences.enabled_modes.contains(&pack.base_mode);
             let now = chrono::Utc::now().to_rfc3339();
             pack.created_at = Some(now.clone());
@@ -963,6 +968,14 @@ fn write_packs(path: &Path, packs: &[StylePack]) -> Result<(), BackendError> {
     atomic_write(path, &bytes)
 }
 
+fn is_untouched_legacy_default_voice_prompt(prompt: &str) -> bool {
+    [
+        include_str!("prompts/voice_default_legacy.md"),
+        include_str!("prompts/voice_default_d1a150b.md"),
+    ]
+    .contains(&prompt)
+}
+
 fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
     let mut changed = false;
     for builtin in builtin_style_packs() {
@@ -971,9 +984,12 @@ fn reconcile_builtin_packs(packs: &mut Vec<StylePack>) -> bool {
                 local.version = builtin.version;
                 changed = true;
             }
-            // A version is not evidence that text is untouched. Existing nonempty
-            // Prompts belong to the user; only an explicit restore may replace them.
-            if local.prompt.trim().is_empty() {
+            // Only migrate the exact previous product default. A pack version
+            // cannot distinguish that default from a user's own wording.
+            let uses_previous_default = local.id
+                == crate::style_packs::BUILTIN_STYLE_PACK_STRUCTURED_ID
+                && is_untouched_legacy_default_voice_prompt(&local.prompt);
+            if local.prompt.trim().is_empty() || uses_previous_default {
                 local.prompt = builtin.prompt;
                 local.updated_at = Some(chrono::Utc::now().to_rfc3339());
                 changed = true;

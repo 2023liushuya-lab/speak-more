@@ -31,6 +31,7 @@ pub mod credentials;
 pub mod credentials_legacy;
 pub mod dictation_context;
 pub mod dictation_engine;
+pub mod dictation_plan;
 pub mod domains;
 pub mod edit_plan;
 pub mod endpoint_security;

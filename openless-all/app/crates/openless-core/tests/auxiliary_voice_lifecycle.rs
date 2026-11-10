@@ -1257,13 +1257,24 @@ async fn non_inserting_dictation_keeps_gate_while_native_stop_is_in_flight() {
         async move { backend.stop_dictation_session(id).await }
     });
     stopped.acquire().await.unwrap().forget();
-    backend.cancel_dictation(Some(id)).await.unwrap();
+    // Cancellation owns native cleanup and waits for the blocked stop. Poll it
+    // concurrently so this test can release the gate instead of deadlocking.
+    let mut cancelling = Box::pin(backend.cancel_dictation(Some(id)));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), cancelling.as_mut())
+            .await
+            .is_err()
+    );
     let next = SessionId::new();
     let while_stopping = backend.begin_less_computer_capture(next);
     finishing.abort();
     let _ = finishing.await;
     stop_gate.add_permits(1);
     assert_eq!(while_stopping.unwrap_err().code, BackendErrorCode::Busy);
+    tokio::time::timeout(std::time::Duration::from_secs(2), cancelling)
+        .await
+        .unwrap()
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if backend.begin_less_computer_capture(next).is_ok() {

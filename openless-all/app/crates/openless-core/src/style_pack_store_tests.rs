@@ -795,6 +795,36 @@ fn startup_preserves_existing_nonempty_prompt_even_with_old_builtin_version() {
     );
 }
 #[test]
+fn startup_updates_only_the_untouched_legacy_default_prompt() {
+    for legacy in [
+        include_str!("prompts/voice_default_legacy.md"),
+        include_str!("prompts/voice_default_d1a150b.md"),
+    ] {
+        let root = TestDir::new("upgrade-product-prompt");
+        let path = root.path().join("style-packs.json");
+        let mut packs = builtin_style_packs();
+        let structured = packs
+            .iter_mut()
+            .find(|p| p.id == "builtin.structured")
+            .unwrap();
+        structured.prompt = legacy.into();
+        let legacy_prompt = structured.prompt.clone();
+        structured.name = "我的整理".into();
+        structured.enabled = false;
+        super::write_packs(&path, &packs).unwrap();
+
+        for _ in 0..2 {
+            let store = StylePackStore::at_path(path.clone()).unwrap();
+            let saved = store.get("builtin.structured").unwrap();
+            assert_ne!(saved.prompt, legacy_prompt);
+            assert_eq!(saved.prompt, include_str!("prompts/voice_default.md"));
+            assert_eq!(saved.name, "我的整理");
+            assert!(!saved.enabled);
+        }
+    }
+}
+
+#[test]
 fn fresh_store_uses_exact_product_default_prompt() {
     let root = TestDir::new("fresh-product-prompt");
     let store = StylePackStore::at_data_dir(root.path()).unwrap();
@@ -805,4 +835,38 @@ fn fresh_store_uses_exact_product_default_prompt() {
         .find(|p| p.id == "builtin.structured")
         .unwrap();
     assert_eq!(pack.prompt, include_str!("prompts/voice_default.md"));
+}
+
+#[test]
+fn preferences_upgrade_exact_defaults_but_preserve_custom_edits() {
+    for legacy in [
+        include_str!("prompts/voice_default_legacy.md"),
+        include_str!("prompts/voice_default_d1a150b.md"),
+    ] {
+        let mut preferences = UserPreferences::default();
+        preferences.style_system_prompts.structured = legacy.into();
+        let mut packs = Vec::new();
+        super::migrate_style_packs_from_preferences(&mut packs, &preferences);
+        assert_eq!(
+            packs
+                .iter()
+                .find(|p| p.id == "builtin.structured")
+                .unwrap()
+                .prompt,
+            include_str!("prompts/voice_default.md")
+        );
+        let custom = format!("{legacy}\n我的规则");
+        preferences.style_system_prompts.structured = custom.clone();
+        let mut packs = Vec::new();
+        super::migrate_style_packs_from_preferences(&mut packs, &preferences);
+        super::reconcile_builtin_packs(&mut packs);
+        assert_eq!(
+            packs
+                .iter()
+                .find(|p| p.id == "builtin.structured")
+                .unwrap()
+                .prompt,
+            custom
+        );
+    }
 }

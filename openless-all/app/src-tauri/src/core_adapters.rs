@@ -3972,6 +3972,45 @@ impl TauriTextInserter {
             windows_ime: Arc::new(crate::windows_ime_session::WindowsImeSessionController::new()),
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn capture_dictation_target(
+        &self,
+        session_id: SessionId,
+        stage: crate::failure_cases::TargetCaptureStage,
+    ) -> StopTargetCapture {
+        let insertion_target = crate::selection::capture_selection_insertion_target();
+        let bundle = crate::selection::bundle_id_for_target(&insertion_target);
+        stop_target_capture::capture_for_stop(
+            crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
+            || {
+                let target = crate::host_document::capture_dictation_target_at_stop(insertion_target.clone())?;
+                crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, Some(session_id), None, None);
+                let context_target = target.clone();
+                Ok(CapturedTextTarget {
+                    inserter: Arc::new(Self {
+                        insertion_target: Some(insertion_target.clone()),
+                        macos_target: Some(target),
+                        macos_capture_error: None,
+                        macos_captured_at_stop: true,
+                        ..self.clone()
+                    }),
+                    host_context: Arc::new(stop_target_capture::BoundHostContext::new(
+                        crate::selection::front_app_for_target(&insertion_target),
+                        move || crate::host_document::captured_dictation_cursor_window(
+                            &context_target, crate::host_document::DEFAULT_BUDGET_CHARS,
+                        ),
+                    )),
+                })
+            },
+            |reason| {
+                crate::product_metrics::record_target_failure(reason, Some(session_id));
+                crate::failure_cases::record_target_capture(
+                    stage, reason, session_id.as_uuid(), bundle.as_deref(),
+                );
+            },
+        )
+    }
 }
 
 /// Switch ABC only for actual streaming input. A TIS failure is a platform capability
@@ -4183,36 +4222,25 @@ impl CoreTextInserter for TauriTextInserter {
     fn capture_target_at_stop(&self, session_id: SessionId) -> StopTargetCapture {
         #[cfg(target_os = "macos")]
         {
-            let insertion_target = crate::selection::capture_selection_insertion_target();
-            let bundle = crate::selection::bundle_id_for_target(&insertion_target);
-            stop_target_capture::capture_for_stop(
-                crate::permissions::check_accessibility() == crate::permissions::PermissionStatus::Granted,
-                || {
-                    let target = crate::host_document::capture_dictation_target_at_stop(insertion_target.clone())?;
-                    crate::product_metrics::record(crate::product_metrics::Stage::TargetCaptured, Some(session_id), None, None);
-                    let context_target = target.clone();
-                    Ok(CapturedTextTarget {
-                        inserter: Arc::new(Self {
-                            insertion_target: Some(insertion_target.clone()),
-                            macos_target: Some(target),
-                            macos_capture_error: None,
-                            macos_captured_at_stop: true,
-                            ..self.clone()
-                        }),
-                        host_context: Arc::new(stop_target_capture::BoundHostContext::new(
-                            crate::selection::front_app_for_target(&insertion_target),
-                            move || crate::host_document::captured_dictation_cursor_window(
-                                &context_target, crate::host_document::DEFAULT_BUDGET_CHARS,
-                            ),
-                        )),
-                    })
-                },
-                |reason| {
-                    crate::product_metrics::record_target_failure(reason, Some(session_id));
-                    crate::failure_cases::record(crate::failure_cases::Phase::Capture, reason,
-                        Some(session_id.as_uuid()), bundle.as_deref());
-                },
-            )
+            let cursor_context_enabled = self.backend.lock().as_ref()
+                .and_then(|weak| weak.upgrade())
+                .is_some_and(|backend| backend.get_preferences().cursor_context_enabled);
+            if !cursor_context_enabled {
+                // Commit capture binds the final editor; stop needs only app identity.
+                let snapshot = crate::selection::capture_selection_insertion_target();
+                let front_app = crate::selection::front_app_for_target(&snapshot);
+                return StopTargetCapture::Captured(CapturedTextTarget {
+                    inserter: Arc::new(Self {
+                        insertion_target: Some(snapshot),
+                        macos_target: None,
+                        macos_capture_error: None,
+                        macos_captured_at_stop: false,
+                        ..self.clone()
+                    }),
+                    host_context: Arc::new(stop_target_capture::BoundHostContext::new(front_app, || None)),
+                });
+            }
+            self.capture_dictation_target(session_id, crate::failure_cases::TargetCaptureStage::StopContext)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -4229,7 +4257,10 @@ impl CoreTextInserter for TauriTextInserter {
             // as stop-time context capture, then freeze that destination.
             let factory = self.clone();
             Some(Box::new(move || {
-                match factory.capture_target_at_stop(session_id) {
+                match factory.capture_dictation_target(
+                    session_id,
+                    crate::failure_cases::TargetCaptureStage::Commit,
+                ) {
                     StopTargetCapture::Captured(target) => Ok(target),
                     StopTargetCapture::Unavailable(error) => Err(error),
                     StopTargetCapture::KeepExisting => Err(BackendError::new(
@@ -5060,7 +5091,7 @@ impl TauriTextInsertionSession {
                     }),
                 )
                 .inspect(|status| {
-                    if observe_edits && *status == crate::types::InsertStatus::PasteSent {
+                    if observe_edits && !target.is_terminal() && *status == crate::types::InsertStatus::PasteSent {
                         crate::failure_cases::record(crate::failure_cases::Phase::Learning,
                             "vocabularyDeliveryUnconfirmed", Some(session_id.as_uuid()), target_bundle.as_deref());
                     }

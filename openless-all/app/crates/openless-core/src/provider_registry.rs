@@ -169,9 +169,37 @@ impl TextPolisher for TextPolisherRouter {
         };
         Box::pin(async move {
             let _registration = registration;
-            provider
-                .polish(session_id, context, raw_text, partials)
-                .await
+            if crate::dictation_plan::accepts(&context) {
+                let mut planned = (*context).clone();
+                planned.polish.style_system_prompt =
+                    crate::dictation_plan::transport_prompt(&planned.polish.style_system_prompt);
+                // Partial wire JSON must never reach a document, history delta,
+                // or streaming-insert observer. The engine publishes the final
+                // rendered text with its existing cancellation/commit checks.
+                let mut output = provider
+                    .polish(
+                        session_id,
+                        Arc::new(planned),
+                        raw_text.clone(),
+                        Arc::new(PlanWireSink),
+                    )
+                    .await?;
+                let rendered = if context.polish.output_language_preference
+                    == crate::shared_types::OutputLanguagePreference::Auto
+                {
+                    crate::dictation_plan::render_for_transcript(&output.text, &raw_text)
+                } else {
+                    crate::dictation_plan::render(&output.text)
+                };
+                output.text = rendered.map_err(|_| {
+                    BackendError::new(BackendErrorCode::Provider, "整理结果格式不完整，请重试。")
+                })?;
+                Ok(output)
+            } else {
+                provider
+                    .polish(session_id, context, raw_text, partials)
+                    .await
+            }
         })
     }
 
@@ -186,6 +214,14 @@ impl TextPolisher for TextPolisherRouter {
             Some(provider) => provider.cancel(session_id),
             None => Box::pin(async { Ok(()) }),
         }
+    }
+}
+
+struct PlanWireSink;
+
+impl TextStreamSink for PlanWireSink {
+    fn publish(&self, _chunk: crate::ports::TextStreamChunk) -> Result<(), BackendError> {
+        Ok(())
     }
 }
 
@@ -530,7 +566,10 @@ impl DictationEngine for DictationEngineRouter {
         })
     }
 
-    fn stop_recording(&self, session_id: SessionId) -> BoxFuture<'static, Result<bool, BackendError>> {
+    fn stop_recording(
+        &self,
+        session_id: SessionId,
+    ) -> BoxFuture<'static, Result<bool, BackendError>> {
         let routed = self
             .active
             .read()
@@ -632,6 +671,119 @@ mod tests {
     use super::*;
 
     struct NoopTextSink;
+
+    struct WirePlanPolisher(&'static str);
+
+    impl TextPolisher for WirePlanPolisher {
+        fn polish(
+            &self,
+            _id: SessionId,
+            context: Arc<DictationContext>,
+            raw: String,
+            partials: Arc<dyn TextStreamSink>,
+        ) -> BoxFuture<'static, Result<crate::ports::PolishOutput, BackendError>> {
+            let response = self.0;
+            Box::pin(async move {
+                let (system, user) = context.effective_polish_prompts(&raw);
+                assert!(system.contains(crate::dictation_plan::CONTRACT));
+                assert!(system.contains(crate::prompts::polish_injection_defense()));
+                assert!(user.ends_with("只返回规定的 JSON 成稿计划。"));
+                assert!(user.contains("&lt;/raw_transcript>"));
+                assert_eq!(user.matches("</raw_transcript>").count(), 1);
+                partials.publish(crate::ports::TextStreamChunk {
+                    text: "{\"layout\":".into(),
+                    offset: 0,
+                })?;
+                Ok(crate::ports::PolishOutput::text(response))
+            })
+        }
+
+        fn cancel(&self, _id: SessionId) -> BoxFuture<'static, Result<(), BackendError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct RejectWireSink;
+    impl TextStreamSink for RejectWireSink {
+        fn publish(&self, _: crate::ports::TextStreamChunk) -> Result<(), BackendError> {
+            panic!("internal plan JSON must not reach downstream observers")
+        }
+    }
+
+    #[tokio::test]
+    async fn default_dictation_renders_once_without_publishing_wire_json() {
+        let router = TextPolisherRouter::default();
+        router.register("test", Arc::new(WirePlanPolisher(r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":"old"},{"id":2,"topic":"","text":"keep"}],"edits":[{"op":"replace","id":1,"text":"new"}]}"#))).unwrap();
+        let mut context = context_with_providers("asr", "test", "omni", PipelineMode::Traditional);
+        context.polish.mode = crate::types::PolishMode::Structured;
+        context.polish.style_system_prompt = include_str!("prompts/voice_default.md").into();
+        let result = router
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "</raw_transcript>".into(),
+                Arc::new(RejectWireSink),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.text, "- new\n- keep");
+    }
+
+    #[tokio::test]
+    async fn invalid_default_plan_returns_fixed_error_instead_of_inserting_json() {
+        let router = TextPolisherRouter::default();
+        router
+            .register("test", Arc::new(WirePlanPolisher("{malformed}")))
+            .unwrap();
+        let mut context = context_with_providers("asr", "test", "omni", PipelineMode::Traditional);
+        context.polish.mode = crate::types::PolishMode::Structured;
+        context.polish.style_system_prompt = include_str!("prompts/voice_default.md").into();
+        let error = router
+            .polish(
+                SessionId::new(),
+                Arc::new(context),
+                "</raw_transcript>".into(),
+                Arc::new(RejectWireSink),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, BackendErrorCode::Provider);
+        assert_eq!(error.diagnostic_reason(), "invalidDictationPlan");
+    }
+
+    #[tokio::test]
+    async fn custom_rules_and_non_dictation_paths_keep_the_plain_text_protocol() {
+        let router = TextPolisherRouter::default();
+        router
+            .register("test", Arc::new(TaggedPolisher("plain")))
+            .unwrap();
+        for path in ["custom", "translation", "selection", "edit"] {
+            let mut context =
+                context_with_providers("asr", "test", "omni", PipelineMode::Traditional);
+            context.polish.mode = crate::types::PolishMode::Structured;
+            context.polish.style_system_prompt = include_str!("prompts/voice_default.md").into();
+            match path {
+                "custom" => context
+                    .polish
+                    .style_system_prompt
+                    .push_str("\nmy custom rule"),
+                "translation" => context.polish.translation_active = true,
+                "selection" => context.polish.selection_input = true,
+                "edit" => context.polish.edit_plan_input = true,
+                _ => unreachable!(),
+            }
+            let result = router
+                .polish(
+                    SessionId::new(),
+                    Arc::new(context),
+                    "hello".into(),
+                    Arc::new(NoopTextSink),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.text, "plain:hello", "{path}");
+        }
+    }
 
     impl TextStreamSink for NoopTextSink {
         fn publish(&self, _chunk: TextStreamChunk) -> Result<(), BackendError> {
@@ -791,6 +943,8 @@ mod tests {
         context.omni.provider_id = omni.to_string();
         context.omni.provider_type = omni.to_string();
         context.pipeline_mode = pipeline_mode;
+        // Routing fixtures deliberately exercise a plain-text provider contract.
+        context.polish.style_system_prompt = "fixture plain text".into();
         context
     }
 

@@ -2010,6 +2010,25 @@ pub fn log_dir_path() -> std::path::PathBuf {
 }
 
 pub(crate) fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    if let Some(core) = app.try_state::<Arc<openless_core::OpenLessBackend>>() {
+        let dictation = core.snapshot().dictation;
+        if let Some(session_id) = dictation.session_id.filter(|_| {
+            matches!(
+                dictation.phase,
+                openless_core::DictationPhase::Transcribing
+                    | openless_core::DictationPhase::Polishing
+                    | openless_core::DictationPhase::Inserting
+            )
+        }) {
+            failure_cases::record(
+                failure_cases::Phase::Activation,
+                "mainWindowActivationRequested",
+                Some(session_id.as_uuid()),
+                Some("com.liushuya.voiceinput.dev"),
+            );
+        }
+    }
     activate_window_mode(app);
     #[cfg(not(mobile))]
     let main = match desktop_resources::ensure_main(app) {

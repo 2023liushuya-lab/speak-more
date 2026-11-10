@@ -35,6 +35,7 @@ impl RecoveryPcm {
 #[serde(rename_all = "camelCase")]
 pub enum RecoveryKind {
     Transcription,
+    Polishing,
     Insertion,
 }
 #[derive(Debug, Clone, serde::Serialize)]
@@ -79,6 +80,10 @@ impl RecoveryRecord {
             )
         {
             Some(RecoveryKind::Transcription)
+        } else if entry.error_code.as_deref() == Some("polishFailed") {
+            (!entry.raw_transcript.trim().is_empty()
+                && entry.insert_status != crate::HistoryInsertStatus::Inserted)
+                .then_some(RecoveryKind::Polishing)
         } else if !entry.final_text.trim().is_empty()
             && entry.insert_status != crate::HistoryInsertStatus::Inserted
             && entry.error_code.as_deref() != Some("cancelled")

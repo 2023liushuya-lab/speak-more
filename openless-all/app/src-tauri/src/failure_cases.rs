@@ -13,6 +13,7 @@ const LIMIT: u64 = 512 * 1024;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Phase {
     Capture,
+    Activation,
     Guard,
     Dispatch,
     Pipeline,
@@ -23,6 +24,7 @@ pub(crate) enum Phase {
 enum AppFamily {
     Unknown,
     Codex,
+    SpeakMore,
     Deepseek,
     Terminal,
     TextEdit,
@@ -33,6 +35,7 @@ fn app_family(bundle: Option<&str>) -> AppFamily {
     match bundle {
         None => AppFamily::Unknown,
         Some("com.openai.codex") => AppFamily::Codex,
+        Some("com.liushuya.voiceinput.dev") => AppFamily::SpeakMore,
         Some("com.deepseek.dsh") => AppFamily::Deepseek,
         Some("com.apple.Terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty") => {
             AppFamily::Terminal
@@ -55,6 +58,7 @@ fn reason_code(reason: &str) -> &'static str {
         "voiceEditTargetUnavailable" | "dictationTargetUnavailable" => "target_unavailable",
         "voiceEditTargetChanged" | "dictationTargetChanged" => "target_changed",
         "dictationTargetNotEditable" => "target_not_editable",
+        "mainWindowActivationRequested" => "main_window_activation_requested",
         "dictationTargetObserverValue" => "value_notification_failed",
         "dictationTargetObserverSelection" => "selection_notification_failed",
         "dictationTargetObserverFocus" => "focus_notification_failed",
@@ -117,6 +121,7 @@ fn reason_code(reason: &str) -> &'static str {
         "localAsrNoResult" => "local_asr_no_result",
         "invalidPcmLength" => "invalid_pcm_length",
         "noValidAudio" => "no_valid_audio",
+        "invalidDictationPlan" => "invalid_dictation_plan",
         "Provider" => "provider_failure",
         "Network" => "network_failure",
         "Timeout" => "processing_timeout",
@@ -132,6 +137,13 @@ fn reason_code(reason: &str) -> &'static str {
         _ => "unclassified",
     }
 }
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TargetCaptureStage {
+    StopContext,
+    Commit,
+}
+
 #[derive(Serialize)]
 struct Case {
     schema: u8,
@@ -145,6 +157,8 @@ struct Case {
     native_error: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_capture_stage: Option<TargetCaptureStage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     recording_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +184,7 @@ impl Case {
             session_id,
             native_error: None,
             failure_stage: None,
+            target_capture_stage: None,
             recording_ms: None,
             recording_ready: None,
         }
@@ -226,6 +241,16 @@ pub(crate) fn record(
 ) {
     enqueue(Case::new(phase, reason, session, bundle));
 }
+pub(crate) fn record_target_capture(
+    stage: TargetCaptureStage,
+    reason: &str,
+    session: uuid::Uuid,
+    bundle: Option<&str>,
+) {
+    let mut case = Case::new(Phase::Capture, reason, Some(session), bundle);
+    case.target_capture_stage = Some(stage);
+    enqueue(case);
+}
 pub(crate) fn record_native(phase: Phase, reason: &str, bundle: Option<&str>, native_error: i32) {
     let mut case = Case::new(phase, reason, None, bundle);
     case.native_error = Some(native_error);
@@ -280,6 +305,11 @@ fn enqueue(case: Case) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn invalid_polish_plans_have_a_fixed_reason_without_logging_provider_text() {
+        assert_eq!(reason_code("invalidDictationPlan"), "invalid_dictation_plan");
+        assert_eq!(reason_code("invalidDictationPlan PRIVATE provider text"), "unclassified");
+    }
     #[test]
     fn raw_errors_and_unrecognized_app_names_never_enter_the_record() {
         let case = Case::new(

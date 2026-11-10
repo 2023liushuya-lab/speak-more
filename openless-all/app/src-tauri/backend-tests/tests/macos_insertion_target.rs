@@ -89,6 +89,7 @@ fn reset(bundle: &'static str) -> selection::SelectionInsertionTarget {
 fn terminal_pastes_without_any_document_read_or_supported_notifications() {
     let _lock = TEST_LOCK.lock().unwrap();
     let target = capture_dictation_target(reset("com.apple.Terminal")).unwrap();
+    assert!(target.is_terminal());
     assert_eq!(
         STRICT_READS.load(Ordering::SeqCst),
         0,
@@ -106,6 +107,7 @@ fn terminal_pastes_without_any_document_read_or_supported_notifications() {
 fn incomplete_electron_text_control_can_paste_without_full_text() {
     let _lock = TEST_LOCK.lock().unwrap();
     let target = capture_dictation_target(reset("com.openai.codex")).unwrap();
+    assert!(!target.is_terminal());
     assert_eq!(
         apply_dictation_target(&target, "fixture", |current| {
             assert!(current());

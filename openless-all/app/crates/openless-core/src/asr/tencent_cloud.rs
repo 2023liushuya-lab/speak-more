@@ -11,6 +11,7 @@
 //! - Default model: `Hy-ASR-3.0-preview` (Tencent Cloud's latest Hunyuan ASR
 //!   Preview at the time of writing).
 
+mod hotwords;
 mod segmented;
 pub use segmented::TencentCloudStreamingASR;
 
@@ -80,6 +81,13 @@ impl TencentCloudCredentials {
             model
         }
     }
+
+    fn sentence_mode(&self) -> bool {
+        matches!(
+            self.resolved_model(),
+            "16k_zh_en_2.0" | "16k_zh_en_speaker_2.0"
+        )
+    }
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -119,6 +127,7 @@ struct SyncState {
 
 struct TencentCloudSession {
     credentials: TencentCloudCredentials,
+    hotword_list: Option<String>,
     endpoint: String,
     task_spawner: Arc<dyn TaskSpawner>,
     state: ParkingMutex<SyncState>,
@@ -150,6 +159,7 @@ impl TencentCloudSession {
     ) -> Self {
         Self {
             credentials,
+            hotword_list: None,
             endpoint,
             task_spawner,
             state: ParkingMutex::new(SyncState::default()),
@@ -165,6 +175,11 @@ impl TencentCloudSession {
         *self.partial_sink.lock() = Some(sink);
     }
 
+    fn with_hotword_list(mut self, hotword_list: Option<String>) -> Self {
+        self.hotword_list = hotword_list;
+        self
+    }
+
     pub fn connect_url(&self) -> String {
         connect_url_at(
             &self.endpoint,
@@ -172,6 +187,7 @@ impl TencentCloudSession {
             chrono::Utc::now().timestamp(),
             random_nonce(),
             Uuid::new_v4().to_string(),
+            self.hotword_list.as_deref(),
         )
     }
 
@@ -391,6 +407,30 @@ impl TencentCloudSession {
         self.mark_started();
         if let Some(result) = value.get("result") {
             self.record_result(result);
+        } else if let Some(sentences) = value
+            .get("sentences")
+            .and_then(|value| value.get("sentence_list"))
+            .and_then(Value::as_array)
+        {
+            // Official realtime V2 SDK: sentence_type 0 is partial, 1 is
+            // stable. sentence_id remains the key across batched revisions.
+            for sentence in sentences {
+                let Some(index) = sentence
+                    .get("sentence_id")
+                    .and_then(Value::as_i64)
+                    .filter(|id| *id >= 0)
+                else {
+                    continue;
+                };
+                let Some(kind @ (0 | 1)) = sentence.get("sentence_type").and_then(Value::as_i64)
+                else {
+                    continue;
+                };
+                let Some(text) = sentence.get("sentence").and_then(Value::as_str) else {
+                    continue;
+                };
+                self.record_segment(index, text, kind == 1);
+            }
         }
         if value.get("final").and_then(Value::as_i64) == Some(1) {
             if !self.state.lock().ending {
@@ -418,22 +458,26 @@ impl TencentCloudSession {
         let Some(text) = result.get("voice_text_str").and_then(Value::as_str) else {
             return;
         };
-        let text = text.trim();
-        if text.is_empty() {
-            return;
-        }
         let index = result.get("index").and_then(Value::as_i64).unwrap_or(0);
         let slice_type = result
             .get("slice_type")
             .and_then(Value::as_i64)
             .unwrap_or(1);
+        self.record_segment(index, text, slice_type == 2);
+    }
+
+    fn record_segment(&self, index: i64, text: &str, stable: bool) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
         let snapshot = {
             let mut state = self.state.lock();
             if state.finished {
                 return;
             }
             state.last_result_text = text.to_string();
-            if slice_type == 2 {
+            if stable {
                 state.final_segments.insert(index, text.to_string());
                 state.partial_segments.remove(&index);
             } else {
@@ -579,6 +623,7 @@ fn connect_url_at(
     timestamp: i64,
     nonce: u32,
     voice_id: String,
+    hotword_list: Option<&str>,
 ) -> String {
     let endpoint = format!(
         "{}/{}",
@@ -591,7 +636,7 @@ fn connect_url_at(
         parsed.host_str().expect("Tencent Cloud endpoint has host"),
         parsed.path()
     );
-    let params = BTreeMap::from([
+    let mut params = BTreeMap::from([
         (
             "engine_model_type".to_string(),
             credentials.resolved_model().to_string(),
@@ -611,10 +656,28 @@ fn connect_url_at(
         ("voice_format".to_string(), "1".to_string()),
         ("voice_id".to_string(), voice_id),
     ]);
+    if let Some(hints) = hotword_list {
+        params.insert("hotword_list".into(), hints.into());
+    }
+    if credentials.sentence_mode() {
+        // Match Tencent's realtime V2 SDK. Existing engines retain their
+        // original result format and request parameters.
+        params.insert("result_mod".into(), "1".into());
+        params.insert("sentence_strategy".into(), "1".into());
+    }
     let query = query_string(&params);
     let signing_text = format!("{host_and_path}?{query}");
     let signature = compute_signature(&signing_text, &credentials.secret_key);
-    format!("{endpoint}?{query}&signature={}", url_encode(&signature))
+    // Like Tencent's SDK, sign raw values but encode each value on the wire.
+    let wire_query = params
+        .iter()
+        .map(|(key, value)| format!("{key}={}", url_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    format!(
+        "{endpoint}?{wire_query}&signature={}",
+        url_encode(&signature)
+    )
 }
 
 fn query_string(params: &BTreeMap<String, String>) -> String {
@@ -729,6 +792,7 @@ mod tests {
             1_700_000_000,
             42,
             "voice-id".into(),
+            None,
         );
         assert!(url.starts_with(
             "wss://asr.cloud.tencent.com/asr/v2/1259220000?engine_model_type=Hy-ASR-3.0-preview&expired=1700086400"
@@ -736,6 +800,24 @@ mod tests {
         assert!(url.contains("&nonce=42&secretid=test-secret-id&timestamp=1700000000"));
         assert!(url.contains("&voice_format=1&voice_id=voice-id&signature="));
         assert!(!url.ends_with('='));
+    }
+
+    #[test]
+    fn dictionary_values_are_signed_raw_and_encoded_only_for_transport() {
+        let request = connect_url_at(
+            DEFAULT_ENDPOINT,
+            &credentials(),
+            1_700_000_000,
+            42,
+            "voice-id".into(),
+            Some("晴舟|5,ClaudeCode|5"),
+        );
+        assert!(request.is_ascii());
+        let url = url::Url::parse(&request).unwrap();
+        let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["hotword_list"], "晴舟|5,ClaudeCode|5");
+        // Independent Python stdlib HMAC-SHA1 vector with synthetic credentials.
+        assert_eq!(params["signature"], "ioyyROocaF5QAIpveLIQH8yjz6Y=");
     }
 
     #[test]
@@ -788,6 +870,88 @@ mod tests {
             model: DEFAULT_MODEL.into(),
         }
         .auth_ok());
+    }
+
+    #[tokio::test]
+    async fn v2_sentence_batches_return_ordered_final_text_without_partial_duplicates() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/asr/v2", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(Message::text(r#"{"code":0}"#)).await.unwrap();
+            assert!(matches!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Binary(_)
+            ));
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::text(r#"{"type":"end"}"#)
+            );
+            for sentences in [
+                serde_json::json!([
+                    {"sentence_id":1,"sentence_type":0,"sentence":"两场测"},
+                    {"sentence_id":0,"sentence_type":0,"sentence":"服务名是清河。"}
+                ]),
+                serde_json::json!([
+                    {"sentence_id":0,"sentence_type":1,"sentence":"服务名是清禾。"},
+                    {"sentence_id":1,"sentence_type":1,"sentence":"安排两场访谈。"}
+                ]),
+                serde_json::json!([
+                    {"sentence_id":0,"sentence_type":0,"sentence":"服务名是清河。"},
+                    {"sentence_id":1,"sentence_type":1,"sentence":"安排两场访谈。"},
+                    {"sentence_id":2,"sentence_type":1,"sentence":"测试未通过不要上线。"},
+                    {"sentence_id":-1,"sentence_type":1,"sentence":"invalid"},
+                    {"sentence_id":3,"sentence_type":8,"sentence":"invalid"}
+                ]),
+            ] {
+                ws.send(Message::text(
+                    serde_json::json!({"code":0,"sentences":{"sentence_list":sentences}})
+                        .to_string(),
+                ))
+                .await
+                .unwrap();
+            }
+            ws.send(Message::text(r#"{"code":0,"final":1}"#))
+                .await
+                .unwrap();
+        });
+        let mut creds = credentials();
+        creds.model = "16k_zh_en_2.0".into();
+        let asr = Arc::new(TencentCloudSession::with_endpoint(
+            creds,
+            Arc::new(TokioTaskSpawner),
+            endpoint,
+        ));
+        asr.open_session().await.unwrap();
+        asr.consume_pcm_chunk(&vec![1; 1280]);
+        asr.send_last_frame().await.unwrap();
+        assert_eq!(
+            asr.await_final_result().await.unwrap().text,
+            "服务名是清禾。安排两场访谈。测试未通过不要上线。"
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn v2_engines_request_sdk_sentence_mode_without_changing_legacy_requests() {
+        for model in ["16k_zh", "Hy-ASR-3.0-preview", "16k_zh_en_2.0"] {
+            let mut creds = credentials();
+            creds.model = model.into();
+            let asr = TencentCloudSession::new(creds);
+            let url = url::Url::parse(&asr.connect_url()).unwrap();
+            let params: BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+            if model == "16k_zh_en_2.0" {
+                assert_eq!(params.get("result_mod").map(String::as_str), Some("1"));
+                assert_eq!(
+                    params.get("sentence_strategy").map(String::as_str),
+                    Some("1")
+                );
+            } else {
+                assert!(!params.contains_key("result_mod"));
+                assert!(!params.contains_key("sentence_strategy"));
+            }
+        }
     }
 
     #[tokio::test]

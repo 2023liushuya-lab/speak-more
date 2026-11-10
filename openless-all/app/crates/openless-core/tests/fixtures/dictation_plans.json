@@ -1,0 +1,44 @@
+[
+  {
+    "id": "Q06",
+    "transcript": "登录按钮大一点，失败要说原因，还有手机号输错别清空。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"登录按钮\",\"text\":\"登录按钮大一点。\"},{\"id\":2,\"topic\":\"登录失败提示\",\"text\":\"登录失败要说原因。\"},{\"id\":3,\"topic\":\"手机号输入\",\"text\":\"手机号输错别清空。\"}],\"edits\":[]}",
+    "expected": "- 登录按钮大一点。\n- 登录失败要说原因。\n- 手机号输错别清空。"
+  },
+  {
+    "id": "Q09",
+    "transcript": "登录页按钮大一点。词典支持导入。再补一句，登录失败也别清空手机号。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"登录页\",\"text\":\"登录页按钮大一点。\"},{\"id\":2,\"topic\":\"词典\",\"text\":\"词典支持导入。\"},{\"id\":3,\"topic\":\"登录页\",\"text\":\"登录失败也别清空手机号。\"}],\"edits\":[]}",
+    "expected": "登录页：\n- 登录页按钮大一点。\n- 登录失败也别清空手机号。\n\n词典：\n- 词典支持导入。"
+  },
+  {
+    "id": "Q24",
+    "transcript": "登录按钮放大，词典加搜索，下载支持重试。刚才第二条先删掉，第三条改成支持暂停和继续。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"登录按钮\",\"text\":\"登录按钮放大。\"},{\"id\":2,\"topic\":\"词典\",\"text\":\"词典加搜索。\"},{\"id\":3,\"topic\":\"下载\",\"text\":\"下载支持重试。\"}],\"edits\":[{\"op\":\"remove\",\"id\":2},{\"op\":\"replace\",\"id\":3,\"text\":\"下载支持暂停和继续。\"}]}",
+    "expected": "- 登录按钮放大。\n- 下载支持暂停和继续。"
+  },
+  {
+    "id": "N03",
+    "transcript": "第一项是小周周四带样品来，第二项是阿林周五发报价。第一项的负责人改成陈敏，其他内容不变。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"\",\"text\":\"小周周四带样品来。\"},{\"id\":2,\"topic\":\"\",\"text\":\"阿林周五发报价。\"}],\"edits\":[{\"op\":\"replace\",\"id\":1,\"text\":\"陈敏周四带样品来。\"}]}",
+    "expected": "- 陈敏周四带样品来。\n- 阿林周五发报价。"
+  },
+  {
+    "id": "N04",
+    "transcript": "预算表增加税费列，发票要能按月份筛选，预算表的旧数据不要覆盖，另外发票导出要保留抬头。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"预算表\",\"text\":\"增加税费列。\"},{\"id\":2,\"topic\":\"发票\",\"text\":\"要能按月份筛选。\"},{\"id\":3,\"topic\":\"预算表\",\"text\":\"旧数据不要覆盖。\"},{\"id\":4,\"topic\":\"发票\",\"text\":\"导出要保留抬头。\"}],\"edits\":[]}",
+    "expected": "预算表：\n- 增加税费列。\n- 旧数据不要覆盖。\n\n发票：\n- 要能按月份筛选。\n- 导出要保留抬头。"
+  },
+  {
+    "id": "N09",
+    "transcript": "Please update the README, keep the API names unchanged, and do not run the deployment. Also add a short migration note. Appointing an owner can wait.",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"README\",\"text\":\"更新 README，保持 API 名称不变。\"},{\"id\":2,\"topic\":\"deployment\",\"text\":\"不要运行部署。\"},{\"id\":3,\"topic\":\"README\",\"text\":\"增加一段简短的迁移说明。\"},{\"id\":4,\"topic\":\"owner\",\"text\":\"指定负责人可以稍后再做。\"}],\"edits\":[]}",
+    "expected": "Please update the README, keep the API names unchanged, and do not run the deployment. Also add a short migration note. Appointing an owner can wait."
+  },
+  {
+    "id": "N12",
+    "transcript": "第一项是拍照，第二项是录视频，第三项是收问卷。第二项先取消。第三项改成收访谈反馈。等等，原来的第二项还是保留。",
+    "provider_response": "{\"layout\":\"bullets\",\"items\":[{\"id\":1,\"topic\":\"\",\"text\":\"拍照。\"},{\"id\":2,\"topic\":\"\",\"text\":\"录视频。\"},{\"id\":3,\"topic\":\"\",\"text\":\"收访谈反馈。\"}],\"edits\":[{\"op\":\"remove\",\"id\":2},{\"op\":\"replace\",\"id\":3,\"text\":\"收访谈反馈。\"},{\"op\":\"restore\",\"id\":2}]}",
+    "expected": "- 拍照。\n- 录视频。\n- 收访谈反馈。"
+  }
+]

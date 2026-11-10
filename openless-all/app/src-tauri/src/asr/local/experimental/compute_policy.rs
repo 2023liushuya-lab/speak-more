@@ -10,6 +10,12 @@ use std::{
 const IDLE_SHARE: f64 = 0.8;
 const MAX_CPU_THREADS: i32 = 2;
 
+/// Interactive SenseVoice avoids host probing, utility QoS and pacing. Longer
+/// recordings and other models retain the cooperative background policy.
+pub(super) fn needs_pacing(is_sensevoice: bool, sample_count: usize) -> bool {
+    !is_sensevoice || sample_count > 16_000 * 20
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Budget {
     pub(super) cores: f64,
@@ -202,6 +208,14 @@ impl Drop for BackgroundScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_sensevoice_never_uses_background_policy() {
+        for samples in [0, 1, 16_000 * 20] {
+            assert!(!needs_pacing(true, samples));
+            assert!(needs_pacing(false, samples));
+        }
+        assert!(needs_pacing(true, 16_000 * 20 + 1));
+    }
     #[test]
     fn uses_eighty_percent_of_idle_capacity_with_two_core_aggregate_ceiling() {
         let budget = Budget::from_idle(10, 0.9);

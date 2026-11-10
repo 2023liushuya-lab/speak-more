@@ -305,6 +305,11 @@ impl OpenLessBackend {
             record.pcm = None;
             record.entry = Some(entry.clone());
             self.save_recovery_entry(&ticket, entry.clone(), true)?;
+        }
+        if matches!(
+            ticket.kind,
+            RecoveryKind::Transcription | RecoveryKind::Polishing
+        ) {
             let polish_started = std::time::Instant::now();
             let polished = self
                 .services()
@@ -317,17 +322,21 @@ impl OpenLessBackend {
                     },
                     guard._resources.cancel.clone(),
                 )
-                .await;
+                .await
+                .and_then(|text| {
+                    if text.trim().is_empty() {
+                        Err(BackendError::new(
+                            BackendErrorCode::Provider,
+                            "整理未返回文字，识别结果已保留",
+                        ))
+                    } else {
+                        Ok(text)
+                    }
+                });
             self.recovery_still_owned(&ticket, guard)?;
             entry.polish_ms = Some(polish_started.elapsed().as_millis() as u64);
             match polished {
-                Ok(text) if !text.trim().is_empty() => entry.final_text = text,
-                Ok(_) => {
-                    return Err(BackendError::new(
-                        BackendErrorCode::Provider,
-                        "整理未返回文字，识别结果已保留",
-                    ))
-                }
+                Ok(text) => entry.final_text = text,
                 Err(error) => {
                     entry.error_code = Some("polishFailed".into());
                     self.save_recovery_entry(&ticket, entry, true)?;
@@ -340,6 +349,9 @@ impl OpenLessBackend {
                 &entry.final_text,
                 record.context.polish.chinese_script_preference,
             );
+            // Formatting is complete. A later target failure retries delivery
+            // without invoking ASR or polishing again.
+            entry.error_code = Some("insertFailed".into());
             self.save_recovery_entry(&ticket, entry.clone(), true)?;
         }
         self.recovery_still_owned(&ticket, guard)?;
@@ -695,6 +707,104 @@ mod recovery_tests {
         );
         assert!(backend.recovery_presentation_idle());
     }
+    fn seed_polish_failure(backend: &OpenLessBackend) -> SessionId {
+        let id = SessionId::new();
+        let entry: DictationSession = serde_json::from_value(serde_json::json!({
+            "id": id.to_string(), "createdAt": backend.clock.now_utc().to_rfc3339(),
+            "rawTranscript": "synthetic unpolished", "finalText": "synthetic unpolished",
+            "mode": "structured", "insertStatus": "failed", "errorCode": "polishFailed"
+        }))
+        .unwrap();
+        backend.retain_recovery_failure(
+            id,
+            entry.clone(),
+            Arc::new(DictationContext::default()),
+        );
+        backend.history.upsert_with_retention(entry, 30, None).unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn recovery_tests_polish_failure_retries_polish_before_inserting() {
+        let (backend, target, sampled, pcm) = fixture(false, None).await;
+        let id = seed_polish_failure(&backend);
+        let ticket = backend.arm_recovery(id).unwrap();
+        assert_eq!(ticket.kind, RecoveryKind::Polishing);
+        backend.retry_recovery(ticket.token).await.unwrap();
+        assert!(
+            pcm.lock().unwrap().is_empty(),
+            "polish retry must not repeat recognition"
+        );
+        assert_eq!(sampled.load(Ordering::Acquire), 1);
+        assert!(target.actions().iter().any(
+            |a| matches!(a, FixtureInsertionAction::Insert { text, .. } if text == "synthetic final")
+        ), "retry must insert the newly polished result, never the unpolished fallback");
+        let entry = backend.list_history().unwrap().into_iter()
+            .find(|entry| entry.id == id.to_string()).unwrap();
+        assert_eq!(entry.raw_transcript, "synthetic unpolished");
+        assert_eq!(entry.final_text, "synthetic final");
+        assert_eq!(entry.insert_status, HistoryInsertStatus::Inserted);
+        assert_eq!(entry.error_code, None);
+    }
+
+    struct UnfinishedPolish {
+        empty: bool,
+    }
+    impl AuxiliaryApi for UnfinishedPolish {
+        fn retranscribe_pcm(
+            &self,
+            _: Vec<u8>,
+        ) -> BoxFuture<'static, Result<RetranscriptionResult, RetranscriptionFailure>> {
+            panic!("a polishing retry must not restart recognition");
+        }
+        fn repolish(&self, _: RepolishRequest) -> BoxFuture<'static, Result<String, BackendError>> {
+            let empty = self.empty;
+            Box::pin(async move {
+                if empty {
+                    Ok(" \n ".into())
+                } else {
+                    Err(BackendError::new(BackendErrorCode::Provider, "synthetic polish failure"))
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_tests_unfinished_polish_never_pastes_raw_or_clears_failure() {
+        for empty in [false, true] {
+            let (backend, target, sampled, _) = fixture_components(
+                false, None, None, None, None, Some(Arc::new(UnfinishedPolish { empty })),
+            ).await;
+            let id = seed_polish_failure(&backend);
+            let ticket = backend.arm_recovery(id).unwrap();
+            assert!(backend.retry_recovery(ticket.token).await.is_err());
+            assert_eq!(sampled.load(Ordering::Acquire), 0);
+            assert!(target.actions().is_empty());
+            assert_eq!(backend.list_recoveries()[0].kind, RecoveryKind::Polishing);
+            let entry = backend.list_history().unwrap().into_iter()
+                .find(|entry| entry.id == id.to_string()).unwrap();
+            assert_eq!(entry.error_code.as_deref(), Some("polishFailed"));
+            assert_eq!(entry.raw_transcript, "synthetic unpolished");
+            assert_eq!(entry.final_text, "synthetic unpolished");
+            assert!(backend.arm_recovery(id).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_tests_polished_result_survives_secure_target_rejection() {
+        let (backend, target, sampled, _) = fixture(true, None).await;
+        let id = seed_polish_failure(&backend);
+        let ticket = backend.arm_recovery(id).unwrap();
+        assert!(backend.retry_recovery(ticket.token).await.is_err());
+        assert_eq!(sampled.load(Ordering::Acquire), 1);
+        assert!(target.actions().is_empty());
+        let entry = backend.list_history().unwrap().into_iter()
+            .find(|entry| entry.id == id.to_string()).unwrap();
+        assert_eq!(entry.final_text, "synthetic final");
+        assert_eq!(entry.error_code.as_deref(), Some("insertFailed"));
+        assert_eq!(backend.list_recoveries()[0].kind, RecoveryKind::Insertion);
+    }
+
     #[tokio::test]
     async fn recovery_tests_delivery_only_uses_final_text_and_repairs_original_history() {
         let (backend, target, sampled, pcm) = fixture(false, None).await;
