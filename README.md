@@ -2,7 +2,7 @@
 <h1 align="center">Speak More</h1>
 <p align="center">多说话，少打字。</p>
 <p align="center">macOS 语音输入 · 本地或云端识别 · 自定义文字整理 · 填入当前输入框</p>
-<p align="center"><a href="https://github.com/2023liushuya-lab/voice-input-mac/releases">下载 Beta</a> · <a href="USAGE.md">使用指南</a> · <a href="https://github.com/2023liushuya-lab/voice-input-mac/issues/new/choose">反馈问题</a> · <a href="README.en.md">English</a></p>
+<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.2">下载 Beta</a> · <a href="USAGE.md">使用指南</a> · <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">反馈问题</a> · <a href="README.en.md">English</a></p>
 
 Speak More 是基于 [OpenLess](https://github.com/Open-Less/openless) 改造的 macOS 语音输入工具。按一下快捷键开始说话，再按一下结束；识别并整理后，文字填到你原来的输入位置，不会自动发送消息。
 
@@ -25,9 +25,11 @@ Speak More 是基于 [OpenLess](https://github.com/Open-Less/openless) 改造的
 
 ## 安装与第一次使用
 
+当前下载版本为 **0.1.0-beta.2**（2026-11-16），包含本机 11 月 8 日构建的功能与修复；旧版 0.1.0-beta.1 仅保留供历史回溯。
+
 当前安装包：**macOS 14+、Apple Silicon（M 系列）**。Intel 版尚未提供。
 
-1. 从 [Releases](https://github.com/2023liushuya-lab/voice-input-mac/releases) 下载 DMG，打开后把 **Speak More** 拖入“应用程序”。
+1. 从 [Releases](https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.2) 下载 DMG，打开后把 **Speak More** 拖入“应用程序”。
 2. 从“应用程序”打开，按引导授权麦克风与辅助功能。
 3. 选择并下载本地模型，或填写自己的云服务凭据；连接文字整理服务。
 4. 把光标放进输入框，按快捷键开始，再按一次结束。默认 Fn，可在设置中修改。
@@ -48,7 +50,7 @@ Speak More 是基于 [OpenLess](https://github.com/Open-Less/openless) 改造的
 
 ## 参与项目
 
-欢迎提交可复现的问题与具体改进建议：[反馈入口](https://github.com/2023liushuya-lab/voice-input-mac/issues/new/choose)。提 Issue 时附版本、芯片、识别/整理方式与重现步骤，不要提交 Key、登录令牌、个人录音或未脱敏历史。
+欢迎提交可复现的问题与具体改进建议：[反馈入口](https://github.com/2023liushuya-lab/speak-more/issues/new/choose)。提 Issue 时附版本、芯片、识别/整理方式与重现步骤，不要提交 Key、登录令牌、个人录音或未脱敏历史。
 
 开发、提交与验证方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。项目不接受虚构测速、批量推广或未经验证的兼容性承诺。
 
