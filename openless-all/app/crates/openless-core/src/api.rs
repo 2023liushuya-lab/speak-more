@@ -14412,14 +14412,8 @@ mod tests {
         assert_eq!(history[0].raw_transcript, "unfinished draft");
         assert!(history[0].final_text.is_empty());
         let wav_path = data_dir.path().join("recordings").join(format!("{id}.wav"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(history[0].has_audio_recording, None);
-            assert!(!wav_path.exists());
-        } else {
-            assert_eq!(history[0].has_audio_recording, Some(true));
-            let wav = std::fs::read(wav_path).unwrap();
-            assert_eq!(crate::audio::decode_dictation_wav(&wav).unwrap(), pcm);
-        }
+        assert_eq!(history[0].has_audio_recording, None);
+        assert!(!wav_path.exists());
 
         let next = backend.start_external_dictation().await.unwrap();
         backend.feed_external_pcm(next, &pcm).unwrap();
@@ -16063,32 +16057,17 @@ mod tests {
                     .feed_external_pcm(session, &vec![second; 32_000])
                     .unwrap();
             }
-            let expected = transcription.pcm();
-            if cfg!(target_os = "macos") {
-                assert!(!path.exists());
-            } else {
-                assert_eq!(&std::fs::read(&path).unwrap()[44..], expected);
-            }
+            let _ = transcription.pcm();
+            assert!(!path.exists());
             let result = backend.stop_dictation_session(session).await;
             assert_eq!(result.is_err(), fail);
             let history = backend.list_history().unwrap();
             assert_eq!(history.len(), 1);
             assert_eq!(history[0].id, session.to_string());
-            assert_eq!(
-                history[0].has_audio_recording,
-                if cfg!(target_os = "macos") {
-                    None
-                } else {
-                    Some(fail)
-                }
-            );
+            assert_eq!(history[0].has_audio_recording, None);
             if fail {
                 assert_eq!(history[0].error_code.as_deref(), Some("transcribeFailed"));
-                if cfg!(target_os = "macos") {
-                    assert!(!path.exists());
-                } else {
-                    assert_eq!(&std::fs::read(path).unwrap()[44..], expected);
-                }
+                assert!(!path.exists());
             } else {
                 assert_eq!(history[0].final_text, "complete transcription");
                 assert!(!path.exists());
