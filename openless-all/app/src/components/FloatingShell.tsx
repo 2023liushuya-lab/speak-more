@@ -63,7 +63,15 @@ import { type SettingsSectionId } from './SettingsModal';
 import { MobileMoreSheet } from './MobileMoreSheet';
 import { MobileStyleSheet } from './MobileStyleSheet';
 import { subItemLabelKey } from '../lib/navLabels';
-import { normalizeProductTab, PRODUCT_NAV_ITEMS } from '../lib/productNavigation';
+import {
+  normalizeProductTab,
+  PRODUCT_NAV_HINTS,
+  PRODUCT_NAV_ITEMS,
+  PRODUCT_NAV_LABELS,
+  PRODUCT_SETTINGS_HINT,
+  PRODUCT_SETTINGS_LABEL,
+  type ProductNavId,
+} from '../lib/productNavigation';
 import { applyStackedLayoutFromPrefs } from '../lib/stackedLayout';
 import { applyConservativeLayout } from '../lib/conservativeLayout';
 import { useMobileLayout, useConservativeLayout } from '../lib/useMobileLayout';
@@ -92,7 +100,7 @@ const PAGE_CMP: Record<Exclude<AppTab, 'localAsr'>, ComponentType> = {
 
 /** Main nav: direct entries and expandable groups; page components resolve through PAGE_CMP. */
 type NavNode =
-  | { kind: 'item'; id: AppTab; icon: string }
+  | { kind: 'item'; id: ProductNavId; icon: string }
   | { kind: 'group'; key: string; icon: string; children: Array<{ id: AppTab }> };
 
 const NAV_TREE: NavNode[] = [...PRODUCT_NAV_ITEMS];
@@ -436,7 +444,7 @@ function FloatingShellBody({
                   return (
                     <Tooltip
                       key={node.id}
-                      content={t(`shell.navHint.${node.id}`)}
+                      content={PRODUCT_NAV_HINTS[node.id]}
                       placement="right"
                     >
                       <button
@@ -448,9 +456,7 @@ function FloatingShellBody({
                         style={navBtnStyle}
                       >
                         <Icon name={node.icon} size={16} />
-                        <span style={{ flex: 1 }}>
-                          {node.id === 'style' ? '整理 Prompt' : t(`nav.${node.id}`)}
-                        </span>
+                        <span style={{ flex: 1 }}>{PRODUCT_NAV_LABELS[node.id]}</span>
                       </button>
                     </Tooltip>
                   );
@@ -535,7 +541,7 @@ function FloatingShellBody({
 
             {/* Footer holds only the settings button. */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 10 }}>
-              <Tooltip content={t('shell.navHint.settings')} placement="right">
+              <Tooltip content={PRODUCT_SETTINGS_HINT} placement="right">
                 <button
                   onClick={() => openSettings()}
                   className={settingsOpen ? 'ol-nav-btn ol-nav-btn-active' : 'ol-nav-btn'}
@@ -552,7 +558,7 @@ function FloatingShellBody({
                   }}
                 >
                   <Icon name="settings" size={16} />
-                  <span style={{ flex: 1 }}>{t('shell.footer.settings')}</span>
+                  <span style={{ flex: 1 }}>{PRODUCT_SETTINGS_LABEL}</span>
                 </button>
               </Tooltip>
             </div>
@@ -771,7 +777,7 @@ function preloadPage(tab: AppTab) {
       : tab === 'vocab'
         ? import('../pages/Vocab')
         : tab === 'style'
-          ? import('../pages/Style')
+          ? import('../pages/PromptEditor')
           : tab === 'marketplace'
             ? import('../pages/Marketplace')
             : tab === 'translation'

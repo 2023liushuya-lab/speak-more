@@ -117,7 +117,7 @@
   min-width: 96px;
 }
 .sm-setup-footer button.sm-setup-next:focus-visible {
-  outline: 2px solid var(--ol-accent);
+  outline: 2px solid var(--ol-blue);
   outline-offset: 3px;
 }
 .sm-setup-try {

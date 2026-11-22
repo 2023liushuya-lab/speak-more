@@ -1,82 +1,42 @@
-# 应用目录与工程结构
+# 仓库目录与工程结构
 
-状态：canonical；更新：2026-10-19。分层与调用链见 [架构](architecture.md)。
+分层与数据流见 [系统架构](architecture.md)，全局规则与测试命令见 [AGENTS.md](../AGENTS.md)。
 
-## 仓库与应用工作目录
+## 1. 仓库顶层结构
 
 ```text
-openless-src/                     Git 仓库、分支与发布边界
-├── docs/                         架构、合同说明、平台交接、已知缺口与参考样例
-├── README.md / README.zh.md       面向使用者和贡献者的双语介绍
-├── RELEASING.md / USAGE.md        发布规则与使用说明
-├── .github/workflows/            CI、Tauri / Android / Linux / HarmonyOS 发布
-├── Casks/                        Homebrew 分发定义
-├── assets/                       产品展示材料
-├── scripts/                      仓库级辅助脚本（版本号同步等）
+speak more/
+├── AGENTS.md / CLAUDE.md          AI 协作路由、开发红线与 oil-dev 开发约定（单一权威入口）
+├── PRODUCT.md / DESIGN.md         产品范围约束与视觉/交互规范（权威源）
+├── README.md / README.en.md       中英文项目主页
+├── USAGE.md / CONTRIBUTING.md     用户使用指南与开发贡献指南
+├── RELEASING.md / UPSTREAM.md     macOS Beta 发布流程与上游许可归属
+├── .github/workflows/frontend.yml GitHub PR 前端检查工作流
+├── scripts/
+│   ├── release-speak-more-macos.sh macOS 签名打包、校验并推进下载仓清单的一键发版脚本
+│   └── bump-version.sh             旧上游版本号同步脚本（注：目前仅匹配 X.Y.Z，不支持 -beta.X）
+├── docs/                          活文档、专题参考、版本发布说明与 archive/ 历史归档
+├── assets/brand/                  Speak More 品牌主图标源图
 └── openless-all/
-    ├── README.md                全平台总览
-    ├── ios/                    原生 iPhone App、键盘扩展与录音组件
-    └── app/                     npm 与 Core/Linux Cargo 工作目录
-        ├── src/                  React / TypeScript 界面
-        ├── crates/openless-core/  共享业务 Rust crate
-        ├── src-tauri/            Tauri Host（macOS / Windows / Android），独立 Cargo manifest
-        ├── linux-egui/           Linux Host 和 egui UI（不链接 Tauri / WebKitGTK）
-        ├── harmony/              HarmonyOS 宿主（ArkTS + ArkWeb + Rust napi）
-        ├── mobile-ime/           Android / 鸿蒙共用的输入法 native 后端
-        ├── android/              Kotlin / AIDL / manifest / 前端片段
-        ├── windows-ime/          原生 TSF/IME 工程
-        ├── contract/             机器可读 backend-2.0 合同
-        ├── .cargo/config.toml    Windows GNU 目标的 linker flag（cdylib 符号导出）
-        ├── scripts/              构建、平台检查与合同测试
-        └── public/               Vite 静态资源
+    └── app/                       前端、Rust Core、Tauri Host 与 native-capsule 工作目录
 ```
 
-## 按任务定位源码
+## 2. `openless-all/app/` 核心目录
 
-路径以 `openless-all/app/` 为基准。
-
-| 任务 | 入口 | 相关边界 |
-| --- | --- | --- |
-| 启动与窗口分支 | `src/main.tsx`、`src/App.tsx` | typed IPC 启动快照；Tauri 配置与运行时窗口 |
-| 主界面、页面与设置 | `src/components/FloatingShell.tsx`、`src/pages/`、`src/pages/settings/` | `src/state/` 组织界面状态；业务规则归 Core |
-| 多语言、主题、组件 | `src/i18n/`、`src/styles/`、`src/components/` | 八种界面语言；tokens/global 样式 |
-| 新增或调整 IPC | `src/lib/ipc/`、`src-tauri/src/commands/`、`src-tauri/src/lib.rs` | Rust/TypeScript 类型、注册、事件与 `contract/` 同步 |
-| 共享业务入口 | `crates/openless-core/src/api.rs` | `events.rs`、`ports.rs`、`domains.rs`、`config.rs` |
-| 听写和服务 | Core `dictation_engine.rs`、`provider_*`、`asr/`、`polish.rs` | Host 的录音、插入和本地模型适配 |
-| 历史、词库、纠错、风格包 | Core `history.rs`、`vocabulary.rs`、`correction.rs`、`style_pack_store.rs` | Tauri `persistence/` 与对应 command |
-| 加密云同步 | Core `cloud_sync_e2ee/`、`cloud_sync_e2ee_protocol/`、`cloud_sync_e2ee_documents/`、`cloud_sync_e2ee_store/` | Tauri `commands/cloud_sync_e2ee.rs`、系统凭据适配及 `src/lib/encryptedSyncUiBridge.ts`；见 [客户端边界](encrypted-cloud-sync.md) |
-| 旧手动同步 | Core `cloud_sync.rs`、`cloud_sync_types.rs`、`cloud_sync_validation.rs`、`cloud_sync_transaction.rs` | Tauri `commands/cloud_sync.rs`；仅保留旧有限字段协议，见 [旧同步合同](cloud-sync.md) |
-| Tauri 组装与系统能力 | `src-tauri/src/coordinator.rs`、`core_adapters.rs`、`tauri_coordinator_host.rs` | 窗口、热键、权限、平台输入与生命周期 |
-| Linux 原生接入 | `linux-egui/src/main.rs`、`lib.rs`、`backend.rs` | `audio/credentials/fcitx5/hotkeys/settings` 等 Host 模块；见 [交接](linux-egui-handoff/README.md) |
-| Android 集成 | `android/`、`src-tauri/src/android/` | `@android` 别名与 `merge-android-*.mjs` 生成链 |
-| iOS 应用与输入法 | `../ios/App/`、`../ios/Keyboard/`、`../ios/RecordingWidget/` | SwiftUI/UIKit 界面、独立 Rust Host、共享版本配置；见 [iOS 工程](../openless-all/ios/README.md) |
-| Windows 输入法 | `windows-ime/`、`src-tauri/src/windows_ime_*.rs` | 原生工程、IPC 协议、目标应用和安装检查 |
-
-Core 其余模块按领域列于 [架构模块地图](architecture.md)。平台缺口、事件签名与验收项由专项文档维护，本文件只提供定位。
-
-## 构建清单与生成文件
-
-| 文件或目录 | 作用与维护方式 |
+| 路径 | 职责与说明 |
 | --- | --- |
-| `package.json` / `package-lock.json` | npm 命令、前端依赖与锁定版本；脚本从应用目录执行 |
-| `Cargo.toml` / `Cargo.lock` | Core 与 Linux workspace；不覆盖 `src-tauri` |
-| `src-tauri/Cargo.toml` / `Cargo.lock` | Tauri Host 的独立依赖图；不再依赖旧 Qwen/MLX/Whisper 子模块 |
-| `src-tauri/backend-tests/Cargo.toml` | 独立 Rust 回归 crate，按 CI 选择平台执行 |
-| `vite.config.ts` / `tsconfig.json` | WebView 构建、TypeScript 与 Android 别名 |
-| `src-tauri/tauri.conf.json` / `src-tauri/capabilities/` | 应用元数据、初始窗口、打包与 Tauri 能力权限 |
-| `src-tauri/src/asr/local/experimental/` | 按需原生模块和独立 TextStream worker；生命周期见 [实验模型](experimental-local-asr.md) |
-| `src/lib/ipc/provider-descriptors.generated.json` | Core 导出的公开 provider 目录；生成命令见 [架构](architecture.md) |
-| `assets/remote-input/` / `assets/vocab-presets.json` | Tauri 与 Linux 共用的手机输入页面及内置词表；测试和格式化均读取这份资源 |
-| `contract/language-catalog.json` | 工作语言的原生保存值、显示代码、ASR 代码与 Apple locale；前端及 Core 直接共用，新增语种不分别修改三份映射 |
-| `src-tauri/gen/` | Tauri 平台生成目录；Android 手写源与合成脚本保留在 `android/`、`scripts/` |
-| `node_modules/`、`dist/`、各 `target/` | 依赖和构建产物，不作为源码或 docs 的事实来源 |
+| `src/App.tsx`、`src/main.tsx` | 前端入口、主题与语言初始化、`ProductOnboarding` / `FloatingShell` 主流程路由 |
+| `src/components/FloatingShell.tsx`、`SettingsModal.tsx`、`SpeakMoreUpdates.tsx` | 主窗口侧栏导航（`历史` / `词典` / `整理 Prompt` + 底部 `设置`）、设置容器与签名更新弹窗 |
+| `src/pages/History.tsx`、`Vocab.tsx`、`PromptEditor.tsx` | Speak More 核心三大主页面 |
+| `src/pages/product/`、`src/components/ProductOnboarding.tsx` | 单页五区设置（ASR/整理配置、本地模型、GitHub 私有同步）与四步首次引导 |
+| `src/lib/productNavigation.ts`、`src/styles/tokens.css`、`src/styles/speakMore.css` | 产品导航白名单/文案、基础设计 token 与 Speak More macOS 表面样式 |
+| `src/i18n/`、`src/lib/ipc/` | 多语言词条与 Typed IPC 封装（含 `mock-data.ts` 浏览器预览数据） |
+| `crates/openless-core/` | 核心业务 Rust crate：听写引擎、Prompt 组装与 VibeHub 词库、词典/历史/风格包仓储、GitHub 私有同步 |
+| `crates/micyou-dsp/`、`crates/micyou-infer/` | 音频降噪/回声消除 DSP 与内嵌推理权重 |
+| `crates/openless-capsule/`、`native-capsule/` | macOS 原生无边框录音胶囊 sidecar 与状态协议 |
+| `src-tauri/` | Tauri macOS Host、热键/麦克风/AX 回填、Keychain 凭据、本地实验 ASR 与 `speak_more_update.rs` |
+| `src-tauri/backend-tests/` | 独立 Rust 集成回归测试 crate |
+| `e2e/` | Playwright UI 测试（含 `product-setup.spec.ts`、`speak-more-update.spec.ts`） |
+| `scripts/` | `product-test-runner.mjs`、合约检查、macOS 签名与更新校验脚本 |
 
-检查命令集中在 [架构的验证入口](architecture.md)，版本与发布流程集中在 [RELEASING.md](../RELEASING.md)。不要在目录说明中复制易变的命令数量、分支领先数或单次测试结果。
-
-## 源码格式与注释
-
-应用目录的 `.editorconfig` 定义基础缩进和换行。TypeScript、JavaScript、CSS、HTML、JSON 与 shell 使用锁定版本的 Prettier，执行 `npm run format` 修改格式，执行 `npm run format:check` 检查。配置见 `.prettierrc.json`；生成文件和第三方源码不参与格式化。
-
-Rust 使用 rustfmt，分别覆盖根 workspace、`src-tauri/Cargo.toml` 与 `src-tauri/backend-tests/Cargo.toml`。C/C++ 使用 clang-format 23，遵循应用目录的 `.clang-format`。Android 手写 Kotlin 使用 ktfmt 0.64 的 `--kotlinlang-style --do-not-remove-unused-imports` 选项。
-
-注释说明当前职责、调用约束、生命周期与失败处理；涉及 FFI 时写明所有权和 ABI 前提。已完成任务的过程说明、失效文档引用及重复代码含义的注释应删除。对协议兼容或平台限制的说明保留必要依据。
+> **待清理的上游遗留目录**：`openless-all/ios/`、`openless-all/app/{android,harmony,linux-egui,mobile-ime,windows-ime,third_party/}`、`Casks/openless.rb` 与 `assets/people/` 均来自上游 OpenLess 多平台源码，目前不参与 Speak More macOS 产品构建与分发，计划在后续架构瘦身阶段逐步裁剪。

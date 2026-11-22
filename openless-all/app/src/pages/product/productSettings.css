@@ -95,7 +95,7 @@
     border-color 120ms ease-out;
 }
 .sm-settings-page button:hover {
-  background: var(--ol-hover, #f4f4f4);
+  background: var(--ol-surface-2);
 }
 .sm-settings-page button:disabled {
   opacity: 0.45;
@@ -223,7 +223,7 @@
 }
 .sm-model-select progress {
   width: 100%;
-  accent-color: #4b6fd4;
+  accent-color: var(--ol-blue);
 }
 .sm-input-controls {
   display: flex;

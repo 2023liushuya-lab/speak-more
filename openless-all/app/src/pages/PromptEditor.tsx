@@ -198,7 +198,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
         }}
       />
       {error && (
-        <p role="alert" style={{ color: 'var(--ol-red, #b44747)' }}>
+        <p role="alert" style={{ color: 'var(--ol-err)' }}>
           {error}
         </p>
       )}

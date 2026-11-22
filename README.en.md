@@ -3,12 +3,12 @@
 <p align="center">Speak more. Type less.</p>
 <p align="center"><a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.4">Download Beta</a> · <a href="README.md">中文</a></p>
 
-A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press once to start, press again to finish. Your speech is transcribed, cleaned up according to your own prompt, and inserted into the original input field. Messages are never sent automatically.
+A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press Fn anywhere to start, press again to finish. You can switch apps or move the cursor while recording and processing; your cleaned-up text is bound to the active editable field right before insertion, and messages are never sent automatically.
 
-- Local model downloads or cloud ASR with your own credentials.
+- Local model downloads (`SenseVoice Small` and `Qwen3-ASR 0.6B`) or cloud ASR with your own credentials.
 - A compatible LLM API, local Codex, or Claude Code for text cleanup.
 - Simple history, an importable personal dictionary, and one editable prompt.
-- Target validation prevents blind insertion after you change the app, editor or original text.
+- Target validation blocks password/secure fields and aborts blind insertion if the target or original text changes during commit.
 - Encrypted sync through your own private GitHub repository, limited to dictionary, prompt and input preferences. History, recordings and API keys are excluded.
 
 ![Dictionary preview](docs/images/speak-more/dictionary-preview.png)
@@ -29,7 +29,7 @@ Local ASR keeps recognition on the Mac. Cloud cleanup and Codex / Claude Code ma
 
 Real local long-audio inference, DeepSeek cleanup and guarded native insertion have been exercised. Systematic five-app acceptance and matched-audio Typeless benchmarking are unfinished. We do not claim Typeless performance parity.
 
-See the [usage guide](USAGE.md), [verification evidence](docs/acceptance/TENCENT-LONG-20261027.md), [contribution guide](CONTRIBUTING.md) and [issue forms](https://github.com/2023liushuya-lab/speak-more/issues/new/choose). Other-platform sources are inherited from upstream; this project's current delivery target is macOS.
+See the [usage guide](USAGE.md), [historical verification evidence (2026-10-27)](docs/archive/acceptance/TENCENT-LONG-20261027.md), [contribution guide](CONTRIBUTING.md) and [issue forms](https://github.com/2023liushuya-lab/speak-more/issues/new/choose). Other-platform sources are inherited from upstream; this project's current delivery target is macOS.
 
 ## License and provenance
 

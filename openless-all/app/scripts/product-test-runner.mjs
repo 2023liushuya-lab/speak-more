@@ -5,6 +5,7 @@ import { discoverTestFiles, runTestFiles } from './frontend-test-runner.mjs';
 const macContracts = new Set([
   'scripts/speak-more-brand.test.mjs',
   'scripts/speak-more-native-brand.test.mjs',
+  'scripts/speak-more-ui-hygiene-contract.test.mjs',
   'scripts/sign-macos-dev.test.mjs',
   'scripts/sign-macos-local.test.mjs',
   'scripts/product-native-isolation.test.mjs',
