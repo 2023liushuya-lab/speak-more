@@ -261,27 +261,6 @@ fn copy_to_clipboard(text: &str) -> bool {
     true
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn copy_to_clipboard(text: &str) -> bool {
-    #[cfg(target_os = "android")]
-    {
-        return crate::android::jni::android::with_android_env(|env, context| {
-            crate::android::jni::android::copy_to_clipboard(env, context, text)
-        })
-        .unwrap_or_else(|error| {
-            log::error!("[insertion] android clipboard failed: {error}");
-            false
-        });
-    }
-
-    #[cfg(target_os = "ios")]
-    {
-        let _ = text;
-        log::warn!("[insertion] mobile clipboard fallback unavailable");
-        false
-    }
-}
-
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn copy_to_clipboard_with_restore_plan(text: &str) -> Result<ClipboardRestorePlan, String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|e| e.to_string())?;

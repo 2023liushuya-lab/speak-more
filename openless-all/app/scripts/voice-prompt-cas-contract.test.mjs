@@ -29,9 +29,10 @@ assert.match(command, /Result<StylePack, openless_core::BackendError>/);
 const registration = read('src-tauri/src/lib.rs');
 assert.equal(
   (registration.match(/commands::save_voice_prompt,/g) ?? []).length,
-  2,
-  'both native handler lists register the command',
+  1,
+  'native desktop handler list registers the command',
 );
+assert.doesNotMatch(registration, /app_invoke_handler_mobile!/);
 assert.match(read('src/lib/ipc/style-packs.ts'), /invokeOrMock\([^]*?'save_voice_prompt'/);
 assert.match(read('src/lib/ipc/index.ts'), /saveVoicePrompt,/);
 console.log('Voice prompt CAS native/wrapper contract passed');

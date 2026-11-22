@@ -2,9 +2,6 @@
 
 pub mod commands;
 
-#[cfg(windows)]
-mod windows_job;
-
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -174,13 +171,6 @@ impl CodingAgentProcessAdapter for TauriCodingAgentProcessAdapter {
                 .kill_on_drop(true);
             #[cfg(unix)]
             command.process_group(0);
-            // Start suspended so no CLI code or descendants run before joining
-            // this operation's Job. Resume only after assigning ownership; CLI
-            // helpers also stay hidden behind the desktop UI.
-            #[cfg(windows)]
-            command.creation_flags(0x08000000 | 0x00000004);
-            #[cfg(windows)]
-            let job = windows_job::AgentProcessJob::new()?;
             if let Some(cwd) = &request.cwd {
                 command.current_dir(cwd);
             }
@@ -203,8 +193,6 @@ impl CodingAgentProcessAdapter for TauriCodingAgentProcessAdapter {
                 };
                 openless_core::BackendError::new(code, error.to_string())
             })?;
-            #[cfg(windows)]
-            job.assign_and_resume(&child, &cancel)?;
             // Keep the Unix process-group ID even if wait() reaps its leader
             // while a descendant still owns an inherited output pipe.
             #[cfg(unix)]

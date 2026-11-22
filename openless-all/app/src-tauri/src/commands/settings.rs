@@ -47,10 +47,8 @@ impl<'a> TauriSettingsRuntime<'a> {
         &self,
         target: &openless_core::WindowsKeyboardRuntimeTarget,
     ) -> Result<(), openless_core::BackendError> {
-        crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-            target.openless_language_profile_enabled,
-        )
-        .map_err(Self::platform_error)
+        let _ = target;
+        Ok(())
     }
 
     fn apply_hotkeys(
@@ -333,8 +331,6 @@ pub async fn set_settings(
     if remote_prev.use_system_proxy != prefs.use_system_proxy {
         crate::net::set_use_system_proxy(prefs.use_system_proxy);
     }
-    #[cfg(target_os = "android")]
-    coord.apply_android_overlay_settings_change(&remote_prev, &prefs);
     // refresh_tray_microphone_menu calls NSStatusItem.set_menu internally and must run on
     // the main thread. set_settings is an async Tauri command and is not on the macOS UI
     // main thread while executing; calling it directly from here trips the macOS main-thread
@@ -410,8 +406,6 @@ pub async fn set_settings(
     if previous.use_system_proxy != prefs.use_system_proxy {
         crate::net::set_use_system_proxy(prefs.use_system_proxy);
     }
-    #[cfg(target_os = "android")]
-    coord.apply_android_overlay_settings_change(&previous, &prefs);
     // Do not emit "prefs:changed" here directly: coord.backend().update_settings()
     // (called via persist_settings_preserving_update_channel above) already fires
     // a BackendEventKind::PreferencesChanged event that tauri_events.rs relays to
@@ -805,44 +799,8 @@ pub async fn app_check_update_with_channel(
     _timeout_ms: Option<u64>,
     channel: Option<UpdateChannel>,
 ) -> Result<Option<AppUpdateMetadata>, String> {
-    #[cfg(target_os = "android")]
-    {
-        let prefs = coord.backend().get_preferences();
-        let channel = effective_update_channel(channel, &prefs, env!("CARGO_PKG_VERSION"));
-        return crate::android::updater::check_update(channel).await;
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (coord, channel);
-        Err("应用内更新仅支持 Android".to_string())
-    }
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn app_download_and_install_android_update(
-    app: AppHandle,
-    url: String,
-    signature: String,
-    version: String,
-) -> Result<(), String> {
-    // Security: validate the URL before downloading to prevent SSRF (e.g. intranet metadata
-    // endpoints, localhost services). Only the known GitHub direct links and the fastgit
-    // mirror prefix are allowed.
-    const DIRECT_BASE: &str = "https://github.com/Open-Less/openless";
-    const MIRROR_BASE: &str = "https://fastgit.cc/https://github.com/Open-Less/openless";
-    if !url.starts_with(DIRECT_BASE) && !url.starts_with(MIRROR_BASE) {
-        return Err(format!("不信任的更新 URL，拒绝下载: {url}"));
-    }
-    #[cfg(target_os = "android")]
-    {
-        return crate::android::updater::download_and_install(app, url, signature, version).await;
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (app, url, signature, version);
-        Err("应用内更新仅支持 Android".to_string())
-    }
+    let _ = (coord, channel);
+    Err("应用内更新请使用 macOS Speak More 更新器".to_string())
 }
 
 /// Replace the single dictation binding under the existing settings transaction.

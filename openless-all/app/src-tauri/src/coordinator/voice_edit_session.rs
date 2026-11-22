@@ -24,9 +24,6 @@ pub(crate) struct VoiceEditHostState {
 
 #[derive(Clone)]
 pub(crate) enum VoiceEditNativeTarget {
-    #[cfg(target_os = "android")]
-    Android { generation: i64 },
-    #[cfg(not(target_os = "android"))]
     Desktop {
         target: crate::host_document::NativeVoiceEditTarget,
     },
@@ -454,78 +451,8 @@ pub(super) fn snapshot(inner: &Arc<Inner>) -> Option<VoiceEditSnapshot> {
 }
 
 fn capture_target() -> Result<(String, Option<TextSelection>, VoiceEditNativeTarget), String> {
-    #[cfg(target_os = "android")]
-    {
-        let raw = crate::android::capture_voice_edit_target()
-            .map_err(|e| format!("voiceEditTargetCaptureFailed:{e}"))?
-            .ok_or_else(|| "voiceEditTargetUnavailable".to_string())?;
-        let (generation, text, start, end) = parse_android_target(&raw)?;
-        return Ok((
-            text,
-            (start != end).then_some(TextSelection { start, end }),
-            VoiceEditNativeTarget::Android { generation },
-        ));
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let (text, selection, target) = crate::host_document::capture_voice_edit_target()?;
-        Ok((text, selection, VoiceEditNativeTarget::Desktop { target }))
-    }
-}
-
-#[cfg(target_os = "android")]
-fn parse_android_target(raw: &str) -> Result<(i64, String, u32, u32), String> {
-    let mut parts = raw.splitn(6, '|');
-    let generation = parts
-        .next()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let _package = parts
-        .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let _window = parts
-        .next()
-        .and_then(|value| value.parse::<i64>().ok())
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let start = parts
-        .next()
-        .and_then(|value| value.parse::<usize>().ok())
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let end = parts
-        .next()
-        .and_then(|value| value.parse::<usize>().ok())
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let text = parts
-        .next()
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?
-        .to_string();
-    let start = android_utf16_offset_to_char_offset(&text, start)
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    let end = android_utf16_offset_to_char_offset(&text, end)
-        .ok_or_else(|| "voiceEditTargetProtocolError".to_string())?;
-    Ok((generation, text, start, end))
-}
-
-/// Android accessibility reports selection offsets in UTF-16 code units while
-/// the core session contract uses Unicode scalar-value offsets. Convert only at
-/// code-point boundaries and fail closed for malformed/surrogate-split input;
-/// never index a UTF-8 `str` with an Android `usize` offset.
-fn android_utf16_offset_to_char_offset(text: &str, utf16_offset: usize) -> Option<u32> {
-    let mut units = 0usize;
-    for (char_offset, character) in text.chars().enumerate() {
-        if units == utf16_offset {
-            return u32::try_from(char_offset).ok();
-        }
-        units = units.checked_add(character.len_utf16())?;
-        if units > utf16_offset {
-            return None;
-        }
-    }
-    (units == utf16_offset)
-        .then(|| u32::try_from(text.chars().count()).ok())
-        .flatten()
+    let (text, selection, target) = crate::host_document::capture_voice_edit_target()?;
+    Ok((text, selection, VoiceEditNativeTarget::Desktop { target }))
 }
 
 fn apply_native_target(
@@ -534,31 +461,6 @@ fn apply_native_target(
     text: &str,
 ) -> Result<(), String> {
     match target {
-        #[cfg(target_os = "android")]
-        VoiceEditNativeTarget::Android { generation } => {
-            let backgrounded = crate::android::jni::android::with_android_env(|env, context| {
-                crate::android::jni::android::background_voice_edit_host(env, context)
-            })
-            .map_err(|error| format!("voiceEditReplaceFailed:{error}"))?;
-            if !backgrounded {
-                return Err("voiceEditTargetUnavailable".into());
-            }
-            // Each accessibility request already has a 500 ms IPC timeout.
-            let retry_deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
-            loop {
-                let result = crate::android::replace_voice_edit_target(*generation, text)
-                    .map_err(|error| format!("voiceEditReplaceFailed:{error}"))?;
-                if result == crate::android::accessibility::PASTE_RESULT_SUCCESS {
-                    return Ok(());
-                }
-                // Only temporary panel focus is retryable; rejected writes are never repeated.
-                if result != "NO_FOCUSED_EDITOR" || std::time::Instant::now() >= retry_deadline {
-                    return Err(format!("voiceEditReplaceFailed:{result}"));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-        }
-        #[cfg(not(target_os = "android"))]
         VoiceEditNativeTarget::Desktop { target } => {
             crate::host_document::apply_voice_edit_target(target, text, |text| {
                 let preferences = inner.backend.get_preferences();
@@ -643,20 +545,11 @@ fn non_empty_or_fallback(primary: &str, fallback: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{android_utf16_offset_to_char_offset, non_empty_or_fallback};
+    use super::non_empty_or_fallback;
 
     #[test]
     fn dictation_text_falls_back_to_raw_when_polish_is_empty() {
         assert_eq!(non_empty_or_fallback("  ", " raw "), "raw");
         assert_eq!(non_empty_or_fallback(" polished ", "raw"), "polished");
-    }
-
-    #[test]
-    fn android_utf16_offsets_convert_without_utf8_indexing() {
-        assert_eq!(android_utf16_offset_to_char_offset("a😀中", 0), Some(0));
-        assert_eq!(android_utf16_offset_to_char_offset("a😀中", 1), Some(1));
-        assert_eq!(android_utf16_offset_to_char_offset("a😀中", 3), Some(2));
-        assert_eq!(android_utf16_offset_to_char_offset("a😀中", 4), Some(3));
-        assert_eq!(android_utf16_offset_to_char_offset("a😀中", 2), None);
     }
 }

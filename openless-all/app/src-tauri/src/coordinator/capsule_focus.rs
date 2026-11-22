@@ -320,9 +320,6 @@ fn emit_capsule_payload_locked(
         return event_epoch;
     };
 
-    #[cfg(target_os = "android")]
-    crate::android::notify_capsule_state(&payload);
-
     // visible / translation are part of "this frame's capsule:state event payload" — they must
     // be computed at the call site (i.e. when the audio thread triggers emit_capsule); reading
     // them inside the main-thread closure would see the next frame's state, mismatching the

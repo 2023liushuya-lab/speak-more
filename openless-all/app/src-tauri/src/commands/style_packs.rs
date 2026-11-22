@@ -214,16 +214,6 @@ pub fn import_style_pack_from_zip(
             "file-path"
         }
     );
-    #[cfg(target_os = "android")]
-    if zip_path.starts_with("content://") {
-        let bytes = crate::android::jni::android::read_content_uri(
-            &zip_path,
-            crate::persistence::STYLE_PACK_ARCHIVE_MAX_COMPRESSED_BYTES,
-        )?;
-        return core
-            .import_style_pack_bytes(&bytes)
-            .map_err(|error| error.to_string());
-    }
     core.import_style_pack_path(std::path::Path::new(&zip_path))
         .map_err(|e| e.to_string())
 }

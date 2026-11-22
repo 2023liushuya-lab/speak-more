@@ -13,7 +13,7 @@
 | Tauri macOS Host | `src-tauri/`（crate `openless`） | `product_isolation.rs` 隔离门控、全局热键（`CGEventTap`）、麦克风采集、AX/剪贴板回填、Keychain 凭据、独立本地模型运行与签名应用内更新（`speak_more_update.rs`） |
 | 核心业务 Crate | `crates/openless-core/` + `crates/micyou-dsp/` + `crates/micyou-infer/` | 听写会话状态机（`dictation_engine.rs`）、结构化/VibeHub Prompt 组装（`prompt_compose.rs`）、个人词典、历史、GitHub 私有仓库加密同步（`github_private_sync/`）与本地文件存储 |
 
-> **上游遗留说明：** 原独立多平台目录（`ios/`、`android/`、`harmony/`、`linux-egui/`、`mobile-ime/`、`windows-ime/`、`third_party/`）以及前端已下线页面（`Overview`、`Marketplace`、`QaPanel`、`LessComputerPanel`、`Style`、`components/chat/` 等）已在第 4 阶段 Batch 1 移除；`src-tauri/` 与 `openless-core/` 中仍留有部分多平台与旧桌面后端兼容模块，当前由 `src/lib/productNavigation.ts` 与 `src-tauri/src/product_isolation.rs` 强制隔离屏蔽（待 Stage 4C/4D 裁剪），产品只提供上述 macOS Speak More 核心链路。
+> **上游遗留说明：** 原独立多平台目录（`ios/`、`android/`、`harmony/`、`linux-egui/`、`mobile-ime/`、`windows-ime/`、`third_party/`）、前端已下线页面（`Overview`、`Marketplace`、`QaPanel`、`LessComputerPanel`、`Style`、`components/chat/` 等），以及 `src-tauri/` 中纯 Android / Mobile / Windows Rust 模块与平台依赖（Stage 4C Batch 1）均已移除；`src-tauri/` 与 `openless-core/` 中仍留有部分旧桌面服务（`remote_server`、停用的 Q&A/划词工具服务与 `foundry` / `sherpa` 兼容包装）及大文件拆分项，当前由 `src/lib/productNavigation.ts` 与 `src-tauri/src/product_isolation.rs` 强制隔离屏蔽（待 Stage 4C-2 / 4D 裁剪），产品只提供上述 macOS Speak More 核心链路。
 
 ## 2. 听写与更新核心数据流
 

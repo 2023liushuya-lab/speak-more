@@ -92,12 +92,6 @@ pub fn set_shortcut_recording_active(coord: CoordinatorState<'_>, active: bool) 
 }
 
 #[tauri::command]
-#[cfg(not(mobile))]
-pub fn get_windows_ime_status() -> WindowsImeStatus {
-    crate::windows_ime_profile::get_windows_ime_status()
-}
-
-#[tauri::command]
 pub async fn list_microphone_devices(
     core: CoreState<'_>,
 ) -> Result<Vec<crate::recorder::MicrophoneDevice>, String> {
@@ -247,55 +241,16 @@ pub async fn stop_microphone_level_monitor(app: AppHandle) {
 /// target_path via plugin-dialog). The path comes from lib::log_dir_path() —
 /// mac: ~/Library/Logs/OpenLess/openless.log,
 /// windows: %LOCALAPPDATA%\OpenLess\Logs\openless.log.
-///
-/// On Android the dialog returns a `content://` URI which `std::fs::copy` cannot handle; write
-/// through the JNI ContentResolver instead, avoiding the 0-byte files caused by
-/// tauri-plugin-fs's detachFd.
 #[tauri::command]
 pub fn export_error_log(target_path: String) -> Result<(), String> {
     let src = resolve_openless_log_path()?;
-
-    #[cfg(target_os = "android")]
-    {
-        if target_path.starts_with("content://") {
-            let bytes = std::fs::read(&src).map_err(|e| format!("读取日志失败：{e}"))?;
-            return crate::android::jni::android::write_content_uri(&target_path, &bytes)
-                .map_err(|e| format!("复制日志失败：{e}"));
-        }
-        let path = target_path
-            .strip_prefix("file://")
-            .unwrap_or(target_path.as_str());
-        return std::fs::copy(&src, std::path::Path::new(path))
-            .map(|_| ())
-            .map_err(|e| format!("复制日志失败：{e}"));
-    }
-
-    #[cfg(not(target_os = "android"))]
-    {
-        std::fs::copy(&src, std::path::Path::new(&target_path))
-            .map(|_| ())
-            .map_err(|e| format!("复制日志失败：{e}"))
-    }
-}
-
-/// Android：直接把当前会话日志写入公共 Downloads，绕过部分 ROM 上
-/// 无法正常弹出的 CREATE_DOCUMENT / SAF 保存对话框。
-#[cfg(target_os = "android")]
-#[tauri::command]
-pub fn export_error_log_to_downloads(file_name: String) -> Result<String, String> {
-    let src = resolve_openless_log_path()?;
-    let bytes = std::fs::read(&src).map_err(|e| format!("读取日志失败：{e}"))?;
-    crate::android::jni::android::write_public_download(&file_name, &bytes)
-        .map_err(|e| format!("导出日志失败：{e}"))
+    std::fs::copy(&src, std::path::Path::new(&target_path))
+        .map(|_| ())
+        .map_err(|e| format!("复制日志失败：{e}"))
 }
 
 fn resolve_openless_log_path() -> Result<std::path::PathBuf, String> {
-    let mut candidates = Vec::new();
-    #[cfg(target_os = "android")]
-    {
-        candidates.extend(crate::persistence::android_openless_log_candidates());
-    }
-    candidates.push(crate::log_dir_path().join("openless.log"));
+    let candidates = [crate::log_dir_path().join("openless.log")];
 
     if let Some(src) = candidates.iter().find(|path| path.exists()) {
         return Ok(src.clone());

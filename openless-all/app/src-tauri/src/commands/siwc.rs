@@ -66,33 +66,11 @@ pub async fn siwc_action(
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            #[cfg(target_os = "android")]
-            {
-                if crate::android::siwc_authorization_lease(true).is_err() {
-                    let _ = service.cancel_sign_in(&channel_id).await;
-                    return Err(openless_core::siwc::error("browser_failed").to_string());
-                }
-                let service = service.clone();
-                let channel = channel_id.clone();
-                let attempt = launch.attempt_id.clone();
-                tokio::spawn(async move {
-                    while service.authorizing(&channel, &attempt) {
-                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                    }
-                    let _ = crate::android::siwc_authorization_lease(false);
-                });
-            }
-            #[cfg(not(target_os = "android"))]
             let opened = {
                 use tauri_plugin_shell::ShellExt;
                 app.shell()
                     .open(launch.authorization_url(), None)
                     .map_err(|_| ())
-            };
-            #[cfg(target_os = "android")]
-            let opened = {
-                let _ = app;
-                crate::external_url::open_external_url(launch.authorization_url()).map_err(|_| ())
             };
             if opened.is_err() {
                 let _ = service.cancel_sign_in(&channel_id).await;

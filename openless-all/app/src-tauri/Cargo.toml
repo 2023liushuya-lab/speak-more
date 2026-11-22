@@ -41,8 +41,6 @@ serde_json = "1"
 semver = "1"
 # OpenRouter ASR 把音频以标准 base64（带 padding）放进 JSON body（issue #582）。
 base64 = "0.22"
-# Android in-app updater and host tests for Tauri-wrapped minisign pubkey/signature.
-minisign-verify = "0.2"
 sha2 = "0.10"
 # 讯飞 RTASR/IFASR 签名：signa = Base64(HmacSHA1(MD5(appid + ts), apiKey))。
 md-5 = "0.10"
@@ -76,15 +74,21 @@ regex = "1"
 bytes = "1"
 url = "2"
 raw-window-handle = "0.6"
-# Audio capture — shared across desktop and mobile.
+# Audio capture.
 # Keep Windows COM objects on their owning audio thread; see vendor/cpal/OPENLESS_PATCH.md.
 cpal = { version = "=0.15.3", path = "vendor/cpal" }
 
-[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-tauri-plugin-fs = "2.7.1"
+[target.'cfg(target_os = "macos")'.dependencies.keyring]
+version = "3.6.3"
+default-features = false
+features = ["apple-native"]
 
-# Desktop-only plugins, hotkey/insertion helpers, and tray-icon (not built for mobile).
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+[target.'cfg(unix)'.dependencies]
+# PIN persistence and owned optional-worker process groups use Unix primitives.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Desktop plugins, hotkey/insertion helpers, and tray-icon (macOS-only host).
 openless-capsule = { path = "../crates/openless-capsule", features = ["host"] }
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 tauri = { version = "=2.12.4", features = ["macos-private-api", "tray-icon"] }
@@ -104,34 +108,7 @@ axum = { version = "^0.7", default-features = false, features = ["ws", "http1", 
 hyper = { version = "^1", features = ["server", "http1"] }
 hyper-util = { version = "^0.1", features = ["tokio", "server-auto", "server", "http1"] }
 tower = { version = "^0.5", features = ["util"] }
-
-[target.'cfg(target_os = "macos")'.dependencies.keyring]
-version = "3.6.3"
-default-features = false
-features = ["apple-native"]
-
-[target.'cfg(target_os = "windows")'.dependencies.keyring]
-version = "3.6.3"
-default-features = false
-features = ["windows-native"]
-
-[target.'cfg(unix)'.dependencies]
-# PIN persistence and owned optional-worker process groups use Unix primitives.
-libc = "0.2"
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-ndk-context = "0.1"
-tao = "0.35"
-
-# Local ASR on arm64 Android: the crate has no Android prebuilt download, so
-# scripts/run-android-tauri-build.mjs points SHERPA_ONNX_LIB_DIR at the
-# verified official libraries (scripts/sherpa-onnx-android.mjs) and ships them
-# in jniLibs. Other Android ABIs stay cloud-only.
-[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
-sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["shared"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.7"
 sherpa-onnx = { version = "=1.13.8", default-features = false, features = ["static"] }
 security-framework = "=3.7.0"
 block2 = "0.5"
@@ -148,42 +125,6 @@ objc2-foundation = "0.2"
 # （app workspace 靠 winit 的 feature union 掩盖了它，src-tauri 无 winit）。
 objc2-app-kit = { version = "0.2", features = ["NSPanel", "NSResponder", "NSWindow"] }
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2" }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows-core = "0.58"
-foundry-local-sdk = { version = "=1.2.1", features = ["winml"] }
-raw-window-handle = "0.6"
-sherpa-onnx = { version = "1.13.2", default-features = false, features = ["static"] }
-windows = { version = "0.58", features = [
-  "implement",
-  "Win32_UI_Accessibility",
-  "Win32_System_Variant",
-  "Win32_Foundation",
-  "Win32_Globalization",
-  "Win32_Graphics_Dwm",
-  "Win32_Graphics_Gdi",
-  "Win32_Media_Audio",
-  "Win32_Media_Audio_Endpoints",
-  "Win32_Security",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Com",
-  "Win32_System_DataExchange",
-  "Win32_System_Diagnostics_ToolHelp",
-  "Win32_System_JobObjects",
-  "Win32_System_Ole",
-  "Win32_System_Registry",
-  "Win32_System_Threading",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_Shell",
-  "Win32_UI_TextServices",
-  "Win32_UI_WindowsAndMessaging",
-] }
-winreg = "0.52"
-
-# 跨平台磨砂层（macOS NSVisualEffectView / Windows Mica）。
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-window-vibrancy = "0.7"
 
 [features]
 default = ["custom-protocol"]
