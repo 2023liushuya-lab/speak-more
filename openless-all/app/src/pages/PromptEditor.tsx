@@ -9,6 +9,7 @@ import {
   persistSinglePrompt,
   type PromptComparison,
 } from '../lib/singlePrompt';
+import { Btn } from './_atoms';
 import DEFAULT_PROMPT from '../assets/default-voice-prompt.md?raw';
 
 export interface PromptEditorHandle {
@@ -168,10 +169,9 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
       <header>
         <h1 style={{ margin: 0, fontSize: 28 }}>整理 Prompt</h1>
         <p style={{ color: 'var(--ol-ink-3)', lineHeight: 1.7 }}>
-          按照你的习惯整理口述。只有一个 Prompt，不需要选择表达模式。
+          设置口述文字的整理规则，保存后对后续输入生效。
         </p>
       </header>
-      {!isTauri && <p role="note">浏览器演示：此页使用模拟数据，不代表桌面服务已连接。</p>}
       <label htmlFor="voice-prompt">
         整理规则 <span style={{ color: 'var(--ol-ink-3)' }}>{dirty ? '· 未保存' : ''}</span>
       </label>
@@ -186,7 +186,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
         spellCheck={false}
         style={{
           flex: 1,
-          minHeight: 420,
+          minHeight: 220,
           resize: 'vertical',
           borderRadius: 12,
           padding: 20,
@@ -327,7 +327,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
         </div>
       )}
       <footer style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-        <button
+        <Btn
           disabled={loading || saving || !!comparison}
           onClick={() => {
             if (window.confirm('将编辑区恢复为默认 Prompt？点击保存后生效。')) {
@@ -337,13 +337,14 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
           }}
         >
           恢复默认
-        </button>
-        <button
+        </Btn>
+        <Btn
+          variant="primary"
           disabled={loading || saving || !!comparison || !pack || !text.trim()}
           onClick={() => void save()}
         >
           {saving ? '正在保存…' : '保存'}
-        </button>
+        </Btn>
       </footer>
     </section>
   );

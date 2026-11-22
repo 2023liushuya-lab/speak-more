@@ -184,37 +184,7 @@ export function Vocab() {
     });
   return (
     <section className="sm-content-page sm-vocab-page" style={{ minHeight: 0 }}>
-      <PageHeader
-        title="个人词典"
-        desc="让常用词按你希望的写法出现。"
-        right={
-          <>
-            <Btn
-              icon="download"
-              disabled={busy || loading || loadError}
-              onClick={() => void download()}
-            >
-              下载词典
-            </Btn>
-            <Btn
-              icon="upload"
-              title="UTF-8 TXT，每行一个词，文件不超过 2 MB。"
-              disabled={busy || loading || loadError}
-              onClick={choose}
-            >
-              导入词典
-            </Btn>
-            <Btn
-              icon="download"
-              title="下载 TXT 模板，按每行一个词填写。"
-              disabled={busy}
-              onClick={() => void downloadTemplate()}
-            >
-              下载模板
-            </Btn>
-          </>
-        }
-      />
+      <PageHeader title="个人词典" desc="让常用词按你希望的写法出现。" />
       <input
         ref={fileInput}
         type="file"
@@ -231,7 +201,7 @@ export function Vocab() {
           void add();
         }}
         className="sm-vocab-add"
-        style={{ display: 'flex', gap: 12, marginBottom: 24 }}
+        style={{ display: 'flex', gap: 8 }}
       >
         <input
           aria-label="输入词语"
@@ -248,7 +218,7 @@ export function Vocab() {
       <p
         role="status"
         aria-live="polite"
-        style={{ fontSize: 13, color: 'var(--ol-ink-3)', minHeight: 18 }}
+        style={{ fontSize: 13, color: 'var(--ol-ink-3)', margin: message ? '8px 0' : 0 }}
       >
         {message}
       </p>
@@ -300,17 +270,34 @@ export function Vocab() {
           </div>
         </div>
       )}
-      {items.map((item) => (
-        <div
-          key={item.id}
-          style={{
-            display: 'flex',
-            gap: 12,
-            alignItems: 'center',
-            padding: '20px 4px',
-            borderBottom: '1px solid var(--ol-line)',
-          }}
+      <div className="sm-vocab-tools">
+        <h2>词条{!loading && !loadError && ` · ${items.length}`}</h2>
+        <Btn
+          icon="download"
+          disabled={busy || loading || loadError}
+          onClick={() => void download()}
         >
+          下载词典
+        </Btn>
+        <Btn
+          icon="upload"
+          title="UTF-8 TXT，每行一个词，文件不超过 2 MB。"
+          disabled={busy || loading || loadError}
+          onClick={choose}
+        >
+          导入词典
+        </Btn>
+        <Btn
+          icon="download"
+          title="下载 TXT 模板，按每行一个词填写。"
+          disabled={busy}
+          onClick={() => void downloadTemplate()}
+        >
+          下载模板
+        </Btn>
+      </div>
+      {items.map((item) => (
+        <div key={item.id} className="sm-vocab-row">
           {editing === item.id ? (
             <>
               <input

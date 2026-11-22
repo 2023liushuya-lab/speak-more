@@ -99,7 +99,6 @@ export function ProductSettings({
     <div className="sm-settings-page" data-product-settings="single-page">
       <header>
         <h1>设置</h1>
-        <p>按你的习惯，配置语音输入。</p>
         <button type="button" onClick={() => window.dispatchEvent(new Event('speakmore:setup'))}>
           重新配置向导
         </button>

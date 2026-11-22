@@ -310,21 +310,8 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
           const failure = historyFailure(item);
           const recovery = recoveryFor(item);
           return (
-            <article
-              key={item.id}
-              style={{
-                display: 'grid',
-                gridTemplateColumns: '120px minmax(0, 1fr) auto',
-                gap: 18,
-                padding: '24px 0',
-                borderBottom: '1px solid var(--ol-line)',
-                alignItems: 'start',
-              }}
-            >
-              <time
-                dateTime={item.createdAt}
-                style={{ fontSize: 13, color: 'var(--ol-ink-3)', lineHeight: 1.8 }}
-              >
+            <article key={item.id} className="sm-history-entry">
+              <time dateTime={item.createdAt}>
                 {new Date(item.createdAt).toLocaleString(undefined, {
                   year: 'numeric',
                   month: '2-digit',
