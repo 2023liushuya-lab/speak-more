@@ -2,7 +2,7 @@
 <h1 align="center">Speak More</h1>
 <p align="center">多说话，少打字。</p>
 <p align="center">macOS 语音输入 · 本地或云端识别 · 自定义文字整理 · 填入当前输入框</p>
-<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.3">下载 Beta</a> · <a href="USAGE.md">使用指南</a> · <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">反馈问题</a> · <a href="README.en.md">English</a></p>
+<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.4">下载 Beta</a> · <a href="USAGE.md">使用指南</a> · <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">反馈问题</a> · <a href="README.en.md">English</a></p>
 
 Speak More 是基于 [OpenLess](https://github.com/Open-Less/openless) 改造的 macOS 语音输入工具。按一下快捷键开始说话，再按一下结束；识别并整理后，文字填到你原来的输入位置，不会自动发送消息。
 
@@ -25,11 +25,11 @@ Speak More 是基于 [OpenLess](https://github.com/Open-Less/openless) 改造的
 
 ## 安装与第一次使用
 
-当前下载版本为 **0.1.0-beta.3**（2026-11-22）。默认听写整理现已收录 VibeHub 八类 360 个术语，可按需求描述补进草稿。
+当前下载版本为 **0.1.0-beta.4**（2026-11-22）。此版支持客户端内检查更新。旧版用户请手动安装一次，此后可在客户端点击「更新并重启」。
 
 当前安装包：**macOS 14+、Apple Silicon（M 系列）**。Intel 版尚未提供。
 
-1. 从 [Releases](https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.3) 下载 DMG，打开后把 **Speak More** 拖入“应用程序”。
+1. 从 [Releases](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.4) 下载 DMG，打开后把 **Speak More** 拖入“应用程序”。
 2. 从“应用程序”打开，按引导授权麦克风与辅助功能。
 3. 选择并下载本地模型，或填写自己的云服务凭据；连接文字整理服务。
 4. 把光标放进输入框，按快捷键开始，再按一次结束。默认 Fn，可在设置中修改。

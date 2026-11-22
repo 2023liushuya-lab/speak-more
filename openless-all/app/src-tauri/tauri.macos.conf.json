@@ -35,7 +35,8 @@
       "endpoints": [
         "https://raw.githubusercontent.com/2023liushuya-lab/speak-more-downloads/main/latest.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM2MERBNjU5OTI0RkE0MkYKUldRdnBFK1NXYVlOeHY2dzQrWHlEMEcwendPYzFuRndoUkM5M25YeEpQTmVMK2lWWkRVTWtUdHYK"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM2MERBNjU5OTI0RkE0MkYKUldRdnBFK1NXYVlOeHY2dzQrWHlEMEcwendPYzFuRndoUkM5M25YeEpQTmVMK2lWWkRVTWtUdHYK",
+      "requireSignedVersion": true
     }
   }
 }
