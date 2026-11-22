@@ -6,12 +6,11 @@ import { discoverTestFiles, runTestFiles } from './frontend-test-runner.mjs';
 
 const discovered = discoverTestFiles();
 for (const expected of [
-  'scripts/check-android-updater-pubkey.mjs',
-  'scripts/less-computer-opencode-contract.test.mjs',
   'scripts/macos-capsule-spaces-contract.test.mjs',
   'scripts/macos-audio-usage-description-contract.test.mjs',
-  'scripts/repository-owner-contract.test.mjs',
-  'scripts/windows-ui-config.test.mjs',
+  'scripts/speak-more-brand.test.mjs',
+  'scripts/speak-more-ui-hygiene-contract.test.mjs',
+  'scripts/stage3-governance-contract.test.mjs',
   'src/lib/hotkeySideModifiers.test.ts',
   'src/lib/windowHotkeyFallback.test.ts',
 ]) {

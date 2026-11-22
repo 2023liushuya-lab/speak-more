@@ -2,29 +2,35 @@
 // All keys are camelCase (Rust serializes with #[serde(rename_all = "camelCase")]).
 // PolishMode is an exception — Rust uses lowercase serialization.
 
-import type {
-  AndroidAccessibilityStatus,
-  AndroidInsertStrategy,
-  AndroidOverlayActivationMode,
-  AndroidOverlayCancelSwipeDirection,
-  AndroidOverlayGestureAction,
-  AndroidOverlayGestureActions,
-  AndroidOverlayLeftSwipeAction,
-  AndroidOverlayStatus,
-  AndroidOverlayTrigger,
-} from '../../android/frontend/lib/androidTypes';
+// Minimal Android wire-compatibility types preserved for Preferences JSON parity with openless-core.
+export type AndroidInsertStrategy = 'accessibility' | 'clipboard';
+export type AndroidOverlayTrigger = 'background' | 'keyboard' | 'always' | 'never';
+export type AndroidOverlayActivationMode = 'tap' | 'long_press';
+export type AndroidOverlayLeftSwipeAction = 'translation' | 'style_pack';
+export type AndroidOverlayCancelSwipeDirection = 'up' | 'down';
+export type AndroidOverlayGestureAction =
+  'none' | 'quick_note' | 'translation' | 'style_pack' | 'cancel' | 'qa' | 'voice_edit';
 
-export type {
-  AndroidAccessibilityStatus,
-  AndroidInsertStrategy,
-  AndroidOverlayActivationMode,
-  AndroidOverlayCancelSwipeDirection,
-  AndroidOverlayGestureAction,
-  AndroidOverlayGestureActions,
-  AndroidOverlayLeftSwipeAction,
-  AndroidOverlayStatus,
-  AndroidOverlayTrigger,
-};
+export interface AndroidOverlayGestureActions {
+  up: AndroidOverlayGestureAction;
+  down: AndroidOverlayGestureAction;
+  left: AndroidOverlayGestureAction;
+  right: AndroidOverlayGestureAction;
+}
+
+export interface AndroidOverlayStatus {
+  permission: 'granted' | 'notGranted' | 'notAndroid';
+  overlayVisible: boolean;
+  message: string;
+}
+
+export interface AndroidAccessibilityStatus {
+  state: 'enabled' | 'notEnabled' | 'notAndroid';
+  enabled: boolean;
+  operational?: boolean;
+  message?: string;
+  messageKey: string;
+}
 
 export type PolishMode = 'raw' | 'light' | 'structured' | 'formal';
 

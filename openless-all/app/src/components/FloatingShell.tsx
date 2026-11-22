@@ -27,24 +27,10 @@ import { AudioCueListener } from './AudioCue';
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((m) => ({ default: m.SettingsModal })),
 );
-import { Overview } from '../pages/Overview';
 const History = lazy(() => import('../pages/History').then((m) => ({ default: m.History })));
 const Vocab = lazy(() => import('../pages/Vocab').then((m) => ({ default: m.Vocab })));
 const PromptEditor = lazy(() =>
   import('../pages/PromptEditor').then((m) => ({ default: m.PromptEditor })),
-);
-const Marketplace = lazy(() =>
-  import('../pages/Marketplace').then((m) => ({ default: m.Marketplace })),
-);
-const Translation = lazy(() =>
-  import('../pages/Translation').then((m) => ({ default: m.Translation })),
-);
-const SelectionAsk = lazy(() =>
-  import('../pages/SelectionAsk').then((m) => ({ default: m.SelectionAsk })),
-);
-const QuickNote = lazy(() => import('../pages/QuickNote').then((m) => ({ default: m.QuickNote })));
-const Corrections = lazy(() =>
-  import('../pages/Corrections').then((m) => ({ default: m.Corrections })),
 );
 import { IS_BETA_BUILD } from '../lib/appVersion';
 import {
@@ -78,24 +64,18 @@ import { useMobileLayout, useConservativeLayout } from '../lib/useMobileLayout';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { useAppState, type AppTab } from '../state/useAppState';
 
-const MORE_TAB_IDS: AppTab[] = ['vocab', 'translation', 'selectionAsk', 'quickNote', 'corrections'];
-const STYLE_TAB_IDS: AppTab[] = ['style', 'marketplace'];
+const MORE_TAB_IDS: AppTab[] = ['vocab'];
+const STYLE_TAB_IDS: AppTab[] = ['style'];
 
 /** Reserve the native traffic-light strip before the sidebar's version row. */
 const MAC_TRAFFIC_LIGHT_CLEARANCE = 44;
 const SIDEBAR_WIDTH = 226;
 
-/** tab → page component map (renders main content; decoupled from the sidebar tree, includes pages not listed there directly). */
-const PAGE_CMP: Record<Exclude<AppTab, 'localAsr'>, ComponentType> = {
-  overview: Overview,
+/** tab → page component map (renders main content; decoupled from the sidebar tree). */
+const PAGE_CMP: Partial<Record<AppTab, ComponentType>> = {
   history: History,
   vocab: Vocab,
   style: PromptEditor,
-  marketplace: Marketplace,
-  translation: Translation,
-  selectionAsk: SelectionAsk,
-  quickNote: QuickNote,
-  corrections: Corrections,
 };
 
 /** Main nav: direct entries and expandable groups; page components resolve through PAGE_CMP. */
@@ -168,50 +148,77 @@ function FloatingShellBody({
     if (!isTauriNow()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(async ({listen}) => {
-      const update = (state: string) => { if (!cancelled) setModelBusy(!['idle','hidden','done','cancelled','error','success'].includes(state)); };
-      unlisten = await listen<{state:string}>('capsule:state', event => update(event.payload.state));
-      if (cancelled) { unlisten(); return; }
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      const update = (state: string) => {
+        if (!cancelled)
+          setModelBusy(
+            !['idle', 'hidden', 'done', 'cancelled', 'error', 'success'].includes(state),
+          );
+      };
+      unlisten = await listen<{ state: string }>('capsule:state', (event) =>
+        update(event.payload.state),
+      );
+      if (cancelled) {
+        unlisten();
+        return;
+      }
       const frame = await getCapsuleSnapshot();
       if (frame) update(frame.state);
     });
-    return () => { cancelled = true; unlisten?.(); };
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
   }, []);
   useEffect(() => {
     if (!isTauriNow()) return;
-    void import('@tauri-apps/api/core').then(({invoke}) => invoke('set_prompt_close_guard', {dirty:(currentTab === 'style' && !settingsOpen) || promptDirty || promptSaving}));
+    void import('@tauri-apps/api/core').then(({ invoke }) =>
+      invoke('set_prompt_close_guard', {
+        dirty: (currentTab === 'style' && !settingsOpen) || promptDirty || promptSaving,
+      }),
+    );
   }, [currentTab, settingsOpen, promptDirty, promptSaving]);
   useEffect(() => {
     if (!isTauriNow()) return;
     let disposed = false;
     let off: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(async ({listen}) => {
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
       off = await listen('product:close-requested', async () => {
         if (disposed) return;
         if (await promptEditor.current?.requestLeave()) {
-          const {invoke} = await import('@tauri-apps/api/core');
+          const { invoke } = await import('@tauri-apps/api/core');
           await invoke('complete_product_window_close');
         }
       });
       if (disposed) off();
     });
-    return () => { disposed = true; off?.(); };
+    return () => {
+      disposed = true;
+      off?.();
+    };
   }, []);
   useEffect(() => {
     if (!isTauriNow()) return;
     let disposed = false;
     let off: (() => void) | undefined;
-    void import('@tauri-apps/api/event').then(async ({listen}) => {
-      off = await listen<number>('product:exit-requested', async ({payload:count}) => {
+    void import('@tauri-apps/api/event').then(async ({ listen }) => {
+      off = await listen<number>('product:exit-requested', async ({ payload: count }) => {
         if (disposed) return;
         if (promptEditor.current && !(await promptEditor.current.requestLeave())) return;
-        if (count > 0 && !window.confirm(`还有 ${count} 条仅保存在内存中的待处理结果。退出后会丢失，仍要退出吗？`)) return;
-        const {invoke} = await import('@tauri-apps/api/core');
+        if (
+          count > 0 &&
+          !window.confirm(`还有 ${count} 条仅保存在内存中的待处理结果。退出后会丢失，仍要退出吗？`)
+        )
+          return;
+        const { invoke } = await import('@tauri-apps/api/core');
         await invoke('confirm_product_exit');
       });
       if (disposed) off();
     });
-    return () => { disposed = true; off?.(); };
+    return () => {
+      disposed = true;
+      off?.();
+    };
   }, []);
   const displayTab = usePageTransition(currentTab, pageRef, mobile);
 
@@ -225,7 +232,7 @@ function FloatingShellBody({
     applyConservativeLayout(prefs?.conservativeLayout === true);
   }, [prefs?.stackedRowLayout, prefs?.conservativeLayout]);
 
-  const Page = PAGE_CMP[displayTab as Exclude<AppTab, 'localAsr'>] ?? Overview;
+  const Page = PAGE_CMP[displayTab] ?? History;
 
   // Group expansion: default-expand the group containing the current page; the user
   // toggles via group titles.
@@ -344,7 +351,19 @@ function FloatingShellBody({
         background: 'var(--ol-app-shell-bg)',
       }}
     >
-      {!isTauriNow() && <div role="note" style={{padding:'6px 16px',fontSize:12,color:'var(--ol-ink-3)',borderBottom:'1px solid var(--ol-border)'}}>浏览器预览：服务、权限和历史使用模拟数据，请在桌面应用中配置和录音。</div>}
+      {!isTauriNow() && (
+        <div
+          role="note"
+          style={{
+            padding: '6px 16px',
+            fontSize: 12,
+            color: 'var(--ol-ink-3)',
+            borderBottom: '1px solid var(--ol-border)',
+          }}
+        >
+          浏览器预览：服务、权限和历史使用模拟数据，请在桌面应用中配置和录音。
+        </div>
+      )}
       {mobile && (
         <div
           ref={(element) => {
@@ -442,11 +461,7 @@ function FloatingShellBody({
                 if (node.kind === 'item') {
                   const active = !settingsOpen && currentTab === node.id;
                   return (
-                    <Tooltip
-                      key={node.id}
-                      content={PRODUCT_NAV_HINTS[node.id]}
-                      placement="right"
-                    >
+                    <Tooltip key={node.id} content={PRODUCT_NAV_HINTS[node.id]} placement="right">
                       <button
                         onClick={() => setCurrentTab(node.id)}
                         onPointerEnter={() => preloadPage(node.id)}
@@ -590,69 +605,74 @@ function FloatingShellBody({
                     when the page content overflows
                   - height:100% pages (History's two columns): 100% resolves against the
                     wrapper's fixed height so each column's own overflow:auto can scroll */}
-            {settingsOpen ? <Suspense fallback={<PageSkeleton rows={5}/>}><SettingsModal os={os} modelBusy={modelBusy} accountSync={<GitHubSync/>} onEditPrompt={() => { void setCurrentTab('style'); }} onClose={() => setSettingsOpen(false)}/></Suspense> : <div
-              ref={pageRef}
-              key={displayTab}
-              data-ol-page={displayTab}
-              // issue #243: all tabs allow overflow:auto so bottom content stays
-              //   reachable when the window shrinks or copy grows (Codex P1: overview
-              //   used hidden, leaving the Recent card fully invisible after shrinking).
-              //   - Overview uses its internal flex to grow the bottom row to fill;
-              //     at normal size the content fits exactly → no scrollbar; a thin
-              //     scrollbar appears only when it truly overflows.
-              //   - Other tabs use the thin scrollbar too.
-              className="ol-thinscroll ol-scroll-fade"
-              // Overview is a fixed single-screen page (overflow hidden, never scrolls):
-              // no scrollbar gutter reserved.
-              style={{
-                flex: 1,
-                minHeight: 0,
-                // Overview is a fixed single-screen page: no scrolling; all dashboards
-                // fit one screen with heights distributed by Overview.tsx's internal
-                // flex; other pages keep the thin scrollbar.
-                overflow: 'auto',
-                padding: mobile
-                  ? '16px 16px calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
-                  : displayTab === 'overview'
-                    ? `${os === 'mac' ? 64 : 56}px 28px 24px`
+            {settingsOpen ? (
+              <Suspense fallback={<PageSkeleton rows={5} />}>
+                <SettingsModal
+                  os={os}
+                  modelBusy={modelBusy}
+                  accountSync={<GitHubSync />}
+                  onEditPrompt={() => {
+                    void setCurrentTab('style');
+                  }}
+                  onClose={() => setSettingsOpen(false)}
+                />
+              </Suspense>
+            ) : (
+              <div
+                ref={pageRef}
+                key={displayTab}
+                data-ol-page={displayTab}
+                // issue #243: all tabs allow overflow:auto so bottom content stays
+                //   reachable when the window shrinks or copy grows (Codex P1: overview
+                //   used hidden, leaving the Recent card fully invisible after shrinking).
+                //   - Overview uses its internal flex to grow the bottom row to fill;
+                //     at normal size the content fits exactly → no scrollbar; a thin
+                //     scrollbar appears only when it truly overflows.
+                //   - Other tabs use the thin scrollbar too.
+                className="ol-thinscroll ol-scroll-fade"
+                // Overview is a fixed single-screen page (overflow hidden, never scrolls):
+                // no scrollbar gutter reserved.
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  // Overview is a fixed single-screen page: no scrolling; all dashboards
+                  // fit one screen with heights distributed by Overview.tsx's internal
+                  // flex; other pages keep the thin scrollbar.
+                  overflow: 'auto',
+                  padding: mobile
+                    ? '16px 16px calc(16px + env(safe-area-inset-bottom, 0px) + 56px)'
                     : `${os === 'mac' ? 64 : 56}px 28px 32px`,
-                // position:relative lets the page's "saved" toast anchor at absolute
-                // top:16 right:16 to this console card's corner instead of stretching
-                // across the page header as a full-width banner.
-                position: 'relative',
-                display: 'flex',
-                flexDirection: 'column',
-              }}
-            >
-              <Suspense fallback={<PageSkeleton />}>
-                {displayTab === 'overview' ? (
-                  <Overview
-                    onOpenHistory={() => setCurrentTab('history')}
-                    onOpenSettings={openSettings}
-                  />
-                ) : (
+                  // position:relative lets the page's "saved" toast anchor at absolute
+                  // top:16 right:16 to this console card's corner instead of stretching
+                  // across the page header as a full-width banner.
+                  position: 'relative',
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                <Suspense fallback={<PageSkeleton />}>
                   <div
                     className={conservative ? 'ol-conservative-scope' : undefined}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
-                      // Keep the usage-guide content height so the outer scroll area's
-                      // bottom-nav spacing applies.
-                      flex: displayTab === 'selectionAsk' ? '1 0 auto' : 1,
+                      flex: 1,
                       minHeight: 0,
                     }}
                   >
                     {displayTab === 'style' ? (
-                      <PromptEditor ref={promptEditor} onDirtyChange={setPromptDirty} onBusyChange={setPromptSaving} />
-                    ) : displayTab === 'selectionAsk' ? (
-                      <SelectionAsk onOpenShortcuts={() => openSettings('shortcuts')} />
+                      <PromptEditor
+                        ref={promptEditor}
+                        onDirtyChange={setPromptDirty}
+                        onBusyChange={setPromptSaving}
+                      />
                     ) : (
                       <Page />
                     )}
                   </div>
-                )}
-              </Suspense>
-            </div>}
+                </Suspense>
+              </div>
+            )}
           </main>
         </div>
       </div>
@@ -778,18 +798,12 @@ function preloadPage(tab: AppTab) {
         ? import('../pages/Vocab')
         : tab === 'style'
           ? import('../pages/PromptEditor')
-          : tab === 'marketplace'
-            ? import('../pages/Marketplace')
-            : tab === 'translation'
-              ? import('../pages/Translation')
-              : tab === 'selectionAsk'
-                ? import('../pages/SelectionAsk')
-                : null;
+          : null;
   void load?.catch(() => {}); // The normal lazy boundary owns visible load errors.
 }
 
 const MOBILE_BOTTOM_TABS: Array<{ id: AppTab; icon: string }> = [
-  { id: 'overview', icon: 'overview' },
+  { id: 'vocab', icon: 'vocab' },
   { id: 'history', icon: 'history' },
 ];
 

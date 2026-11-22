@@ -11,10 +11,11 @@ speak more/
 ├── README.md / README.en.md       中英文项目主页
 ├── USAGE.md / CONTRIBUTING.md     用户使用指南与开发贡献指南
 ├── RELEASING.md / UPSTREAM.md     macOS Beta 发布流程与上游许可归属
-├── .github/workflows/frontend.yml GitHub PR 前端检查工作流
+├── .github/workflows/             GitHub PR/主干前端、Rust Core 与 Speak More E2E 门禁
 ├── scripts/
 │   ├── release-speak-more-macos.sh macOS 签名打包、校验并推进下载仓清单的一键发版脚本
-│   └── bump-version.sh             旧上游版本号同步脚本（注：目前仅匹配 X.Y.Z，不支持 -beta.X）
+│   ├── rollback-speak-more-feed.sh 更新 feed 紧急回滚脚本（默认 dry-run）
+│   └── bump-version.sh             五处版本号同步与 `--check` 校验脚本（支持预发布 `-beta.X`）
 ├── docs/                          活文档、专题参考、版本发布说明与 archive/ 历史归档
 ├── assets/brand/                  Speak More 品牌主图标源图
 └── openless-all/
@@ -39,4 +40,4 @@ speak more/
 | `e2e/` | Playwright UI 测试（含 `product-setup.spec.ts`、`speak-more-update.spec.ts`） |
 | `scripts/` | `product-test-runner.mjs`、合约检查、macOS 签名与更新校验脚本 |
 
-> **待清理的上游遗留目录**：`openless-all/ios/`、`openless-all/app/{android,harmony,linux-egui,mobile-ime,windows-ime,third_party/}`、`Casks/openless.rb` 与 `assets/people/` 均来自上游 OpenLess 多平台源码，目前不参与 Speak More macOS 产品构建与分发，计划在后续架构瘦身阶段逐步裁剪。
+> **第 4 阶段裁剪说明**：独立的非 macOS 子工程与安装/资产目录（`openless-all/ios/`、`openless-all/app/{android,harmony,linux-egui,mobile-ime,windows-ime,third_party/}`、`src-tauri/{nsis,wix,tauri.android.conf.json,tauri.windows.conf.json}`、`Casks/openless.rb`、`assets/people/`）、130 个跨平台/停用上游脚本及前端停用旧页面、`components/chat/` 与 Tailwind 依赖栈均已裁剪移除；当前仅剩 `src-tauri/` 与 `openless-core/` 内的部分跨平台兼容代码待后续 Stage 4C/4D 继续瘦身。

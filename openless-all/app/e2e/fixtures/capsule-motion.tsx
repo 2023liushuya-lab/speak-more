@@ -8,7 +8,6 @@ import '../../src/styles/global.css';
 const callbacks = new Map<number, (value: unknown) => void>();
 const listeners = new Map<string, Set<number>>();
 let callbackId = 0;
-const qa = new URLSearchParams(location.search).has('qa');
 const bridge = {
   emit(event: string, payload: unknown) {
     for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
@@ -98,7 +97,6 @@ const { i18nReady } = await import('../../src/i18n');
 await i18nReady;
 const { OpenLessPill } = await import('../../src/components/OpenLessCapsule');
 const { CapsuleTranslationBadge } = await import('../../src/components/LiveTranscriptPill');
-const { QaPanel } = await import('../../src/pages/QaPanel');
 const { Capsule } = await import('../../src/components/Capsule');
 function CapsuleFixture() {
   const [state, set] = useState({
@@ -148,20 +146,6 @@ createRoot(document.getElementById('root')!).render(
       }}
     >
       <Capsule />
-    </div>
-  ) : qa ? (
-    <div
-      id="native-host"
-      style={{
-        position: 'absolute',
-        width: 480,
-        height: 80,
-        bottom: 8,
-        left: '50%',
-        transform: 'translateX(-50%)',
-      }}
-    >
-      <QaPanel />
     </div>
   ) : (
     <CapsuleFixture />

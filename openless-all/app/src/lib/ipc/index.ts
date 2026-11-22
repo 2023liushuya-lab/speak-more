@@ -3,16 +3,8 @@
 
 export type { UpdateChannel, PlatformCapabilities } from '../types';
 
-// platform & android
+// platform
 export { isAndroid, isDesktop, isMobile } from './platform-exports';
-export {
-  getAndroidOverlayStatus,
-  requestAndroidOverlayPermission,
-  showAndroidOverlay,
-  hideAndroidOverlay,
-  getAndroidAccessibilityStatus,
-  requestAndroidAccessibilityPermission,
-} from './platform-exports';
 
 // shared
 export { isTauri, invokeOrMock, getPlatformCapabilities } from './shared';
