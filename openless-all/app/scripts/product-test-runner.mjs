@@ -14,6 +14,7 @@ const macContracts = new Set([
   'scripts/speak-more-native-brand.test.mjs',
   'scripts/speak-more-ui-hygiene-contract.test.mjs',
   'scripts/stage3-governance-contract.test.mjs',
+  'scripts/stage4-pruning-contract.test.mjs',
   'scripts/sign-macos-dev.test.mjs',
   'scripts/sign-macos-local.test.mjs',
   'scripts/product-native-isolation.test.mjs',
@@ -30,28 +31,12 @@ const macContracts = new Set([
 // Disabled upstream-only src/ surfaces masked out by productNavigation / product_isolation.
 const excludedUpstreamTests = new Set([
   'src/i18n/experimentalTitles.test.ts',
-  'src/lib/activityMetrics.test.ts',
-  'src/lib/androidOverlayTrigger.test.ts',
   'src/lib/ipc/cloud-sync-e2ee.browser.test.ts',
   'src/lib/ipc/cloud-sync-e2ee.test.ts',
   'src/lib/ipc/selection-voice-preview.test.ts',
   'src/lib/ipc/voice-edit-session.test.ts',
-  'src/lib/lessComputerComposer.test.ts',
-  'src/lib/lessComputerReplay.test.ts',
-  'src/lib/lessComputerToolActivity.test.ts',
-  'src/lib/marketplaceDownload.test.ts',
-  'src/lib/marketplaceInstall.test.ts',
-  'src/lib/overviewSetup.test.ts',
-  'src/lib/qaMarkdown.test.ts',
-  'src/lib/qaMessage.test.ts',
   'src/lib/stylePackZip.test.ts',
   'src/lib/translationTarget.test.ts',
-  'src/lib/windowsKeyboardListToggle.test.ts',
-  'src/pages/LessComputerPanel.test.ts',
-  'src/pages/Style.test.ts',
-  'src/pages/settings/CloudSyncSection.test.ts',
-  'src/pages/settings/ExperimentalSectionTitle.test.ts',
-  'src/pages/settings/remoteInputViewState.test.ts',
 ]);
 
 async function runOneTest(testFile, tsxCli) {

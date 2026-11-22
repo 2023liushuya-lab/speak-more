@@ -23,11 +23,6 @@ const params = new URLSearchParams(window.location.search);
 const windowKind = params.get('window');
 const isCapsule = windowKind === 'capsule';
 const isCapsuleRail = windowKind === 'capsule-rail';
-const isQa = windowKind === 'qa';
-const isSelectionVoiceIntent = windowKind === 'selection-voice-intent';
-const isVoiceEdit = windowKind === 'voice-edit';
-const isLessComputer = windowKind === 'less-computer';
-const isLessComputerGlow = windowKind === 'less-computer-glow';
 // Auxiliary windows share the bundle but never run main-window startup work.
 const isMainWindow = !windowKind;
 const osQuery = params.get('os') as OS | null;
@@ -45,16 +40,7 @@ const renderApp = () => {
   root.render(
     <React.StrictMode>
       <TooltipProvider>
-        <App
-          isCapsule={isCapsule}
-          isCapsuleRail={isCapsuleRail}
-          isQa={isQa}
-          isSelectionVoiceIntent={isSelectionVoiceIntent}
-          isVoiceEdit={isVoiceEdit}
-          isLessComputer={isLessComputer}
-          isLessComputerGlow={isLessComputerGlow}
-          forcedOs={os}
-        />
+        <App isCapsule={isCapsule} isCapsuleRail={isCapsuleRail} forcedOs={os} />
       </TooltipProvider>
     </React.StrictMode>,
   );
@@ -72,7 +58,5 @@ void i18nReady
     afterPaint('react');
   })
   .catch((error: unknown) => {
-    root.render(
-      <CoreStartupScreen error={String(error)} compact={isCapsule || isLessComputerGlow} />,
-    );
+    root.render(<CoreStartupScreen error={String(error)} compact={isCapsule} />);
   });

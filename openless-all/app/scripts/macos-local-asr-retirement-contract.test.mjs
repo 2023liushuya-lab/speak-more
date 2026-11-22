@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
 const adapters = read('src-tauri/src/core_adapters.rs');
@@ -27,7 +27,10 @@ const sherpaCfg = buildScript.slice(
   buildScript.indexOf('rustc-check-cfg=cfg(local_asr_sherpa)'),
   buildScript.indexOf('cargo:rustc-cfg=local_asr_sherpa'),
 );
-assert.match(sherpaCfg, /cargo_target_os == "windows" \|\| \(target_os == "android" && target_arch == "aarch64"\)/);
+assert.match(
+  sherpaCfg,
+  /cargo_target_os == "windows" \|\| \(target_os == "android" && target_arch == "aarch64"\)/,
+);
 assert.doesNotMatch(sherpaCfg, /macos/);
 const availability = adapters.slice(
   adapters.indexOf('impl openless_core::ModelRuntimeAdapter'),
@@ -54,9 +57,14 @@ const channels = read('src/pages/settings/ChannelList.tsx');
 assert.match(channels, /data-retired-local-asr=/);
 assert.match(channels, /disabled=\{retired\}/);
 assert.match(channels, /os === 'mac' && isRetiredMacAsrProvider/);
-const page = read('src/pages/settings/ExperimentalAsrSection.tsx');
-assert.match(page, /experimentalAsr\.memoryHint/);
-assert.match(page, /controller/);
+assert.equal(
+  existsSync(new URL('../src/pages/settings/ExperimentalAsrSection.tsx', import.meta.url)),
+  false,
+);
+const modelSelect = read('src/pages/product/ProductModelSelect.tsx');
+assert.match(modelSelect, /useExperimentalAsr/);
+assert.match(modelSelect, /controller/);
+assert.doesNotMatch(modelSelect, /LOCAL_QWEN3|LOCAL_WHISPER/);
 const controller = read('src/lib/useExperimentalAsr.ts');
 assert.match(controller, /deleteExperimentalAsr/);
 const vault = read('src-tauri/src/persistence/credentials.rs');

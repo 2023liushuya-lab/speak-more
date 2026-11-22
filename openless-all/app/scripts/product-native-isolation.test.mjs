@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -14,7 +14,9 @@ test('acceptance bundle and permission identity belong to the fork', () => {
   const lib = read('src-tauri/src/lib.rs');
   assert.doesNotMatch(lib, /"com\.openless\.app"/);
   const mac = JSON.parse(read('src-tauri/tauri.macos.conf.json'));
-  assert.deepEqual(mac.plugins.updater.endpoints, ['https://raw.githubusercontent.com/2023liushuya-lab/speak-more-downloads/main/latest.json']);
+  assert.deepEqual(mac.plugins.updater.endpoints, [
+    'https://raw.githubusercontent.com/2023liushuya-lab/speak-more-downloads/main/latest.json',
+  ]);
   assert.match(Buffer.from(mac.plugins.updater.pubkey, 'base64').toString(), /untrusted comment:/);
   const update = read('src-tauri/src/speak_more_update.rs');
   assert.doesNotMatch(update, /Open-Less|fastgit/);
@@ -67,21 +69,21 @@ test('native update and sync IPC fail closed before touching services', () => {
   assert.match(policy, /BackendErrorCode::Unsupported/);
 });
 
-test('startup and settings show unavailable cloud and update capabilities', () => {
-  assert.match(
-    read('src/components/AutoUpdateGate.tsx'),
-    /if \(ISOLATED_ACCEPTANCE_BUILD\) return;/,
-  );
-  assert.match(
-    read('src/components/AutoUpdate.tsx'),
-    /if \(ISOLATED_ACCEPTANCE_BUILD\) \{[^]*?setStatus\('error'\)/,
-  );
-  assert.match(
-    read('src/components/CloudSyncSetupPrompt.tsx'),
-    /if \(ISOLATED_ACCEPTANCE_BUILD \|\| !isTauri \|\| blocked\) return;/,
-  );
-  assert.match(read('src/pages/settings/CloudSyncSection.tsx'), /云同步暂不可用/);
-  assert.match(read('src/pages/settings/CheckUpdateButton.tsx'), /更新暂不可用/);
+test('removed upstream cloud sync, updater, and legacy onboarding components stay deleted', () => {
+  for (const removedPath of [
+    'src/components/AutoUpdateGate.tsx',
+    'src/components/AutoUpdate.tsx',
+    'src/components/CloudSyncSetupPrompt.tsx',
+    'src/components/Onboarding.tsx',
+    'src/pages/settings/CloudSyncSection.tsx',
+    'src/pages/settings/CheckUpdateButton.tsx',
+  ]) {
+    assert.equal(
+      existsSync(new URL(`../${removedPath}`, import.meta.url)),
+      false,
+      `${removedPath} must stay removed`,
+    );
+  }
 });
 
 test('startup logs and account sessions never touch installed upstream state', () => {
@@ -100,20 +102,20 @@ test('manual beta metadata lookup cannot reach upstream releases', () => {
 });
 
 test('desktop onboarding mount and focus only inspect permissions without requesting them', async () => {
-  // Run the actual onboarding function and its effects with inert React/IPC
+  // Run the actual ProductOnboarding component and its effects with inert React/IPC
   // boundaries. These spies never touch TCC, an audio device, or native IPC.
-  const source = read('src/components/Onboarding.tsx');
+  const source = read('src/components/ProductOnboarding.tsx');
   const parsed = ts.createSourceFile(
-    'Onboarding.tsx',
+    'ProductOnboarding.tsx',
     source,
     ts.ScriptTarget.ES2020,
     true,
     ts.ScriptKind.TSX,
   );
   const component = parsed.statements.find(
-    (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'DesktopOnboarding',
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === 'ProductOnboarding',
   );
-  assert.ok(component, 'desktop onboarding must remain inspectable');
+  assert.ok(component, 'ProductOnboarding must remain inspectable');
   const compiled = ts.transpileModule(component.getFullText(parsed), {
     compilerOptions: {
       target: ts.ScriptTarget.ES2020,
@@ -124,18 +126,16 @@ test('desktop onboarding mount and focus only inspect permissions without reques
   const calls = [];
   const effects = [];
   const listeners = new Map();
-  const surface = (name) => ({
-    addEventListener: (event, callback) => listeners.set(`${name}:${event}`, callback),
-    removeEventListener: (event) => listeners.delete(`${name}:${event}`),
-    visibilityState: 'visible',
-  });
   const dependencies = {
     exports: {},
-    useTranslation: () => ({ t: (key) => key }),
+    steps: ['允许语音输入', '选择语音识别', '连接文字整理', '开始使用'],
+    SETUP_COMPLETE_KEY: 'speakMore.setup.v1',
     useState: (initial) => [initial, () => {}],
-    useRef: (initial) => ({ current: initial }),
     useEffect: (effect) => effects.push(effect),
     useHotkeySettings: () => ({
+      prefs: null,
+      updatePrefs: async () => {},
+      refresh: async () => {},
       capability: { requiresAccessibilityPermission: true, availableTriggers: ['Fn'] },
     }),
     checkAccessibilityPermission: async () => {
@@ -146,42 +146,49 @@ test('desktop onboarding mount and focus only inspect permissions without reques
       calls.push('check-microphone');
       return 'notDetermined';
     },
+    triggerMicrophonePrompt: async () => {
+      calls.push('trigger-mic-prompt');
+      return 'granted';
+    },
     requestAccessibilityPermission: async () => {
       calls.push('request-accessibility');
       return 'granted';
     },
-    requestMicrophonePermission: async () => {
-      calls.push('request-microphone');
-      return 'granted';
-    },
     openSystemSettings: async () => calls.push('open-settings'),
-    resetAccessibilityPermissionAndRestartApp: async () => calls.push('reset-permissions'),
-    getHotkeyTriggerLabel: () => 'Fn',
-    OnboardingSurface: 'surface',
-    BrandHeader: 'brand',
-    PermissionStep: 'permission',
-    footerHintStyle: {},
-    window: surface('window'),
-    document: surface('document'),
+    setDictationHotkey: async () => {},
+    isTauriNow: () => true,
+    ProductServiceSettings: 'service-settings',
+    WindowChrome: 'window-chrome',
+    MouthMark: 'mouth-mark',
+    window: {
+      addEventListener: (event, callback) => listeners.set(event, callback),
+      removeEventListener: (event) => listeners.delete(event),
+    },
+    localStorage: { setItem: () => {} },
     require: () => ({
+      Fragment: 'fragment',
       jsx: (type, props) => ({ type, props }),
       jsxs: (type, props) => ({ type, props }),
     }),
   };
-  const desktop = new Function(
+  const productOnboarding = new Function(
     ...Object.keys(dependencies),
-    `${compiled}; return DesktopOnboarding;`,
+    `${compiled}; return ProductOnboarding;`,
   )(...Object.values(dependencies));
-  desktop({ onComplete: () => calls.push('complete'), platformCaps: { platform: 'macos' } });
+  productOnboarding({ onComplete: () => calls.push('complete') });
   const cleanup = effects.map((effect) => effect());
   await Promise.resolve();
   await Promise.resolve();
-  assert.deepEqual(calls, ['check-accessibility', 'check-microphone']);
-  listeners.get('window:focus')();
-  listeners.get('document:visibilitychange')();
+  assert.deepEqual(calls, ['check-microphone', 'check-accessibility']);
+  listeners.get('focus')();
   await Promise.resolve();
   await Promise.resolve();
-  assert.deepEqual(calls, Array(3).fill(['check-accessibility', 'check-microphone']).flat());
+  assert.deepEqual(calls, [
+    'check-microphone',
+    'check-accessibility',
+    'check-microphone',
+    'check-accessibility',
+  ]);
   cleanup.forEach((dispose) => dispose?.());
   assert.equal(listeners.size, 0);
 });

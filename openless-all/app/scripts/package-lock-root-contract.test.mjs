@@ -19,14 +19,15 @@ assert.deepEqual(
   'package-lock root devDependencies must match package.json',
 );
 
-const dompurifyTypes = packageLock.packages['node_modules/@types/dompurify'];
-const trustedTypes = packageLock.packages['node_modules/@types/trusted-types'];
-
-assert.equal(dompurifyTypes?.dev, true, '@types/dompurify must remain development-only');
 assert.equal(
-  Boolean(trustedTypes?.dev || trustedTypes?.devOptional),
-  true,
-  '@types/trusted-types must not be classified as a production-only dependency',
+  packageLock.packages['node_modules/dompurify'],
+  undefined,
+  'dompurify should remain pruned from package-lock.json',
+);
+assert.equal(
+  packageLock.packages['node_modules/@types/dompurify'],
+  undefined,
+  '@types/dompurify should remain pruned from package-lock.json',
 );
 
 console.log('package-lock-root-contract.test.mjs passed');
