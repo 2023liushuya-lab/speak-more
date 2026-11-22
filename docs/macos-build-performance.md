@@ -1,6 +1,8 @@
 # macOS CI 与打包耗时
 
-状态：实现说明；更新：2026-09-25。范围仅包含 macOS 检查和桌面打包。Windows、Android、Linux 的编译参数与发布行为由原有工作流维护。
+> **说明：** 本文保留上游 OpenLess 阶段的 macOS 构建耗时基线调研与缓存分析（文中的 `ci.yml` / `release-tauri.yml --repo Open-Less/openless` 为上游工作流，当前仓库未启用）。Speak More 实际发版与签名流程请见 [../RELEASING.md](../RELEASING.md) 与 [../scripts/release-speak-more-macos.sh](../scripts/release-speak-more-macos.sh)。
+
+状态：历史实现参考；上游更新：2026-09-25。范围仅包含 macOS 检查和桌面打包。Windows、Android、Linux 的编译参数与发布行为由原有工作流维护。
 
 ## 调研依据
 

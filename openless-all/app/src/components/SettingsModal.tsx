@@ -26,7 +26,7 @@ export function SettingsModal({
       style={{
         height: '100%',
         overflowY: 'auto',
-        background: 'var(--ol-bg)',
+        background: 'var(--ol-surface)',
         opacity: closing ? 0 : 1,
         transition: 'opacity 150ms',
       }}

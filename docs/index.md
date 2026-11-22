@@ -1,59 +1,49 @@
-# OpenLess 文档入口
+# Speak More 文档索引
 
-状态：canonical；更新：2026-10-19。实现说明与当前源码保持一致；范围、接口合同和验收要求由各自文档维护。各专项文档的更新时间与状态单独标注。
+当前交付范围：**macOS 14+（Apple Silicon）**。所有根级产品、视觉、发布与协作规则均以单一权威源为准，历史阶段快照已归入 `docs/archive/`。
 
-## 范围与架构
+## 1. 产品、视觉与使用规范（核心入口）
 
-- [2.0 范围](2.0-requirements.md)：平台边界、版本锚点与完成条件。
-- [架构](architecture.md)：Core / 平台 Host / 界面分层、模块地图与验证入口。
-- [目录与工程结构](structure.md)：仓库与应用工作目录、构建清单、源码定位和生成目录。
-- [桌面验收清单](2.0-desktop-acceptance.md)：功能域 → 源码入口 → 必须的真实证据。
-- [发布规范](../RELEASING.md)：分支、渠道、版本同步和平台发布条件。
+- [产品定位与边界](../PRODUCT.md)：Speak More 的产品范围、视觉参照与反例约束。
+- [视觉与交互规范](../DESIGN.md)：颜色 token、录音胶囊尺寸/动效、表面几何、焦点绑定、重试与自动学词交互规范（权威源）。
+- [使用指南](../USAGE.md)：首次安装、权限、识别与整理配置、日常听写流程与失败诊断。
+- [协作与开发路由](../AGENTS.md)：AI 与工程协作路由表、发布红线与 `oil-dev` 测试/高风险目录约定。
+- [产品需求基线](product/PRD.md)：PRD 1.1 需求基线与功能约束（后续视觉与 Prompt 变更以 `DESIGN.md` 和源码为准）。
+- [默认整理 Prompt 镜像](product/default-prompt.md)：镜像 `openless-all/app/crates/openless-core/src/prompts/voice_default.md` 的当前线上默认文本。
 
-## Linux 接入交接（egui，目录内互链）
+## 2. 架构与工程
 
-- [交接总览](linux-egui-handoff/README.md)：阅读顺序、责任与复用起点。
-- [01 Core 合同](linux-egui-handoff/01-core-contract.md)、[02 缺口登记](linux-egui-handoff/02-gap-register.md)（L01–L12）、[03 热键与窗口](linux-egui-handoff/03-hotkeys-and-windows.md)、[04 页面与领域](linux-egui-handoff/04-ui-domains.md)、[05 原生宿主与数据](linux-egui-handoff/05-native-host-and-data.md)、[06 事件与会话](linux-egui-handoff/06-events-and-sessions.md)、[07 验收](linux-egui-handoff/07-acceptance.md)。
+- [系统架构](architecture.md)：React/TS UI、Typed IPC、Tauri macOS Host、`native-capsule` 与 `openless-core` 分层，以及 `product_isolation` 隔离边界。
+- [目录与工程结构](structure.md)：仓库目录总览、按任务源码定位与构建配置清单。
+- [贡献指南](../CONTRIBUTING.md)：本地环境要求、分支提交与验证说明。
+- [发布流程](../RELEASING.md)：五文件版本同步、签名打包、公开下载仓推送与安全边界。
+- [来源与许可](../UPSTREAM.md) · [安全说明](../SECURITY.md)
 
-- [Linux egui 日志约定](linux-egui-logging.md)：级别语义、`OPENLESS_LOG` 开关、轮转策略与不记录的内容。
-- [Linux 已知缺口](linux-egui-known-gaps.md)：当前仍未闭环的行为与复现路径（如 G01 纠错卡）。
+## 3. 专题技术参考
 
-## 接口契约
-
-- [加密云同步客户端](encrypted-cloud-sync.md)：Beta 3 新协议、受控数据范围、系统凭据库、恢复与验证边界。
-
-- [官方云同步](cloud-sync.md)：可同步字段、GitHub 身份边界、版本冲突、本地恢复与验证。
-- [云同步服务端交接](cloud-sync-server-handoff.md)：同步服务地址与端口（apic.openless.top:9443）、客户端请求行为、状态码映射与服务端验收清单。
-- [Linux egui 后端契约](linux-egui-backend-contract.md)：`contract/backend-2.0.json`、启动快照、事件面与公开签名。
-
-## 平台与运营
-
-- [macOS CI 与打包耗时](macos-build-performance.md)：基线日志、Rust 编译优化、缓存边界与仅 macOS 验证入口。
-- [CI 触发范围与缓存配额](ci-trigger-and-cache-policy.md)：改动范围门控、10 GB 缓存分配与维护、发版预热点。
-- [Android APK / 悬浮窗计划](android-mobile-apk-overlay-plan.md)（实施中）
-- [Android 输入法](android-ime.md)：语音、笔画、英文、轻量拼音、后台服务与真机验收入口。
-- [火山引擎 ASR 配置](volcengine-setup.md)
-- [讯飞（iflytek）ASR 配置](xfyun-asr.md)
+- [品牌资产说明](branding.md)
+- [macOS 本机稳定签名与双向 DR 验证](macos-local-signing.md)
+- [录音启动延迟合同](audio-startup-latency.md)
+- [本地 ASR 生命周期](local-asr-lifecycle.md)
+- [ASR / LLM 渠道选择说明](provider-channel-selection.md)
+- [Tauri CSP 安全边界](tauri-csp.md)
 - [百炼（DashScope）ASR 模型](bailian-asr-models.md)
-- [Tauri CSP 边界](tauri-csp.md)
-- [Gemini 专用转写](gemini-transcribe.md)：模型、请求形态与失败边界。
-- [腾讯混元实时 ASR 长语音](tencent-long-audio.md)：分段策略与结束判定。
-- [手机输入法后端整理与引擎选型](mobile-ime-engine.md)：Android / 鸿蒙共用后端与引擎边界。
-- [远程输入：手机一次性证书配置](remote-input-certificates.md)
-- [远程输入：息屏与录音恢复](remote-input-recording-recovery.md)
-- [Homebrew 同步与本机提醒](homebrew-openless-updates.md)
-- [macOS 实验性本地语音模型](experimental-local-asr.md)：三模型、旧版下架、升级清理和隔离验收。
-- [本地 ASR 生命周期](local-asr-lifecycle.md)：下载、选择和推理状态的边界。
+- [腾讯混元实时 ASR 长语音](tencent-long-audio.md)
+- [火山引擎 ASR 配置](volcengine-setup.md)
+- [macOS 构建耗时与缓存参考（上游参考）](macos-build-performance.md)
 
-## 发布记录
+## 4. 发布记录与历史归档
 
-- [2.0.2-Beta.1 发布说明](releases/2.0.2-Beta.1-release-notes.md)
-- [2.0.1 发布说明](releases/2.0.1-release-notes.md)
+- Beta 发布说明：[0.1.0-beta.4](releases/0.1.0-beta.4-release-notes.md) · [0.1.0-beta.3](releases/0.1.0-beta.3-release-notes.md) · [0.1.0-beta.2](releases/0.1.0-beta.2-release-notes.md)
+- 历史归档（仅作过往证据留存，不作为现行开发规范）：
+  - [2026-10-27 腾讯长语音与 PRD 验收证据](archive/acceptance/TENCENT-LONG-20261027.md)
+  - [macOS 回填可靠性历史问题记录](archive/macos-insertion-reliability.md)
+  - 其余历史基准与早期研究位于 `docs/archive/`。
 
-## 验证入口（在 `openless-all/app` 执行）
+## 5. 验证入口（在 `openless-all/app/` 执行）
 
-- `npm test`：构建 React + 全部前端/合同测试（含 Core 快捷键回归）。
-- `npm run build && npm run test:ui-motion`：生产前端的 Chromium/WebKit 动效交互回归；运行前使用 `npx playwright install --with-deps chromium webkit` 安装测试浏览器。
-- `cargo fmt --all --check`：根 workspace 的 openless-core、linux-egui；Tauri 单独执行 `cargo fmt --manifest-path src-tauri/Cargo.toml --check`。
-- `cargo test -p openless-core --locked`、`cargo test -p openless-linux-egui --locked`。
-- `src-tauri` 及 `backend-tests` 被 workspace exclude，按平台独立构建。源码构建 Tauri 前初始化子模块：`git submodule update --init --recursive`；Core/Linux 独立检查不依赖 Tauri 子模块。
+- **前端与合约回归**：`npm test`（运行 `tsc && vite build` 后执行 `scripts/product-test-runner.mjs`，覆盖 `src/**/*.test.ts` 与 Speak More / macOS 合约测试）。
+- **端到端 UI 回归**：`npx playwright test e2e/product-setup.spec.ts e2e/speak-more-update.spec.ts`
+- **Rust Core 单测**：`cargo test --locked -p openless-core`
+- **Tauri Host 与独立回归**：`cargo test --locked --manifest-path src-tauri/Cargo.toml --lib`、`cargo test --locked --manifest-path src-tauri/backend-tests/Cargo.toml`
+- **签名更新本地验证**：`node scripts/verify-release-update.mjs <staging-dir>`（随 [发版脚本](../scripts/release-speak-more-macos.sh) 自动执行）

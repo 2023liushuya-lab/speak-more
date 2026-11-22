@@ -2,7 +2,7 @@
 
 Model files, channel selection and a live inference engine are separate states.
 
-**macOS:** the legacy Qwen/Whisper/Apple Speech implementation and model manager are retired. The disabled placeholder redirects users to the three opt-in [experimental models](experimental-local-asr.md). Old IDs are metadata compatibility only; they cannot start an engine or download old models. Windows/cloud routes are not retired.
+**macOS:** the legacy Qwen/Whisper/Apple Speech implementation and model manager are retired. Active experimental local ASR models (`SenseVoice Small` and `Qwen3-ASR 0.6B`) are managed through `openless-all/app/src-tauri/src/asr/local/experimental/` and exposed in `ProductModelSelect.tsx`. Old IDs are metadata compatibility only; they cannot start an engine or download old models. Windows/cloud routes are not retired.
 
 | Action | Files / metadata | Inference |
 | --- | --- | --- |
@@ -32,6 +32,6 @@ macOS startup removes only catalog-known legacy Qwen/Whisper installation/stagin
 
 ## Verification
 
-Run the Core, native, backend, frontend and browser checks documented in [experimental-local-asr.md](experimental-local-asr.md). Native acceptance has an explicit isolated debug-bundle entry point; it never uses the installed application's data, OS credential vault or microphone.
+Run the Core, native, backend and frontend checks documented in [index.md](index.md) and [AGENTS.md](../AGENTS.md). Native acceptance has an explicit isolated debug-bundle entry point; it never uses the installed application's data, OS credential vault or microphone.
 
 Checks govern OpenLess's own engine handles and child processes. They do not promise unrelated macOS/Windows system services disappear. Browser mocks and a debug bundle are not evidence of signed/notarized release acceptance or Windows hardware behavior.

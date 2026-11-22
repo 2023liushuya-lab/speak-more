@@ -82,9 +82,7 @@ docs/plans/
 # 之前误入库的整套已在 chore/remove-internal-docs 中 git rm --cached，
 # 这里加规则避免再次被 `git add` 拉回来。
 
-# 根目录 AI 协作指南
-/CLAUDE.md
-/AGENTS.md
+# 根目录 AI 协作指南（AGENTS.md / CLAUDE.md 已纳入仓库受控维护）
 /issue-*-plan.md
 
 # 本地会话记录（Claude Code 对话存档），仅供本人下次取用，不入库

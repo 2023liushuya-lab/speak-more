@@ -143,7 +143,7 @@ export function GitHubSync() {
         使用已登录的官方 GitHub
         CLI（gh），连接本人名下的专用私有仓库。加密密码只在本次应用会话内保留，锁定或退出后需要重新解锁。
       </p>
-      <label>
+      <label className="sm-row">
         私有仓库
         <input
           value={status?.repo ?? repo}
@@ -178,7 +178,7 @@ export function GitHubSync() {
             void action(() => privateSyncUnlock(secret));
           }}
         >
-          <label>
+          <label className="sm-row">
             加密密码
             <input
               type="password"
@@ -298,7 +298,7 @@ export function GitHubSync() {
                             font: 'inherit',
                             fontSize: 13,
                             padding: 10,
-                            background: 'var(--ol-bg)',
+                            background: 'var(--ol-surface-2)',
                           }}
                         >
                           {valueOf(side === 'local' ? conflict.local : conflict.cloud, field)}
