@@ -11,6 +11,8 @@
 //! - commands: Tauri IPC surface
 
 mod product_isolation;
+#[cfg(not(mobile))]
+mod safe_mode;
 #[cfg(target_os = "macos")]
 mod speak_more_update;
 mod product_logging;
@@ -277,6 +279,10 @@ pub fn run() {
 macro_rules! app_invoke_handler_desktop {
     () => {
         tauri::generate_handler![
+            safe_mode::speak_more_safe_mode_status,
+            safe_mode::speak_more_safe_mode_open_logs,
+            safe_mode::speak_more_safe_mode_reset_preferences,
+            safe_mode::speak_more_safe_mode_exit_and_relaunch,
             #[cfg(target_os = "macos")]
             speak_more_update::speak_more_check_update,
             #[cfg(target_os = "macos")]
@@ -897,6 +903,16 @@ fn single_instance_callback<R: Runtime>(app: &AppHandle<R>, argv: Vec<String>, _
 fn run_desktop() {
     // Credential authorization can precede Tauri setup. Keep its diagnostics visible.
     init_file_logger();
+    let startup_args: Vec<String> = std::env::args().collect();
+    let safe_mode_state = Arc::new(safe_mode::SafeModeState::initialize(
+        log_dir_path(),
+        persistence::data_dir().ok(),
+        &startup_args,
+        std::env::var("SPEAK_MORE_SAFE_MODE").ok().as_deref() == Some("1"),
+        env!("CARGO_PKG_VERSION"),
+    ));
+    safe_mode::install_panic_hook(log_dir_path(), env!("CARGO_PKG_VERSION"));
+    let safe_mode_active = safe_mode_state.is_active();
     let foundry_local_runtime = Arc::new(asr::local::FoundryLocalRuntime::new());
     let sherpa_onnx_runtime = Arc::new(asr::local::SherpaOnnxRuntime::new());
     #[cfg(target_os = "windows")]
@@ -934,6 +950,7 @@ fn run_desktop() {
             None,
         ))
         .manage(desktop_resources::MainWindowLifecycle::default())
+        .manage(safe_mode_state.clone())
         .manage(coordinator.clone())
         .manage(core_backend.clone())
         .manage(foundry_local_runtime.clone())
@@ -1021,7 +1038,9 @@ fn run_desktop() {
                 // dispatch testing / dev) and takes priority over prefs.
                 let force_show =
                     std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                let suppress_show = !force_show && coordinator.startup_error().is_none()
+                let suppress_show = !safe_mode_active
+                    && !force_show
+                    && coordinator.startup_error().is_none()
                     && coordinator.backend().get_preferences().start_minimized;
                 if suppress_show {
                     log::info!("[main] start_minimized=true → 跳过初始 show，等用户点托盘");
@@ -1034,7 +1053,7 @@ fn run_desktop() {
 
             if desktop_resources::active() {
                 let force_show = std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1");
-                if force_show || coordinator.startup_error().is_some() || !coordinator.backend().get_preferences().start_minimized {
+                if safe_mode_active || force_show || coordinator.startup_error().is_some() || !coordinator.backend().get_preferences().start_minimized {
                     show_main_window(app.handle());
                 }
             }
@@ -1098,7 +1117,9 @@ fn run_desktop() {
                         _ => {}
                     })
                     .build(app)?;
-                start_tray_microphone_watcher(app.handle().clone());
+                if !safe_mode_active {
+                    start_tray_microphone_watcher(app.handle().clone());
+                }
             }
 
             // Bind recovery effects before Core startup; the Ready handler
@@ -1106,24 +1127,28 @@ fn run_desktop() {
             let app_handle = app.handle().clone();
             coordinator.tauri_host().bind(app_handle);
             coordinator.bind_restore_runtime_effects()?;
-            if core_backend.ensure_runtime_ready().is_ok() {
+            if !safe_mode_active && core_backend.ensure_runtime_ready().is_ok() {
                 coordinator.sync_capsule_style_from_preferences();
             }
             crate::tauri_events::start(app.handle().clone(), Arc::clone(&core_backend));
-            commands::start_private_sync_worker(app.handle().clone(), Arc::clone(&core_backend));
+            if !safe_mode_active {
+                commands::start_private_sync_worker(app.handle().clone(), Arc::clone(&core_backend));
+            }
             // QA / custom combo hotkeys use `global-hotkey` (Carbon on macOS).
             // Start those after RunEvent::Ready, when the AppKit event loop is live.
-            if std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1") {
+            if safe_mode_active || std::env::var("OPENLESS_SHOW_MAIN_ON_START").ok().as_deref() == Some("1") {
                 show_main_window(app.handle());
             }
 
             // First launch may also carry a CLI flag (the user may run the CLI before
             // double-clicking the .desktop). Dispatch after the coordinator is ready; the
             // GUI still starts normally.
-            let first_run_args: Vec<String> = std::env::args().collect();
-            if let Some(intent) = cli::parse_cli_intent(&first_run_args) {
-                log::info!("[startup] first-run CLI intent={intent:?}, dispatching");
-                dispatch_cli_intent(app.handle(), intent);
+            if !safe_mode_active {
+                let first_run_args: Vec<String> = std::env::args().collect();
+                if let Some(intent) = cli::parse_cli_intent(&first_run_args) {
+                    log::info!("[startup] first-run CLI intent={intent:?}, dispatching");
+                    dispatch_cli_intent(app.handle(), intent);
+                }
             }
 
             Ok(())
@@ -1133,8 +1158,15 @@ fn run_desktop() {
         .expect("error while building tauri application")
         .run(|app, event| match event {
             RunEvent::Ready => {
-                let coordinator = app.state::<Arc<coordinator::Coordinator>>();
-                coordinator.start_hotkey_supervisors_when_ready();
+                let safe_mode_state = app.state::<Arc<safe_mode::SafeModeState>>();
+                if safe_mode_state.is_active() {
+                    log::warn!("[safe-mode] active; skipped hotkey supervisors and background workers");
+                    show_main_window(app);
+                } else {
+                    let coordinator = app.state::<Arc<coordinator::Coordinator>>();
+                    coordinator.start_hotkey_supervisors_when_ready();
+                    safe_mode_state.mark_boot_healthy();
+                }
             }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main_window(app),

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Capsule } from './components/Capsule';
 import { CapsuleTranscriptOverlay } from './components/LiveTranscriptPill';
 import { CoreStartupScreen } from './components/CoreStartupScreen';
+import { SafeModeScreen, type SafeModeStatus } from './components/SafeModeScreen';
 import { GlobalDownloadProgress } from './components/GlobalDownloadProgress';
 import { detectOS, type OS } from './components/WindowChrome';
 import {
@@ -79,11 +80,28 @@ const ANDROID_SETUP_WIZARD_COMPLETE_KEY = 'openless.androidSetupWizardComplete';
  * later main-window reads never trigger a second startup request.
  */
 export function App(props: AppProps) {
+  const isMainWindow =
+    !props.isCapsule &&
+    !props.isCapsuleRail &&
+    !props.isQa &&
+    !props.isSelectionVoiceIntent &&
+    !props.isVoiceEdit &&
+    !props.isLessComputer &&
+    !props.isLessComputerGlow;
   const [ready, setReady] = useState(!isTauri);
   const [error, setError] = useState<string | null>(null);
+  const [safeMode, setSafeMode] = useState<SafeModeStatus | null>(null);
 
   useEffect(() => {
     if (!isTauri) return;
+    if (isMainWindow) {
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke<SafeModeStatus>('speak_more_safe_mode_status'))
+        .then((status) => {
+          if (status?.active) setSafeMode(status);
+        })
+        .catch(() => {});
+    }
     void getStartupSnapshot()
       .then(() => {
         markStartup('backend');
@@ -94,8 +112,11 @@ export function App(props: AppProps) {
         console.error('[startup] backend contract handshake failed', reason);
         setError(detail);
       });
-  }, []);
+  }, [isMainWindow]);
 
+  if (safeMode?.active && isMainWindow) {
+    return <SafeModeScreen status={safeMode} />;
+  }
   if (error) {
     return (
       <CoreStartupScreen error={error} compact={props.isCapsule || props.isLessComputerGlow} />
