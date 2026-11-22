@@ -69,7 +69,6 @@ mod persistence;
 mod polish;
 mod qa_hotkey;
 mod recorder;
-mod remote_server;
 mod selection;
 mod shortcut_binding;
 mod side_aware_combo;
@@ -230,9 +229,6 @@ macro_rules! app_invoke_handler_desktop {
             commands::update_setting_fields,
             commands::get_default_style_system_prompts,
             commands::set_settings,
-            commands::get_remote_input_status,
-            commands::list_local_ips,
-            commands::regenerate_remote_pin,
             commands::set_remote_locale,
             commands::get_update_channel,
             commands::set_update_channel,
@@ -1123,16 +1119,26 @@ fn resolve_tray_style_pack_id<'a>(id: &'a str, packs: &[StylePack]) -> Option<&'
         .then_some(pack_id)
 }
 
+static TRAY_LOCALE: std::sync::OnceLock<parking_lot::Mutex<String>> = std::sync::OnceLock::new();
+
+pub(crate) fn set_tray_locale(locale: String) {
+    let cell = TRAY_LOCALE.get_or_init(|| parking_lot::Mutex::new("zh-CN".to_string()));
+    *cell.lock() = locale;
+}
+
+fn current_tray_locale() -> String {
+    TRAY_LOCALE
+        .get_or_init(|| parking_lot::Mutex::new("zh-CN".to_string()))
+        .lock()
+        .clone()
+}
+
 #[cfg(not(mobile))]
 fn build_tray_menu<M: Manager<tauri::Wry>>(
     app: &M,
     coordinator: &Arc<coordinator::Coordinator>,
 ) -> tauri::Result<TrayMenu> {
-    let locale = app
-        .try_state::<Arc<openless_core::OpenLessBackend>>()
-        .and_then(|backend| backend.services().remote_input.status().ok())
-        .map(|status| status.locale)
-        .unwrap_or_else(|| "zh-CN".to_string());
+    let locale = current_tray_locale();
     let labels = TrayLabels::for_locale(&locale);
     let toggle = MenuItemBuilder::with_id("toggle", labels.toggle).build(app)?;
     let microphone_menu = build_microphone_tray_menu(app, coordinator, labels)?;

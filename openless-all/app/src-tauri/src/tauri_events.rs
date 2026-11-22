@@ -92,20 +92,6 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
                 }
             }).await;
         });
-        let preferences = backend.get_preferences();
-        if let Err(error) = backend
-            .services()
-            .remote_input
-            .configure(openless_core::RemoteInputConfig {
-                enabled: preferences.remote_input_enabled,
-                port: preferences.remote_input_port,
-            })
-            .await
-        {
-            if error.code != openless_core::BackendErrorCode::Unsupported {
-                log::error!("[core-events] remote input startup failed: {error}");
-            }
-        }
     });
 }
 
