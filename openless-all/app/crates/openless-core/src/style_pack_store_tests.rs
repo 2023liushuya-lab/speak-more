@@ -799,6 +799,8 @@ fn startup_updates_only_the_untouched_legacy_default_prompt() {
     for legacy in [
         include_str!("prompts/voice_default_legacy.md"),
         include_str!("prompts/voice_default_d1a150b.md"),
+        include_str!("prompts/voice_default_3ac9158.md"),
+        include_str!("prompts/voice_default_before_vibehub_catalog.md"),
     ] {
         let root = TestDir::new("upgrade-product-prompt");
         let path = root.path().join("style-packs.json");
@@ -842,6 +844,8 @@ fn preferences_upgrade_exact_defaults_but_preserve_custom_edits() {
     for legacy in [
         include_str!("prompts/voice_default_legacy.md"),
         include_str!("prompts/voice_default_d1a150b.md"),
+        include_str!("prompts/voice_default_3ac9158.md"),
+        include_str!("prompts/voice_default_before_vibehub_catalog.md"),
     ] {
         let mut preferences = UserPreferences::default();
         preferences.style_system_prompts.structured = legacy.into();
