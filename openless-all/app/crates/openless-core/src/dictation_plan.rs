@@ -221,13 +221,86 @@ pub fn render_for_transcript(response: &str, transcript: &str) -> Result<String,
     {
         Ok(transcript.trim().to_owned())
     } else {
-        Ok(rendered)
+        Ok(complete_unambiguous_term(transcript, rendered))
     }
+}
+
+/// Small polishers sometimes copy a clear interaction request verbatim. Only
+/// annotate a whole, affirmative request when both source and draft match.
+/// Longer and revised requirements stay with the semantic polisher.
+fn complete_unambiguous_term(source: &str, draft: String) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static TERMS: LazyLock<[(Regex, &str); 2]> = LazyLock::new(|| {
+        let hover_help = concat!(
+            r"^(?:我希望|希望|请|我想让|需要)?(?:鼠标|光标)(?:移到|放到|放在|悬停在)",
+            r"(?:这个|那个|下载|用户)?(?:按钮|图标|头像|名字)(?:上面|上)?",
+            r"(?:时|的时候|后|就)[，, ]*(?:显示|展示|弹出)(?:一行|一小段|一段|一个)?",
+            r"(?:简短的?)?(?:说明文字|说明|文字提示|提示文字)$",
+        );
+        let sticky_header = concat!(
+            r"^(?:我希望|希望|请|我想让|需要)?(?:列表|表格)?(?:往下滚|向下滚动|滚动)",
+            r"(?:列表|表格)?(?:时|的时候)[，, ]*(?:表头|表格标题行)",
+            r"(?:还|仍然|始终|一直)?(?:留在|固定在)(?:顶部|上面)$",
+        );
+        [
+            (Regex::new(hover_help).unwrap(), "Tooltip"),
+            (Regex::new(sticky_header).unwrap(), "固定表头"),
+        ]
+    });
+
+    fn body(text: &str) -> &str {
+        text.trim().trim_end_matches(['。', '.', '！', '!'])
+    }
+    let body_end = body(&draft);
+    for (pattern, term) in TERMS.iter() {
+        if pattern.is_match(body(source)) && pattern.is_match(body_end) {
+            return draft.replacen(body_end, &format!("{body_end}（{term}）"), 1);
+        }
+    }
+    draft
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_interaction_terms_reach_the_draft_without_rewriting_ambiguous_or_quoted_text() {
+        let draft = "鼠标移到头像上时显示一小段说明文字。";
+        let table = "希望表格往下滚的时候表头还留在顶部。";
+        for (source, text, expected) in [
+            (
+                draft,
+                draft,
+                "鼠标移到头像上时显示一小段说明文字（Tooltip）。",
+            ),
+            (
+                table,
+                table,
+                "希望表格往下滚的时候表头还留在顶部（固定表头）。",
+            ),
+            ("昨天鼠标移到头像上时显示一小段说明文字。", draft, draft),
+            ("照抄：鼠标移到头像上时显示一小段说明文字。", draft, draft),
+            (
+                draft,
+                "显示文字提示（Tooltip）。",
+                "显示文字提示（Tooltip）。",
+            ),
+            (
+                "按钮点了要有点反馈。",
+                "按钮点了要有点反馈。",
+                "按钮点了要有点反馈。",
+            ),
+        ] {
+            let plan = serde_json::json!({"layout":"paragraphs","items":[{"id":1,"text":text}]});
+            assert_eq!(
+                render_for_transcript(&plan.to_string(), source).unwrap(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn unexpected_translation_preserves_english_source_but_allows_a_chinese_name() {

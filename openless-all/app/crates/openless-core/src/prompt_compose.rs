@@ -308,6 +308,13 @@ fn compose_polish_prompts_with_hotwords(
     let plan_style = style_system_prompt.strip_suffix(crate::dictation_plan::CONTRACT);
     let style_system_prompt = plan_style.map(str::trim_end).unwrap_or(style_system_prompt);
     let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
+    if !raw_text.is_empty() && style_system_prompt.contains(vibehub::PLACEHOLDER) {
+        let candidates = vibehub::candidates(raw_text);
+        if !candidates.is_empty() {
+            system_prompt.push_str("\n\n本句与以下 VibeHub 场景相近。若原话确实在提相应需求，直接把准确名称补进草稿；否则忽略：");
+            system_prompt.push_str(&candidates.join("；"));
+        }
+    }
     if let Some(premise) = context_premise(
         working_languages,
         chinese_script_preference,
@@ -666,13 +673,17 @@ pub fn build_hotword_block(hotwords: &[String]) -> String {
         .join("\n")
 }
 
-/// Replace only the exact user-authorized placeholder. No placeholder means
-/// no implicit dictionary injection; every other byte of the prompt is retained.
+mod vibehub;
+
+/// Expand catalog and dictionary only at their explicit placeholders. Expand
+/// hotwords last so user dictionary entries can never trigger catalog insertion.
 pub fn compose_system_prompt(style_system_prompt: &str, hotwords: &[String]) -> String {
-    style_system_prompt.replace(
-        crate::style_packs::HOTWORDS_PLACEHOLDER,
-        &build_hotword_block(hotwords),
-    )
+    style_system_prompt
+        .replace(vibehub::PLACEHOLDER, vibehub::names())
+        .replace(
+            crate::style_packs::HOTWORDS_PLACEHOLDER,
+            &build_hotword_block(hotwords),
+        )
 }
 
 pub fn compose_hotword_block_preview(hotwords: &[String]) -> String {
@@ -746,6 +757,47 @@ mod translation_stream_tests {
 #[cfg(test)]
 mod literal_placeholder_tests {
     use super::*;
+    #[test]
+    fn default_draft_request_includes_the_full_vibehub_catalog() {
+        let (system, user) = compose_polish_prompts(
+            "这里加个提示",
+            PolishMode::Structured,
+            &[],
+            include_str!("prompts/voice_default.md"),
+            &[],
+            ChineseScriptPreference::Auto,
+            OutputLanguagePreference::Auto,
+            None,
+            None,
+            false,
+        );
+        assert!(system.contains(vibehub::names()));
+        assert!(!system.contains("{{VIBEHUB_TERMS}}"));
+        assert!(!user.contains(vibehub::names()));
+        assert!(
+            vibehub::candidates("我想让消息图标右上角显示一个小红数字，表示还有几条没读。")[0]
+                .contains("Badge")
+        );
+        assert!(vibehub::candidates("把用户的完整流程跑一遍。")[0].contains("End-to-End"));
+        assert!(vibehub::candidates("下班后我要去超市买点水果。").is_empty());
+        for term in [
+            "Skeleton",
+            "WebSocket",
+            "Persona",
+            "Contract Testing",
+            "Semantic Versioning",
+            "RAG",
+            "Worktree",
+            "Glassmorphism",
+        ] {
+            assert!(system.contains(term), "missing catalog entry: {term}");
+        }
+        assert_eq!(
+            compose_system_prompt("{{HOTWORDS}}", &["{{VIBEHUB_TERMS}}".into()]),
+            "- {{VIBEHUB_TERMS}}"
+        );
+    }
+
     #[test]
     fn hotword_placeholder_is_only_the_dictionary_data_not_hidden_rules() {
         assert_eq!(build_hotword_block(&[]), "");
