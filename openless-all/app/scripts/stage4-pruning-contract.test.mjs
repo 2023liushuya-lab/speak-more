@@ -71,3 +71,28 @@ test('Cargo workspace, Tauri bundle, and npm dependencies reflect macOS-only pru
     assert.equal(pkg.devDependencies?.[removedDev], undefined, `${removedDev} must stay removed`);
   }
 });
+
+test('Stage 4C Batch 1 pure non-macOS Tauri modules, tests, and Cargo platform deps stay removed', () => {
+  for (const removed of [
+    'openless-all/app/src-tauri/src/android',
+    'openless-all/app/src-tauri/src/mobile_runtime.rs',
+    'openless-all/app/src-tauri/src/mobile_stubs',
+    'openless-all/app/src-tauri/src/windows_ime_ipc.rs',
+    'openless-all/app/src-tauri/src/windows_ime_profile.rs',
+    'openless-all/app/src-tauri/src/windows_ime_protocol.rs',
+    'openless-all/app/src-tauri/src/windows_ime_session.rs',
+    'openless-all/app/src-tauri/src/windows_ime_target.rs',
+    'openless-all/app/src-tauri/src/host_document/windows.rs',
+    'openless-all/app/src-tauri/src/host_document/uia_text.rs',
+    'openless-all/app/src-tauri/src/asr/local/native_model_receipt.rs',
+    'openless-all/app/src-tauri/src/coding_agent/windows_job.rs',
+    'openless-all/app/src-tauri/src/commands/selection_voice.rs',
+    'openless-all/app/src-tauri/backend-tests/tests/native_model_receipt.rs',
+    'openless-all/app/src-tauri/backend-tests/tests/uia_cursor_text.rs',
+  ]) {
+    assert.equal(existsSync(resolve(REPO_ROOT, removed)), false, `${removed} should stay removed`);
+  }
+
+  const cargoToml = readRepo('openless-all/app/src-tauri/Cargo.toml');
+  assert.doesNotMatch(cargoToml, /target_os\s*=\s*"(android|ios|windows)"/);
+});

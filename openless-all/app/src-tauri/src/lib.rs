@@ -21,31 +21,17 @@ mod failure_cases;
 mod product_window;
 mod restart_preparation;
 
-// ── Linux 桌面不再由 Tauri 提供 ───────────────────────────────────────────────
-// 用户在 Linux 上已使用 egui 前端（`openless-all/app/linux-egui`），Tauri 版的 Linux
-// 桌面实现（fcitx5 插件桥 `linux_fcitx.rs`、Linux 热键/插入/选区路径、平台覆盖配置
-// `tauri.linux.conf.json`）已随本次一并删除。这里显式拦住误在 Linux 上构建 Tauri 版
-// 的情况，给出可操作的提示，而不是让人面对一堆“找不到模块”的零散错误。
-//
-// 不受影响的平台：macOS / Windows（桌面）与 Android（`target_os = "android"`）。
-#[cfg(target_os = "linux")]
-compile_error!(
-    "Tauri 版已不再支持 Linux 桌面：请使用 egui 前端 openless-all/app/linux-egui，\
-     打包用 openless-all/app/scripts/package-linux-egui.sh（deb/rpm/manual zip）。"
-);
+// ── 仅支持 macOS 14+（Apple Silicon）─────────────────────────────────────────
+#[cfg(not(target_os = "macos"))]
+compile_error!("Speak More Tauri host targets macOS 14+ (Apple Silicon) only.");
 
 mod recording_companion;
-mod android;
 mod asr;
 mod audio_mute;
 #[cfg(test)]
 mod build_target;
 mod cli;
 mod coding_agent;
-#[cfg(not(mobile))]
-mod combo_hotkey;
-#[cfg(mobile)]
-#[path = "mobile_stubs/combo_hotkey.rs"]
 mod combo_hotkey;
 mod commands;
 mod coordinator;
@@ -57,91 +43,40 @@ mod desktop_resources;
 mod macos_dictation_key;
 #[cfg(target_os = "macos")]
 mod macos_streaming_input;
-#[cfg(not(mobile))]
 mod native_audio_cue;
-#[cfg(not(mobile))]
 mod native_capsule;
-#[cfg(not(mobile))]
 mod recovery_host;
-#[cfg(not(mobile))]
 mod recovery_prompt;
-#[cfg(not(mobile))]
 mod learning_toast;
 mod qa_adapter;
 mod tauri_coordinator_host;
-// 托盘麦克风设备变更监听：macOS CoreAudio / Windows MMDevice 原生通知（空闲零唤醒），
-// 仅桌面端。详见 issue #470。
-#[cfg(not(mobile))]
+// 托盘麦克风设备变更监听：macOS CoreAudio 原生通知（空闲零唤醒）。详见 issue #470。
 mod device_watch;
 mod endpoint_security;
 mod external_url;
-#[cfg(not(mobile))]
 mod global_hotkey_runtime;
 // Reads the host app's text around the cursor as LLM polish context. The only place that
 // touches other apps' documents; all platform differences and security guards live here.
-// Currently macOS-only; other platforms degrade gracefully.
 mod host_document;
-#[cfg(not(mobile))]
-#[path = "hotkey.rs"]
-mod hotkey;
-#[cfg(mobile)]
-#[path = "mobile_stubs/hotkey.rs"]
 mod hotkey;
 mod insertion;
 mod llm_gemini;
-#[cfg(mobile)]
-mod mobile_runtime;
-#[cfg(not(mobile))]
-mod mouse_dictation;
-#[cfg(mobile)]
-#[path = "mobile_stubs/mouse_dictation.rs"]
 mod mouse_dictation;
 mod net;
 mod omni;
 mod permissions;
 mod persistence;
 mod polish;
-#[cfg(not(mobile))]
-mod qa_hotkey;
-#[cfg(mobile)]
-#[path = "mobile_stubs/qa_hotkey.rs"]
 mod qa_hotkey;
 mod recorder;
-#[cfg(not(mobile))]
 mod remote_server;
-#[cfg(not(mobile))]
-#[path = "selection.rs"]
 mod selection;
-#[cfg(mobile)]
-#[path = "mobile_stubs/selection.rs"]
-mod selection;
-#[cfg(not(mobile))]
 mod shortcut_binding;
-#[cfg(mobile)]
-#[path = "mobile_stubs/shortcut_binding.rs"]
-mod shortcut_binding;
-#[cfg(not(mobile))]
-mod side_aware_combo;
-#[cfg(mobile)]
-#[path = "mobile_stubs/side_aware_combo.rs"]
 mod side_aware_combo;
 mod tauri_events;
 mod tls_crypto;
 mod types;
-#[cfg(not(mobile))]
 mod unicode_keystroke;
-#[cfg(mobile)]
-#[path = "mobile_stubs/unicode_keystroke.rs"]
-mod unicode_keystroke;
-#[cfg(target_os = "windows")]
-mod windows_ime_ipc;
-mod windows_ime_profile;
-#[cfg(target_os = "windows")]
-mod windows_ime_protocol;
-#[cfg(target_os = "windows")]
-mod windows_ime_session;
-#[cfg(target_os = "windows")]
-mod windows_ime_target;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
@@ -267,12 +202,6 @@ pub fn run() {
         return;
     }
 
-    #[cfg(mobile)]
-    {
-        mobile_runtime::run();
-        return;
-    }
-    #[cfg(not(mobile))]
     run_desktop();
 }
 
@@ -314,18 +243,7 @@ macro_rules! app_invoke_handler_desktop {
             commands::get_hotkey_status,
             commands::get_hotkey_capability,
             commands::set_shortcut_recording_active,
-            commands::get_windows_ime_status,
             commands::get_platform_capabilities,
-            commands::get_android_overlay_status,
-            commands::request_android_overlay_permission,
-            commands::show_android_overlay,
-            commands::hide_android_overlay,
-            commands::get_android_accessibility_status,
-            commands::request_android_accessibility_permission,
-            commands::get_android_shizuku_status,
-            commands::request_android_shizuku_permission,
-            commands::open_shizuku_app,
-            commands::recover_android_accessibility,
             commands::open_external_url,
             commands::list_microphone_devices,
             commands::start_microphone_level_monitor,
@@ -610,267 +528,6 @@ macro_rules! app_invoke_handler_desktop {
             reset_accessibility_permission_and_restart_app,
             log_client_error,
             set_windows_caption_theme,
-        ]
-    };
-}
-
-/// Android/iOS: only commands usable without desktop hotkeys, tray or updater;
-/// local ASR commands only where sherpa-onnx is linked (arm64 Android).
-#[macro_export]
-macro_rules! app_invoke_handler_mobile {
-    () => {
-        tauri::generate_handler![
-            $crate::commands::get_startup_snapshot,
-            $crate::commands::get_settings,
-            $crate::commands::get_settings_snapshot,
-            $crate::commands::update_setting_fields,
-            $crate::commands::get_default_style_system_prompts,
-            $crate::commands::set_settings,
-            $crate::commands::check_network,
-            $crate::commands::take_splash_playback,
-            $crate::commands::get_platform_capabilities,
-            $crate::commands::get_android_overlay_status,
-            $crate::commands::request_android_overlay_permission,
-            $crate::commands::show_android_overlay,
-            $crate::commands::open_android_local_migration,
-            $crate::commands::hide_android_overlay,
-            $crate::commands::get_android_accessibility_status,
-            $crate::commands::request_android_accessibility_permission,
-            $crate::commands::get_android_shizuku_status,
-            $crate::commands::request_android_shizuku_permission,
-            $crate::commands::open_shizuku_app,
-            $crate::commands::recover_android_accessibility,
-            $crate::commands::open_external_url,
-            $crate::commands::list_microphone_devices,
-            $crate::commands::start_microphone_level_monitor,
-            $crate::commands::stop_microphone_level_monitor,
-            $crate::commands::get_credentials,
-            $crate::commands::set_credential,
-            $crate::commands::read_credential,
-            $crate::commands::get_credential_presence,
-            $crate::product_window::set_prompt_close_guard,
-            $crate::product_window::complete_product_window_close,
-            $crate::product_window::confirm_product_exit,
-            $crate::commands::choose_vocab_txt,
-            $crate::commands::import_vocab_txt,
-            $crate::commands::export_vocab_txt,
-            $crate::commands::export_vocab_template,
-            $crate::commands::detect_local_cli_provider,
-            $crate::commands::github_private_sync_status,
-            $crate::commands::github_private_sync_set_auto,
-            $crate::commands::github_private_sync_connect,
-            $crate::commands::github_private_sync_unlock,
-            $crate::commands::github_private_sync_run,
-            $crate::commands::github_private_sync_acknowledge_restore,
-            $crate::commands::github_private_sync_lock,
-            $crate::commands::github_private_sync_disconnect,
-            $crate::commands::github_private_sync_delete_cloud,
-            $crate::commands::get_private_sync_snapshot,
-            $crate::commands::apply_private_sync_snapshot,
-            $crate::commands::set_active_asr_provider,
-            $crate::commands::set_active_llm_provider,
-            $crate::commands::list_channels,
-            $crate::commands::create_channel,
-            $crate::commands::rename_channel,
-            $crate::commands::set_channel_provider_type,
-            $crate::commands::delete_channel_if_blank,
-            $crate::commands::delete_channel,
-            $crate::commands::set_channel_enabled,
-            $crate::commands::reorder_channels,
-            $crate::commands::record_channel_test,
-            $crate::commands::set_active_omni_provider,
-            $crate::commands::list_provider_descriptors,
-            $crate::commands::validate_provider_credentials,
-            $crate::commands::list_provider_models,
-            $crate::commands::siwc_status,
-            $crate::commands::siwc_models,
-            $crate::commands::siwc_action,
-            $crate::commands::list_history,
-            $crate::commands::list_temporary_results,
-            $crate::commands::dismiss_temporary_result,
-            $crate::commands::delete_history_entry,
-            $crate::commands::clear_history,
-            $crate::commands::get_activity_stats,
-            $crate::commands::read_audio_recording,
-            $crate::commands::export_audio_recording,
-            $crate::commands::retranscribe_recording,
-            $crate::commands::apply_quick_note_repolish,
-            $crate::commands::marketplace_list,
-            $crate::commands::marketplace_detail,
-            $crate::commands::marketplace_install,
-            $crate::commands::marketplace_download,
-            $crate::commands::marketplace_upload,
-            $crate::commands::marketplace_like,
-            $crate::commands::marketplace_my_likes,
-            $crate::commands::marketplace_my_packs,
-            $crate::commands::marketplace_delete,
-            $crate::commands::github_device_flow_start,
-            $crate::commands::github_device_flow_poll,
-            $crate::commands::github_device_flow_cancel,
-            $crate::commands::marketplace_auth_status,
-            $crate::commands::cloud_sync_status,
-            $crate::commands::cloud_sync_upload,
-            $crate::commands::cloud_sync_restore,
-            $crate::commands::cloud_sync_delete,
-            $crate::commands::cloud_sync_e2ee_status,
-            $crate::commands::cloud_sync_e2ee_claim_setup_prompt,
-            $crate::commands::cloud_sync_e2ee_prepare_enable,
-            $crate::commands::cloud_sync_e2ee_create,
-            $crate::commands::cloud_sync_e2ee_unlock,
-            $crate::commands::cloud_sync_e2ee_lock,
-            $crate::commands::cloud_sync_e2ee_set_enabled,
-            $crate::commands::cloud_sync_e2ee_sync_now,
-            $crate::commands::cloud_sync_e2ee_cancel,
-            $crate::commands::cloud_sync_e2ee_preview_restore,
-            $crate::commands::cloud_sync_e2ee_apply_restore,
-            $crate::commands::cloud_sync_e2ee_change_password,
-            $crate::commands::cloud_sync_e2ee_delete_remote,
-            $crate::commands::cloud_sync_e2ee_sign_out,
-            $crate::commands::cloud_sync_e2ee_sign_in_with_token,
-            $crate::commands::cloud_sync_e2ee_configure_server,
-            $crate::commands::cloud_sync_e2ee_begin_sign_in,
-            $crate::commands::cloud_sync_e2ee_poll_sign_in,
-            $crate::commands::cloud_sync_e2ee_cancel_sign_in,
-            $crate::commands::cloud_sync_e2ee_get_ui_preferences,
-            $crate::commands::cloud_sync_e2ee_get_ui_preferences_snapshot,
-            $crate::commands::cloud_sync_e2ee_set_ui_preferences_checked,
-            $crate::commands::marketplace_logout,
-            $crate::commands::list_vocab,
-            $crate::commands::add_vocab,
-            $crate::commands::add_learned_vocab,
-            $crate::commands::remove_vocab,
-            $crate::commands::set_vocab_enabled,
-            $crate::commands::update_vocab,
-            $crate::commands::list_correction_rules,
-            $crate::commands::add_correction_rule,
-            $crate::commands::remove_correction_rule,
-            $crate::commands::set_correction_rule_enabled,
-            $crate::commands::list_vocab_presets,
-            $crate::commands::save_vocab_presets,
-            $crate::commands::start_dictation,
-            $crate::commands::stop_dictation,
-            $crate::commands::cancel_dictation,
-            $crate::commands::start_voice_edit_session,
-            $crate::commands::finalize_voice_edit_dictation,
-            $crate::commands::start_voice_edit_instruction,
-            $crate::commands::finalize_voice_edit_instruction,
-            $crate::commands::stop_voice_edit_instruction,
-            $crate::commands::commit_voice_edit_session,
-            $crate::commands::commit_voice_edit,
-            $crate::commands::cancel_voice_edit_session,
-            $crate::commands::get_voice_edit_state,
-            $crate::commands::voice_edit_window_open,
-            $crate::commands::voice_edit_window_close,
-            $crate::commands::qa_window_dismiss,
-            $crate::commands::qa_window_set_expanded,
-            $crate::commands::qa_get_snapshot,
-            $crate::commands::qa_toggle_recording,
-            $crate::commands::qa_submit_text,
-            $crate::commands::qa_set_edit_instruction_mode,
-            $crate::commands::repolish,
-            $crate::commands::list_style_packs,
-            $crate::commands::create_style_pack_from_template,
-            $crate::commands::save_style_pack,
-            $crate::commands::save_voice_prompt,
-            $crate::commands::set_style_pack_icon,
-            $crate::commands::read_style_pack_icon,
-            $crate::commands::preview_style_pack_runtime,
-            $crate::commands::set_active_style_pack,
-            $crate::commands::set_style_pack_enabled,
-            $crate::commands::reset_builtin_style_pack,
-            $crate::commands::delete_style_pack,
-            $crate::commands::import_style_pack_from_zip,
-            $crate::commands::export_style_pack_to_zip,
-            $crate::commands::set_default_polish_mode,
-            $crate::commands::set_style_enabled,
-            $crate::commands::check_accessibility_permission,
-            $crate::commands::request_accessibility_permission,
-            $crate::commands::check_microphone_permission,
-            $crate::commands::request_microphone_permission,
-            $crate::commands::open_system_settings,
-            $crate::commands::trigger_microphone_prompt,
-            $crate::commands::export_error_log,
-            #[cfg(target_os = "android")]
-            $crate::commands::export_error_log_to_downloads,
-            $crate::commands::get_update_channel,
-            $crate::commands::set_update_channel,
-            $crate::commands::fetch_latest_beta_release,
-            $crate::commands::app_check_update_with_channel,
-            $crate::commands::app_download_and_install_android_update,
-            $crate::restart_app,
-            $crate::reset_accessibility_permission_and_restart_app,
-            $crate::log_client_error,
-            // Local ASR: arm64 Android links sherpa-onnx (build.rs `local_asr_sherpa`).
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_get_settings,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_storage_settings,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_set_models_base_dir,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_activate,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_set_active_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_set_mirror,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_list_models,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_fetch_remote_info,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_fetch_hf_card,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_download_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_cancel_download,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_delete_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_cleanup_incomplete,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_model_dir,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_reveal_model_dir,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_reveal_models_root,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_test_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_test_channel,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_engine_status,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_release_engine,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_preload,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::local_asr_set_keep_loaded_secs,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_status,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_catalog,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_fetch_remote_info,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_download_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_cancel_download,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_set_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_set_language_hint,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_prepare,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_cancel_prepare,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_release,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_model_dir,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_delete_model,
-            #[cfg(local_asr_sherpa)]
-            $crate::commands::sherpa_onnx_asr_reveal_model_dir,
         ]
     };
 }
@@ -2911,25 +2568,6 @@ pub(crate) fn set_qa_window_expanded<R: tauri::Runtime>(
 /// React view decides which to render. **Never** steals focus from the frontmost app
 /// (keeps the Cmd+C fallback able to read the selection from the original app).
 pub(crate) fn show_qa_window<R: tauri::Runtime>(app: &AppHandle<R>, content_kind: &str) {
-    #[cfg(target_os = "android")]
-    {
-        match crate::android::jni::android::with_android_env(|env, context| {
-            crate::android::jni::android::open_qa_host(env, context)
-        }) {
-            Ok(()) => log::info!("[qa] android requested WarmupActivity foreground for QA"),
-            Err(error) => log::warn!("[qa] android failed to foreground WarmupActivity: {error}"),
-        }
-        log::info!("[qa] android publish qa:state to main kind={content_kind}");
-        tauri_events::publish(
-            app,
-            None,
-            openless_core::BackendEventKind::QaState(openless_core::QaStateEvent::simple(
-                openless_core::QaStateKind::Idle,
-            )),
-        );
-        return;
-    }
-
     let Some(window) = ensure_qa_window(app) else {
         log::info!("[qa] show 跳过：qa 窗口不存在 (content_kind={content_kind})");
         return;
@@ -3341,26 +2979,7 @@ fn ensure_voice_edit_window<R: tauri::Runtime>(
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn ensure_voice_edit_window<R: tauri::Runtime>(
-    app: &AppHandle<R>,
-) -> Option<tauri::WebviewWindow<R>> {
-    app.get_webview_window("voice-edit")
-}
-
 pub(crate) fn show_voice_edit_window<R: tauri::Runtime>(app: &AppHandle<R>) {
-    #[cfg(target_os = "android")]
-    if let Err(error) = crate::android::jni::android::with_android_env(|env, context| {
-        crate::android::jni::android::open_qa_host(env, context)
-    }) {
-        log::warn!("[voice-edit] failed to foreground WarmupActivity: {error}");
-    }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    {
-        let _ = app.emit_to("main", "voice-edit:show", serde_json::json!({}));
-        return;
-    }
-
     let Some(window) = ensure_voice_edit_window(app) else {
         return;
     };

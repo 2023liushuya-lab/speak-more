@@ -40,4 +40,4 @@ speak more/
 | `e2e/` | Playwright UI 测试（含 `product-setup.spec.ts`、`speak-more-update.spec.ts`） |
 | `scripts/` | `product-test-runner.mjs`、合约检查、macOS 签名与更新校验脚本 |
 
-> **第 4 阶段裁剪说明**：独立的非 macOS 子工程与安装/资产目录（`openless-all/ios/`、`openless-all/app/{android,harmony,linux-egui,mobile-ime,windows-ime,third_party/}`、`src-tauri/{nsis,wix,tauri.android.conf.json,tauri.windows.conf.json}`、`Casks/openless.rb`、`assets/people/`）、130 个跨平台/停用上游脚本及前端停用旧页面、`components/chat/` 与 Tailwind 依赖栈均已裁剪移除；当前仅剩 `src-tauri/` 与 `openless-core/` 内的部分跨平台兼容代码待后续 Stage 4C/4D 继续瘦身。
+> **第 4 阶段裁剪说明**：独立的非 macOS 子工程与安装/资产目录（`openless-all/ios/`、`openless-all/app/{android,harmony,linux-egui,mobile-ime,windows-ime,third_party/}`、`src-tauri/{nsis,wix,tauri.android.conf.json,tauri.windows.conf.json}`、`Casks/openless.rb`、`assets/people/`）、130 个跨平台/停用上游脚本、前端停用旧页面与 Tailwind 依赖栈，以及 `src-tauri/` 内纯 Android / Mobile / Windows Rust 模块与 `Cargo.toml` Android/Windows 平台依赖（Stage 4C Batch 1）均已移除；当前仅剩 `src-tauri/` 与 `openless-core/` 内的旧桌面兼容模块与条件包装待后续 Stage 4C-2 / 4D 继续瘦身。

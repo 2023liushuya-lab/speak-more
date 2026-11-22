@@ -44,12 +44,6 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                 .spawn_blocking(move || {
                     let coord = Coordinator { inner: work_inner };
                     let _host_guard = coord.lock_settings_host();
-                    #[cfg(target_os = "windows")]
-                    crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-                        openless_core::WindowsKeyboardRuntimeTarget::from(&work_target)
-                            .openless_language_profile_enabled,
-                    )
-                    .map_err(|_| failure("restore_windows_keyboard_failed"))?;
                     #[cfg(any(target_os = "macos", target_os = "windows"))]
                     reconcile_hotkeys(&coord, (&work_target).into())?;
                     #[cfg(not(any(
@@ -72,19 +66,6 @@ impl openless_core::config::RestoreRuntimeEffects for RestoreHost {
                 })
                 .await
                 .map_err(|_| failure("restore_host_task_interrupted"))??;
-
-            #[cfg(target_os = "android")]
-            match target.android_overlay_trigger.normalized() {
-                crate::types::AndroidOverlayTrigger::Always => {
-                    crate::android::replace_android_overlay()
-                }
-                crate::types::AndroidOverlayTrigger::Background
-                | crate::types::AndroidOverlayTrigger::Keyboard
-                | crate::types::AndroidOverlayTrigger::Never => {
-                    crate::android::hide_android_overlay()
-                }
-            }
-            .map_err(|_| failure("restore_android_overlay_failed"))?;
 
             // Enabled remains receiver-local consent. Its restored port still
             // has to reach the actual listener; configure owns stop/start and
@@ -140,16 +121,6 @@ impl Coordinator {
         }
         if !self.inner.host.is_bound() {
             return Err(failure("restore_host_not_bound"));
-        }
-        #[cfg(target_os = "android")]
-        {
-            let host = crate::android::local_migration::AndroidMigrationHost::new(
-                self.inner.backend.ensure_runtime_ready().is_err(),
-            )
-            .map_err(|_| failure("restore_android_state_unavailable"))?;
-            self.inner
-                .backend
-                .bind_android_migration_state(Arc::new(host))?;
         }
         self.inner
             .backend

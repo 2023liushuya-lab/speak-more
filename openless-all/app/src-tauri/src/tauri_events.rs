@@ -93,15 +93,6 @@ pub fn start(app: AppHandle, backend: Arc<OpenLessBackend>) {
             }).await;
         });
         let preferences = backend.get_preferences();
-        #[cfg(target_os = "windows")]
-        {
-            let target = openless_core::WindowsKeyboardRuntimeTarget::from(&preferences);
-            if let Err(error) = crate::windows_ime_profile::apply_windows_openless_keyboard_list(
-                target.openless_language_profile_enabled,
-            ) {
-                log::warn!("[windows-ime] startup keyboard visibility failed: {error}");
-            }
-        }
         if let Err(error) = backend
             .services()
             .remote_input
@@ -512,8 +503,6 @@ async fn forward_legacy_event(
             // Concurrent producers can enqueue an older snapshot after a
             // dismissal. Present current Core state, never resurrect that card.
             let suggestions = backend.pending_corrections();
-            #[cfg(target_os = "android")]
-            crate::android::edit_observation::show_suggestions(&suggestions);
             if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
                 coordinator.refresh_vocab_suggestion_presentation(!suggestions.is_empty());
             }
@@ -558,8 +547,6 @@ fn emit_dictation_state(
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.emit("capsule:state", &payload);
     }
-    #[cfg(target_os = "android")]
-    crate::android::notify_capsule_state(&payload);
 }
 
 fn selection_voice_blocks_dictation_capsule(app: &AppHandle) -> bool {

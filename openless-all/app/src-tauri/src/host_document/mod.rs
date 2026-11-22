@@ -35,12 +35,6 @@
 mod dictation_guard;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "windows")]
-mod uia_text;
-#[cfg(target_os = "windows")]
-mod windows;
-#[cfg(target_os = "windows")]
-pub(crate) use windows::insert_with_delivery_check;
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{KeyboardDelivery, KeyboardDeliveryOutcome};
@@ -97,8 +91,6 @@ pub(crate) fn apply_dictation_target(
 #[derive(Debug, Clone)]
 pub(crate) struct NativeVoiceEditTarget {
     insertion_target: crate::selection::SelectionInsertionTarget,
-    #[cfg(target_os = "windows")]
-    native: windows::VoiceEditTarget,
     #[cfg(target_os = "macos")]
     native: macos::VoiceEditTarget,
 }
@@ -111,15 +103,12 @@ pub(crate) fn capture_voice_edit_target() -> Result<
     ),
     String,
 > {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     {
         let insertion_target = crate::selection::capture_selection_insertion_target();
         if !crate::selection::selection_insertion_target_is_captured(&insertion_target) {
             return Err("voiceEditTargetUnavailable".into());
         }
-        #[cfg(target_os = "windows")]
-        let (text, selection, native) = windows::capture_voice_edit_target()?;
-        #[cfg(target_os = "macos")]
         let (text, selection, native) = macos::capture_voice_edit_target()?;
         Ok((
             text,
@@ -130,7 +119,7 @@ pub(crate) fn capture_voice_edit_target() -> Result<
             },
         ))
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         Err("voiceEditTargetUnavailable".into())
     }
@@ -143,17 +132,14 @@ pub(crate) fn apply_voice_edit_target(
     text: &str,
     insert: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     {
         if !crate::selection::reactivate_selection_insertion_target(&target.insertion_target) {
             return Err("voiceEditTargetChanged".into());
         }
-        #[cfg(target_os = "windows")]
-        return windows::apply_voice_edit_target(&target.native, text, insert);
-        #[cfg(target_os = "macos")]
         return macos::apply_voice_edit_target(&target.native, text, insert);
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = (target, text, insert);
         Err("voiceEditTargetUnavailable".into())
@@ -258,23 +244,14 @@ pub async fn read_around_cursor(budget_chars: usize) -> Option<DocumentWindow> {
     probe_around_cursor(budget_chars).await.window
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) async fn read_around_cursor_for_target(
     budget_chars: usize,
     target: crate::selection::SelectionInsertionTarget,
 ) -> Option<DocumentWindow> {
-    #[cfg(target_os = "windows")]
-    {
-        return windows_probe(budget_chars.min(MAX_BUDGET_CHARS), Some(target))
-            .await
-            .window;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        macos_probe(budget_chars.min(MAX_BUDGET_CHARS), Some(target))
-            .await
-            .window
-    }
+    macos_probe(budget_chars.min(MAX_BUDGET_CHARS), Some(target))
+        .await
+        .window
 }
 
 /// Read with diagnostics. Used by the debug command; during installation verification
@@ -285,11 +262,7 @@ pub async fn probe_around_cursor(budget_chars: usize) -> HostDocumentReadResult 
     {
         macos_probe(budget_chars, None).await
     }
-    #[cfg(target_os = "windows")]
-    {
-        windows_probe(budget_chars, None).await
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = budget_chars;
         HostDocumentReadResult::new(
@@ -365,58 +338,6 @@ fn blocked_result(reason: BlockReason) -> HostDocumentReadResult {
     )
 }
 
-/// Windows counterpart of [`macos_probe`]. UIA is a synchronous COM API, so the real read runs
-/// on `spawn_blocking`; the gate itself (password field, process blocklist) lives in
-/// `windows::read_around_cursor_blocking` because it needs the live focused element, unlike
-/// macOS where the bundle-id-only pre-check can run before leaving the async worker.
-#[cfg(target_os = "windows")]
-async fn windows_probe(
-    budget_chars: usize,
-    target: Option<crate::selection::SelectionInsertionTarget>,
-) -> HostDocumentReadResult {
-    let started = std::time::Instant::now();
-    let app_name = target
-        .as_ref()
-        .and_then(crate::selection::front_app_for_target)
-        .or_else(crate::selection::current_front_app);
-
-    let finish = |mut result: HostDocumentReadResult| {
-        result.app_name = app_name.clone();
-        result.elapsed_ms = started.elapsed().as_millis() as u64;
-        result
-    };
-
-    let handle = tokio::task::spawn_blocking(move || {
-        windows::read_around_cursor_blocking(budget_chars, target)
-    });
-
-    match tokio::time::timeout(WINDOWS_READ_TIMEOUT, handle).await {
-        Ok(Ok(ReadOutcome::Window(window))) => finish(HostDocumentReadResult {
-            window: Some(window),
-            ..HostDocumentReadResult::new(HostDocumentStatus::Ok, None)
-        }),
-        Ok(Ok(ReadOutcome::Blocked(reason))) => finish(HostDocumentReadResult::new(
-            HostDocumentStatus::Blocked,
-            Some(reason.as_str().to_string()),
-        )),
-        Ok(Ok(ReadOutcome::Unavailable(reason))) => finish(HostDocumentReadResult::new(
-            HostDocumentStatus::Unavailable,
-            Some(reason.to_string()),
-        )),
-        Ok(Err(join_error)) => finish(HostDocumentReadResult::new(
-            HostDocumentStatus::Unavailable,
-            Some(format!("blocking task failed: {join_error}")),
-        )),
-        Err(_) => finish(HostDocumentReadResult::new(
-            HostDocumentStatus::Timeout,
-            Some(format!(
-                "no response within {}ms",
-                WINDOWS_READ_TIMEOUT.as_millis()
-            )),
-        )),
-    }
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 // Edit watcher
 // ═══════════════════════════════════════════════════════════════════════════
@@ -430,8 +351,6 @@ async fn windows_probe(
 pub struct EditWatcher {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(target_os = "android")]
-    generation: u64,
 }
 
 impl EditWatcher {
@@ -439,8 +358,6 @@ impl EditWatcher {
     pub fn disarm(&self) {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(target_os = "android")]
-        crate::android::edit_observation::disarm(self.generation);
     }
 }
 
@@ -475,17 +392,7 @@ where
         let stop = macos::spawn_edit_watcher(typed_text, lifetime, Box::new(on_edit))?;
         Some(EditWatcher { stop })
     }
-    #[cfg(target_os = "windows")]
-    {
-        windows::spawn_edit_watcher(typed_text, lifetime, Box::new(on_edit))
-            .map(|stop| EditWatcher { stop })
-    }
-    #[cfg(target_os = "android")]
-    {
-        crate::android::edit_observation::arm(typed_text, lifetime, Box::new(on_edit))
-            .map(|generation| EditWatcher { generation })
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let _ = (typed_text, lifetime, on_edit);
         None

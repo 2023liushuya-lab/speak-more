@@ -7,8 +7,6 @@ pub mod foundry;
 pub mod foundry_native;
 pub mod foundry_provider;
 pub mod foundry_runtime;
-#[cfg(target_os = "windows")]
-mod native_model_receipt;
 pub mod sherpa;
 pub mod sherpa_provider;
 pub mod sherpa_runtime;

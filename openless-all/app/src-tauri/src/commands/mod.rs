@@ -35,16 +35,12 @@ pub(crate) use crate::polish::{
 };
 #[cfg(not(mobile))]
 pub(crate) use crate::recorder::{AudioConsumer, Recorder};
-#[cfg(not(mobile))]
-pub(crate) use crate::types::WindowsImeStatus;
 pub(crate) use crate::types::{
-    builtin_style_pack_id, default_active_style_pack_id, ActivityDay,
-    AndroidAccessibilityRecoveryOutcome, AndroidAccessibilityRecoveryResult,
-    AndroidAccessibilityStatus, AndroidOverlayStatus, AndroidShizukuStatus,
-    ChineseScriptPreference, ComboBinding, CorrectionRule, CredentialsStatus, DictationSession,
-    DictionaryEntry, HotkeyCapability, HotkeyStatus, OutputLanguagePreference, PolishMode,
-    ShortcutBinding, StylePack, StylePackHotkey, StylePackKind, StylePackRuntimeDiagnostics,
-    StyleSystemPrompts, UpdateChannel, UserPreferences, VocabPresetStore,
+    builtin_style_pack_id, default_active_style_pack_id, ActivityDay, ChineseScriptPreference,
+    ComboBinding, CorrectionRule, CredentialsStatus, DictationSession, DictionaryEntry,
+    HotkeyCapability, HotkeyStatus, OutputLanguagePreference, PolishMode, ShortcutBinding,
+    StylePack, StylePackHotkey, StylePackKind, StylePackRuntimeDiagnostics, StyleSystemPrompts,
+    UpdateChannel, UserPreferences, VocabPresetStore,
 };
 
 mod channels;
@@ -77,8 +73,6 @@ mod remote_input;
 mod selection_polish;
 #[cfg(not(mobile))]
 mod selection_polish_preview;
-#[cfg(all(not(mobile), target_os = "windows"))]
-mod selection_voice;
 mod settings;
 #[cfg(any(not(mobile), local_asr_sherpa))]
 mod sherpa_asr;
@@ -114,8 +108,6 @@ pub use remote_input::*;
 pub use selection_polish::*;
 #[cfg(not(mobile))]
 pub use selection_polish_preview::*;
-#[cfg(all(not(mobile), target_os = "windows"))]
-pub use selection_voice::*;
 pub(crate) use settings::sync_low_latency_capture_preferences;
 pub use settings::*;
 #[cfg(any(not(mobile), local_asr_sherpa))]
