@@ -25,9 +25,7 @@ import { HotkeySettingsProvider } from './state/HotkeySettingsContext';
 // Lazy-load pages per WebView by window purpose to cut resident memory. The capsule
 // gives instant recording feedback — small and first-frame-latency sensitive — so it
 // stays a direct import.
-const AutoUpdateGate = lazy(() =>
-  import('./components/AutoUpdateGate').then((m) => ({ default: m.AutoUpdateGate })),
-);
+const AutoUpdateGate = lazy(() => import('./components/SpeakMoreUpdates'));
 const FloatingShell = lazy(() =>
   import('./components/FloatingShell').then((m) => ({ default: m.FloatingShell })),
 );
@@ -492,7 +490,10 @@ function ReadyApp({
           ) : (
             <FloatingShell os={os} initialSettings={initialSettingsNeeded} />
           ))}
-        {gate === 'ready' && platformCaps?.supportsAutoUpdate === true && <AutoUpdateGate />}
+        {gate === 'ready' &&
+          isTauri &&
+          os === 'mac' &&
+          platformCaps?.supportsAutoUpdate === true && <AutoUpdateGate />}
       </HotkeySettingsProvider>
     </Suspense>
   );

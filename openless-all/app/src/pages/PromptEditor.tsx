@@ -164,6 +164,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
         minHeight: 500,
         maxWidth: 1050,
       }}
+      data-update-blocked={dirty || saving || undefined}
       aria-label="整理 Prompt"
     >
       <header>

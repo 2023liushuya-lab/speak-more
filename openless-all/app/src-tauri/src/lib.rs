@@ -11,6 +11,8 @@
 //! - commands: Tauri IPC surface
 
 mod product_isolation;
+#[cfg(target_os = "macos")]
+mod speak_more_update;
 mod product_logging;
 mod product_metrics;
 mod failure_cases;
@@ -275,6 +277,10 @@ pub fn run() {
 macro_rules! app_invoke_handler_desktop {
     () => {
         tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            speak_more_update::speak_more_check_update,
+            #[cfg(target_os = "macos")]
+            speak_more_update::speak_more_install_update,
             commands::get_startup_snapshot,
             desktop_resources::desktop_low_memory_active,
             native_capsule::native_capsule_set_locale,
@@ -914,7 +920,7 @@ fn run_desktop() {
     // tauri#9556 / #11488). capsule.to_panel() in setup below depends on the panel registry
     // this plugin registers; the plugin is macOS-only.
     #[cfg(target_os = "macos")]
-    let builder = builder.plugin(tauri_nspanel::init());
+    let builder = builder.plugin(tauri_nspanel::init()).plugin(tauri_plugin_updater::Builder::new().build());
     // Keep one instance across installed and development copies sharing the same app identifier.
     let builder = builder.plugin(tauri_plugin_single_instance::init(single_instance_callback));
     builder
