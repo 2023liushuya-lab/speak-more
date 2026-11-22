@@ -3,6 +3,7 @@ import { useHotkeySettings } from '../../state/HotkeySettingsContext';
 import { listMicrophoneDevices } from '../../lib/ipc/devices';
 import { clearHistory } from '../../lib/ipc/history';
 import { setDictationHotkey } from '../../lib/ipc/hotkeys';
+import { APP_VERSION_LABEL } from '../../lib/appVersion';
 import { isTauriNow } from '../../lib/ipc/shared';
 import {
   checkAccessibilityPermission,
@@ -260,6 +261,31 @@ export function ProductSettings({
           和模型文件不参与同步。
         </p>
       </section>
+      {isTauriNow() && document.documentElement.dataset.olPlatform === 'mac' && (
+        <section className="sm-settings-section" aria-labelledby="sm-updates">
+          <h2 id="sm-updates">软件更新</h2>
+          <div className="sm-row">
+            <span>当前版本 {APP_VERSION_LABEL}</span>
+            <button onClick={() => window.dispatchEvent(new Event('speak-more:check-update'))}>
+              检查更新
+            </button>
+          </div>
+          <label className="sm-row">
+            自动检查更新
+            <input
+              type="checkbox"
+              checked={prefs?.autoUpdateCheck ?? true}
+              disabled={!prefs || pending}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                void perform(() =>
+                  updatePrefs((current) => ({ ...current, autoUpdateCheck: checked })),
+                );
+              }}
+            />
+          </label>
+        </section>
+      )}
     </div>
   );
 }

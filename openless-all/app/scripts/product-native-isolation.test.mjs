@@ -12,7 +12,14 @@ test('acceptance bundle and permission identity belong to the fork', () => {
   assert.ok(!config.plugins?.updater, 'no upstream update feed or signing key');
   assert.doesNotMatch(read('src-tauri/Info.plist'), /OpenLess/);
   const lib = read('src-tauri/src/lib.rs');
-  assert.doesNotMatch(lib, /"com\.openless\.app"|plugin\(tauri_plugin_updater/);
+  assert.doesNotMatch(lib, /"com\.openless\.app"/);
+  const mac = JSON.parse(read('src-tauri/tauri.macos.conf.json'));
+  assert.deepEqual(mac.plugins.updater.endpoints, ['https://raw.githubusercontent.com/2023liushuya-lab/speak-more-downloads/main/latest.json']);
+  assert.match(Buffer.from(mac.plugins.updater.pubkey, 'base64').toString(), /untrusted comment:/);
+  const update = read('src-tauri/src/speak_more_update.rs');
+  assert.doesNotMatch(update, /Open-Less|fastgit/);
+  assert.match(update, /webview.label\(\) != "main"/);
+  assert.match(update, /claim_service_configuration\(\)/);
   assert.match(lib, /const OPENLESS_BUNDLE_ID: &str = "com\.liushuya\.voiceinput\.dev"/);
   assert.doesNotMatch(read('src-tauri/capabilities/default.json'), /updater:/);
 });
