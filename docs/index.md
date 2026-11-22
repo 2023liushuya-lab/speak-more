@@ -34,7 +34,7 @@
 
 ## 4. 发布记录与历史归档
 
-- Beta 发布说明：[0.1.0-beta.4](releases/0.1.0-beta.4-release-notes.md) · [0.1.0-beta.3](releases/0.1.0-beta.3-release-notes.md) · [0.1.0-beta.2](releases/0.1.0-beta.2-release-notes.md)
+- Beta 发布说明：[0.1.0-beta.5](releases/0.1.0-beta.5-release-notes.md) · [0.1.0-beta.4](releases/0.1.0-beta.4-release-notes.md) · [0.1.0-beta.3](releases/0.1.0-beta.3-release-notes.md) · [0.1.0-beta.2](releases/0.1.0-beta.2-release-notes.md)
 - 历史归档（仅作过往证据留存，不作为现行开发规范）：
   - [2026-10-27 腾讯长语音与 PRD 验收证据](archive/acceptance/TENCENT-LONG-20261027.md)
   - [macOS 回填可靠性历史问题记录](archive/macos-insertion-reliability.md)

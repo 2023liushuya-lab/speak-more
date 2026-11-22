@@ -1,7 +1,7 @@
 <p align="center"><img src="openless-all/app/public/brand/app-icon.png" width="128" alt="Speak More"></p>
 <h1 align="center">Speak More</h1>
 <p align="center">Speak more. Type less.</p>
-<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.4">Download Beta</a> · <a href="README.md">中文</a></p>
+<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5">Download Beta</a> · <a href="README.md">中文</a></p>
 
 A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press Fn anywhere to start, press again to finish. You can switch apps or move the cursor while recording and processing; your cleaned-up text is bound to the active editable field right before insertion, and messages are never sent automatically.
 
@@ -17,9 +17,9 @@ Interface preview with simulated dictionary data; not a native recording or conn
 
 ## Install
 
-The current download is **0.1.0-beta.4** (2026-11-22). Install this version manually once to receive future signed updates in the app.
+The current download is **0.1.0-beta.5** (2026-11-22). Users on beta.3 or earlier should install this version manually once; users on beta.4 or later can update inside the app.
 
-The current package targets **macOS 14+ on Apple Silicon**. Download the DMG from [Releases](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.4), drag Speak More into Applications, and follow setup for microphone, Accessibility, recognition and cleanup. The default toggle shortcut is Fn.
+The current package targets **macOS 14+ on Apple Silicon**. Download the DMG from [Releases](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5), drag Speak More into Applications, and follow setup for microphone, Accessibility, recognition and cleanup. The default toggle shortcut is Fn.
 
 This is an **ad-hoc-signed Beta, not Apple-notarized**. Permissions may need reconfirmation after an update. No Intel package is currently supplied.
 
