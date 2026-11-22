@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Build the signed beta from this clean commit, stage the public release, then advance the feed.
+# Enforce release gates, build the signed beta from clean synced main, stage the
+# public release, archive the previous feed manifest for rollback, then advance the feed.
 set -euo pipefail
+export PATH="$HOME/.cargo/bin:$PATH"
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 app=openless-all/app
@@ -9,8 +11,29 @@ tag="v$version"
 repo=2023liushuya-lab/speak-more-downloads
 notes="docs/releases/$version-release-notes.md"
 key=${SPEAK_MORE_SIGNING_KEY:-"$HOME/.tauri/speak-more/update.key"}
-[[ $(uname -sm) = 'Darwin arm64' && -s "$notes" && -s "$key" ]]
+
+[[ $(uname -sm) = 'Darwin arm64' ]] || { echo 'Requires Apple Silicon macOS (Darwin arm64).' >&2; exit 1; }
+[[ -s "$notes" ]] || { echo "Missing or empty release notes: $notes" >&2; exit 1; }
+[[ -s "$key" ]] || { echo "Missing signing key: $key" >&2; exit 1; }
 [[ -z $(git status --porcelain --untracked-files=all) ]] || { echo 'Use a clean release worktree.' >&2; exit 1; }
+
+# Gate 1: Release only from clean synced main unless explicitly overridden.
+if [[ "${SPEAK_MORE_ALLOW_NON_MAIN_RELEASE:-0}" != "1" ]]; then
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  [[ "$branch" = "main" ]] || { echo "Refusing release from branch '$branch'; switch to clean main." >&2; exit 1; }
+  git fetch origin main --quiet
+  [[ $(git rev-parse HEAD) = $(git rev-parse origin/main) ]] || { echo 'Local main is not synced with origin/main.' >&2; exit 1; }
+fi
+
+# Gate 2: All 5 version files must agree before building.
+bash "$root/scripts/bump-version.sh" --check
+
+# Gate 3: Public README download link must already point to this version.
+grep -q "v$version" README.en.md || { echo "README.en.md does not reference v$version yet." >&2; exit 1; }
+
+# Gate 4: Mandatory automated checks before building artifacts.
+(cd "$app" && npm test && cargo test --locked -p openless-core)
+
 commit=$(git rev-parse HEAD)
 out=$(mktemp -d "${TMPDIR:-/tmp}/speak-more-release.XXXXXX")
 echo "Release staging: $out"
@@ -43,22 +66,68 @@ fs.writeFileSync(`${dir}/BUILD_INFO.json`,JSON.stringify({version,commit,arch:'a
 JS
 (cd "$out" && shasum -a 256 "$dmg" "$archive" "$archive.sig" "$source" latest.json BUILD_INFO.json > SHA256SUMS.txt)
 node "$app/scripts/verify-release-update.mjs" "$out"
-# Hold the expected feed parent across publication. A concurrent release cannot be overwritten.
+
+# Gate 5: Zero-dependency SemVer monotonic check against live feed.
 git clone --quiet --depth 1 "https://github.com/$repo.git" "$out/feed"
 if [[ -f "$out/feed/latest.json" ]]; then
   node - "$out/feed/latest.json" "$version" <<'JS'
-const semver=require('./openless-all/app/node_modules/semver');
-if(!semver.gt(process.argv[3],require(process.argv[2]).version)) throw Error('Feed already at or above release version');
+const fs = require('node:fs');
+function parseSemver(v) {
+  const m = String(v).trim().match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!m) throw Error('Invalid SemVer: ' + v);
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])],
+    pre: m[4] ? m[4].split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : null,
+  };
+}
+function cmpSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i] !== pb.core[i]) return pa.core[i] - pb.core[i];
+  }
+  if (!pa.pre && !pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  const len = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < len; i++) {
+    if (i >= pa.pre.length) return -1;
+    if (i >= pb.pre.length) return 1;
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === y) continue;
+    if (typeof x === 'number' && typeof y === 'number') return x - y;
+    if (typeof x === 'number') return -1;
+    if (typeof y === 'number') return 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+const current = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).version;
+if (cmpSemver(process.argv[3], current) <= 0) {
+  throw Error(`Feed already at or above release version (${current} >= ${process.argv[3]})`);
+}
 JS
 fi
+
 gh release create "$tag" -R "$repo" --draft --title "Speak More $version" --notes-file "$notes" "$out/$dmg" "$out/$archive" "$out/$archive.sig" "$out/$source" "$out/latest.json" "$out/BUILD_INFO.json" "$out/SHA256SUMS.txt"
 gh release edit "$tag" -R "$repo" --draft=false --prerelease
+
 # Verify every served byte before any running client can discover the release.
 mkdir "$out/downloaded"
 while read -r hash file; do
   curl --fail --location --retry 4 --silent --show-error "https://github.com/$repo/releases/download/$tag/$file" -o "$out/downloaded/$file"
 done < "$out/SHA256SUMS.txt"
 (cd "$out/downloaded" && shasum -a 256 -c ../SHA256SUMS.txt)
+
+# Gate 6: Preserve previous feed manifest under history/ for emergency rollback.
+if [[ -f "$out/feed/latest.json" ]]; then
+  prev_version=$(node -p "JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).version" "$out/feed/latest.json")
+  mkdir -p "$out/feed/history"
+  cp "$out/feed/latest.json" "$out/feed/history/v${prev_version}.latest.json"
+  git -C "$out/feed" add history/
+fi
+
 cp "$out/latest.json" "$out/feed/latest.json"
 git -C "$out/feed" add latest.json
 git -C "$out/feed" commit -m "Publish Speak More $version"

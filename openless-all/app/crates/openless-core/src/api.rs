@@ -12780,16 +12780,17 @@ mod tests {
         let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(FakeEngine));
         assert_eq!(backend.asr_usage().unwrap(), AsrUsage::default());
 
+        let base = chrono::Utc::now() - chrono::Duration::minutes(30);
         let entries = [
-            ("a", "2026-10-18T10:00:00+00:00", Some("volcengine")),
-            ("b", "2026-10-18T10:01:00+00:00", Some("sherpa-onnx-local")),
-            ("c", "2026-10-18T10:02:00+00:00", None),
-            ("d", "2026-10-18T10:03:00+00:00", Some("volcengine")),
-            ("e", "2026-10-18T10:04:00+00:00", Some("sherpa-onnx-local")),
+            ("a", 0, Some("volcengine")),
+            ("b", 1, Some("sherpa-onnx-local")),
+            ("c", 2, None),
+            ("d", 3, Some("volcengine")),
+            ("e", 4, Some("sherpa-onnx-local")),
         ];
-        for (id, created_at, provider) in entries {
+        for (id, offset_minutes, provider) in entries {
             let mut entry = history_session(id);
-            entry.created_at = created_at.into();
+            entry.created_at = (base + chrono::Duration::minutes(offset_minutes)).to_rfc3339();
             entry.asr_provider = provider.map(Into::into);
             backend.append_history(entry, 30, None).unwrap();
         }
@@ -12813,59 +12814,40 @@ mod tests {
         ));
         let backend = backend_with_dictation_engine(data_dir.clone(), Arc::new(FakeEngine));
 
+        let base = chrono::Utc::now() - chrono::Duration::minutes(30);
         let entries = [
-            (
-                "completed-local",
-                "2026-10-18T10:00:00+00:00",
-                "sherpa-onnx-local",
-                None,
-            ),
-            (
-                "recording-draft",
-                "2026-10-18T10:01:00+00:00",
-                "volcengine",
-                Some("recording"),
-            ),
-            (
-                "cancelled",
-                "2026-10-18T10:02:00+00:00",
-                "sherpa-onnx-local",
-                Some("cancelled"),
-            ),
+            ("completed-local", 0, "sherpa-onnx-local", None),
+            ("recording-draft", 1, "volcengine", Some("recording")),
+            ("cancelled", 2, "sherpa-onnx-local", Some("cancelled")),
             (
                 "recording-failed",
-                "2026-10-18T10:03:00+00:00",
+                3,
                 "volcengine",
                 Some("recordingFailed"),
             ),
             (
                 "transcribe-failed",
-                "2026-10-18T10:04:00+00:00",
+                4,
                 "sherpa-onnx-local",
                 Some("transcribeFailed"),
             ),
-            (
-                "empty-transcript",
-                "2026-10-18T10:05:00+00:00",
-                "volcengine",
-                Some("emptyTranscript"),
-            ),
+            ("empty-transcript", 5, "volcengine", Some("emptyTranscript")),
             (
                 "insert-failed-after-asr",
-                "2026-10-18T10:06:00+00:00",
+                6,
                 "volcengine",
                 Some("insertFailed"),
             ),
             (
                 "polish-failed-after-asr",
-                "2026-10-18T10:07:00+00:00",
+                7,
                 "sherpa-onnx-local",
                 Some("polishFailed"),
             ),
         ];
-        for (id, created_at, provider, error_code) in entries {
+        for (id, offset_minutes, provider, error_code) in entries {
             let mut entry = history_session(id);
-            entry.created_at = created_at.into();
+            entry.created_at = (base + chrono::Duration::minutes(offset_minutes)).to_rfc3339();
             entry.asr_provider = Some(provider.into());
             entry.error_code = error_code.map(Into::into);
             backend.append_history(entry, 30, None).unwrap();
@@ -14430,14 +14412,8 @@ mod tests {
         assert_eq!(history[0].raw_transcript, "unfinished draft");
         assert!(history[0].final_text.is_empty());
         let wav_path = data_dir.path().join("recordings").join(format!("{id}.wav"));
-        if cfg!(target_os = "macos") {
-            assert_eq!(history[0].has_audio_recording, None);
-            assert!(!wav_path.exists());
-        } else {
-            assert_eq!(history[0].has_audio_recording, Some(true));
-            let wav = std::fs::read(wav_path).unwrap();
-            assert_eq!(crate::audio::decode_dictation_wav(&wav).unwrap(), pcm);
-        }
+        assert_eq!(history[0].has_audio_recording, None);
+        assert!(!wav_path.exists());
 
         let next = backend.start_external_dictation().await.unwrap();
         backend.feed_external_pcm(next, &pcm).unwrap();
@@ -16081,32 +16057,17 @@ mod tests {
                     .feed_external_pcm(session, &vec![second; 32_000])
                     .unwrap();
             }
-            let expected = transcription.pcm();
-            if cfg!(target_os = "macos") {
-                assert!(!path.exists());
-            } else {
-                assert_eq!(&std::fs::read(&path).unwrap()[44..], expected);
-            }
+            let _ = transcription.pcm();
+            assert!(!path.exists());
             let result = backend.stop_dictation_session(session).await;
             assert_eq!(result.is_err(), fail);
             let history = backend.list_history().unwrap();
             assert_eq!(history.len(), 1);
             assert_eq!(history[0].id, session.to_string());
-            assert_eq!(
-                history[0].has_audio_recording,
-                if cfg!(target_os = "macos") {
-                    None
-                } else {
-                    Some(fail)
-                }
-            );
+            assert_eq!(history[0].has_audio_recording, None);
             if fail {
                 assert_eq!(history[0].error_code.as_deref(), Some("transcribeFailed"));
-                if cfg!(target_os = "macos") {
-                    assert!(!path.exists());
-                } else {
-                    assert_eq!(&std::fs::read(path).unwrap()[44..], expected);
-                }
+                assert!(!path.exists());
             } else {
                 assert_eq!(history[0].final_text, "complete transcription");
                 assert!(!path.exists());

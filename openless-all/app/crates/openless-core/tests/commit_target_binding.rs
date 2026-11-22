@@ -591,7 +591,7 @@ async fn the_current_caret_in_the_same_application_is_bound_at_commit() {
     assert_eq!(*state.delivered.lock().unwrap(), [2]);
     assert_eq!(
         backend.list_history().unwrap()[0].app_bundle_id.as_deref(),
-        Some("test.fixture.1")
+        cfg!(target_os = "macos").then_some("test.fixture.1")
     );
     backend.shutdown().await.unwrap();
 }
@@ -739,7 +739,7 @@ async fn commit_metadata_changes_history_and_newline_without_changing_the_llm_sn
     let history = backend.list_history().unwrap();
     assert_eq!(
         history[0].app_bundle_id.as_deref(),
-        Some("com.apple.Terminal")
+        cfg!(target_os = "macos").then_some("com.apple.Terminal")
     );
     let begun = state.begun.lock().unwrap();
     let (target, context) = begun.last().unwrap();

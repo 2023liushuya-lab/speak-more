@@ -33,8 +33,9 @@ flowchart TB
 ```
 
 - **Capture-first 与延迟绑定**：按 `Fn` 立即开麦（不要求当时光标已在输入框），录音与整理阶段允许用户切换应用或移动光标；整理完成后在实际回填前绑定当前获得焦点的合法输入框，并在短暂提交窗口内校验身份、窗口与编辑状态（详见 [DESIGN.md](../DESIGN.md) 与 [录音启动合同](audio-startup-latency.md)）。
-- **文字整理与 VibeHub 目录**：`prompt_compose.rs` 读取唯一默认 Prompt（`crates/openless-core/src/prompts/voice_default.md`）并注入词典热词与 VibeHub 术语目录；VibeHub 全表由 `vibehub_catalog.tsv` 编译进二进制。
-- **签名一键更新（beta.4+）**：`speak_more_update.rs` 仅允许从已安装的 `Speak More.app` 主窗口检查公开下载仓 `2023liushuya-lab/speak-more-downloads` 的 `main/latest.json`，强制校验版本绑定签名与下载 URL 路径，并在取得核心独占锁（无进行中录音/整理）后原地安装并重启。详细发布管线见 [RELEASING.md](../RELEASING.md) 与 [release-speak-more-macos.sh](../scripts/release-speak-more-macos.sh)。
+- **文字整理与 VibeHub 按需注入**：`prompt_compose.rs` 读取唯一默认 Prompt（`crates/openless-core/src/prompts/voice_default.md`）并注入相关词典热词；`{{VIBEHUB_TERMS}}` 会在请求时按本次口述在本地检索最相关的术语子集（最多 24 项 / 1,200 字符），日常聊天不再展开全部 360 词。
+- **签名一键更新与前备份（beta.4+）**：`speak_more_update.rs` 仅允许从已安装的 `Speak More.app` 主窗口检查公开下载仓 `2023liushuya-lab/speak-more-downloads` 的 `main/latest.json`，强制校验版本绑定签名与下载 URL 路径；取得核心独占锁后自动将用户配置/词典/Prompt/历史备份至 `backups/pre-update-*`，再原地安装并重启。详细发布与回滚流程见 [RELEASING.md](../RELEASING.md) 与 [release-speak-more-macos.sh](../scripts/release-speak-more-macos.sh)。
+- **崩溃安全模式（Safe Mode）**：`src-tauri/src/safe_mode.rs` 安装全局 panic hook 与启动计数门锁（连续 2 次未完成启动崩溃，或携带 `--safe-mode` / `SPEAK_MORE_SAFE_MODE=1` 时自动触发），启动时跳过全局热键监听、原生胶囊与后台同步，仅渲染最小恢复界面 `src/components/SafeModeScreen.tsx`（下载稳定版、先备份再重置偏好、打开日志目录、尝试正常重启）。
 
 ## 3. 安全、凭据与本地存储边界
 
@@ -44,5 +45,7 @@ flowchart TB
 
 ## 4. 验证与 CI 入口
 
-- 当前 GitHub Actions 仅配置了轻量前端 PR 检查工作流：[frontend.yml](../.github/workflows/frontend.yml)（在 Ubuntu runner 执行 `npm ci --ignore-scripts` 与 `npm test`）。
+- GitHub Actions 门禁工作流：
+  - [frontend.yml](../.github/workflows/frontend.yml)：PR 与 `main` 推送时在 Ubuntu runner 执行 `npm ci --ignore-scripts` 与 `npm test`（并行运行 Speak More 产品单测与合约，已剥离无关平台 `prebuild` 耗时）。
+  - [speak-more-ci.yml](../.github/workflows/speak-more-ci.yml)：PR 与 `main` 推送时执行 `cargo test --locked -p openless-core` 与 Speak More 专属 Playwright E2E（`product-setup.spec.ts`、`speak-more-update.spec.ts`、`speak-more-safe-mode.spec.ts`）。
 - 本地全部验证命令、快慢分层及高风险目录请统一查阅 [AGENTS.md](../AGENTS.md) 与 [索引页](index.md)。

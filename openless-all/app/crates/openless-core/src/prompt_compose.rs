@@ -307,7 +307,8 @@ fn compose_polish_prompts_with_hotwords(
 ) -> (String, String) {
     let plan_style = style_system_prompt.strip_suffix(crate::dictation_plan::CONTRACT);
     let style_system_prompt = plan_style.map(str::trim_end).unwrap_or(style_system_prompt);
-    let mut system_prompt = compose_system_prompt(style_system_prompt, hotwords);
+    let mut system_prompt =
+        compose_system_prompt_for_input(style_system_prompt, hotwords, raw_text);
     if !raw_text.is_empty() && style_system_prompt.contains(vibehub::PLACEHOLDER) {
         let candidates = vibehub::candidates(raw_text);
         if !candidates.is_empty() {
@@ -686,6 +687,28 @@ pub fn compose_system_prompt(style_system_prompt: &str, hotwords: &[String]) -> 
         )
 }
 
+fn compose_system_prompt_for_input(
+    style_system_prompt: &str,
+    hotwords: &[String],
+    raw_text: &str,
+) -> String {
+    if raw_text.trim().is_empty() {
+        return compose_system_prompt(style_system_prompt, hotwords);
+    }
+    let relevant = vibehub::relevant_catalog(raw_text);
+    let catalog_block = if relevant.is_empty() {
+        vibehub::EMPTY_CATALOG_NOTE
+    } else {
+        &relevant
+    };
+    style_system_prompt
+        .replace(vibehub::PLACEHOLDER, catalog_block)
+        .replace(
+            crate::style_packs::HOTWORDS_PLACEHOLDER,
+            &build_hotword_block(hotwords),
+        )
+}
+
 pub fn compose_hotword_block_preview(hotwords: &[String]) -> String {
     // The Style Pack settings preview uses the exact same text as the system
     // prompt, avoiding "one thing in settings, another sent to the LLM".
@@ -758,12 +781,35 @@ mod translation_stream_tests {
 mod literal_placeholder_tests {
     use super::*;
     #[test]
-    fn default_draft_request_includes_the_full_vibehub_catalog() {
-        let (system, user) = compose_polish_prompts(
+    fn casual_speech_omits_full_vibehub_catalog_while_software_requests_inject_compact_matches() {
+        let default_prompt = include_str!("prompts/voice_default.md");
+        for casual in [
+            "下班后我要去超市买点水果。",
+            "帮我把文件发一下，顺便告诉小周我晚点到。",
+        ] {
+            let (system, user) = compose_polish_prompts(
+                casual,
+                PolishMode::Structured,
+                &[],
+                default_prompt,
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                false,
+            );
+            assert!(!system.contains(vibehub::names()));
+            assert!(!system.contains("{{VIBEHUB_TERMS}}"));
+            assert!(system.contains(vibehub::EMPTY_CATALOG_NOTE));
+            assert!(!user.contains(vibehub::names()));
+        }
+
+        let (toast_system, toast_user) = compose_polish_prompts(
             "这里加个提示",
             PolishMode::Structured,
             &[],
-            include_str!("prompts/voice_default.md"),
+            default_prompt,
             &[],
             ChineseScriptPreference::Auto,
             OutputLanguagePreference::Auto,
@@ -771,15 +817,51 @@ mod literal_placeholder_tests {
             None,
             false,
         );
-        assert!(system.contains(vibehub::names()));
-        assert!(!system.contains("{{VIBEHUB_TERMS}}"));
-        assert!(!user.contains(vibehub::names()));
+        assert!(!toast_system.contains("{{VIBEHUB_TERMS}}"));
+        assert!(!toast_system.contains(vibehub::names()));
+        assert!(!toast_user.contains(vibehub::names()));
+        let relevant_toast = vibehub::relevant_catalog("这里加个提示");
+        assert!(relevant_toast.chars().count() < 1500);
+        assert!(toast_system.contains("Toast") || toast_system.contains("Tooltip"));
+
+        for (raw, expected) in [
+            ("数据加载时先画几块灰色占位", "Skeleton"),
+            (
+                "我想让消息图标右上角显示一个小红数字，表示还有几条没读。",
+                "Badge",
+            ),
+            ("把用户的完整流程跑一遍。", "End-to-End"),
+        ] {
+            let relevant = vibehub::relevant_catalog(raw);
+            assert!(
+                relevant.contains(expected),
+                "{raw}: expected {expected} in {relevant}"
+            );
+            assert!(relevant.chars().count() <= 1200);
+            let (system, _) = compose_polish_prompts(
+                raw,
+                PolishMode::Structured,
+                &[],
+                default_prompt,
+                &[],
+                ChineseScriptPreference::Auto,
+                OutputLanguagePreference::Auto,
+                None,
+                None,
+                false,
+            );
+            assert!(system.contains(expected));
+            assert!(!system.contains(vibehub::names()));
+        }
+
         assert!(
             vibehub::candidates("我想让消息图标右上角显示一个小红数字，表示还有几条没读。")[0]
                 .contains("Badge")
         );
         assert!(vibehub::candidates("把用户的完整流程跑一遍。")[0].contains("End-to-End"));
         assert!(vibehub::candidates("下班后我要去超市买点水果。").is_empty());
+
+        let preview = compose_system_prompt(default_prompt, &[]);
         for term in [
             "Skeleton",
             "WebSocket",
@@ -790,7 +872,7 @@ mod literal_placeholder_tests {
             "Worktree",
             "Glassmorphism",
         ] {
-            assert!(system.contains(term), "missing catalog entry: {term}");
+            assert!(preview.contains(term), "missing catalog entry: {term}");
         }
         assert_eq!(
             compose_system_prompt("{{HOTWORDS}}", &["{{VIBEHUB_TERMS}}".into()]),

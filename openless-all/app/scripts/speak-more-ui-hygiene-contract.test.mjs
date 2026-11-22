@@ -22,6 +22,8 @@ const PRODUCT_UI_FILES = [
   'src/components/ProductOnboarding.tsx',
   'src/components/SettingsModal.tsx',
   'src/components/SpeakMoreUpdates.tsx',
+  'src/components/SafeModeScreen.tsx',
+  'src/components/CoreStartupScreen.tsx',
   'src/pages/History.tsx',
   'src/pages/Vocab.tsx',
   'src/pages/PromptEditor.tsx',

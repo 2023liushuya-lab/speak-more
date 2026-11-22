@@ -1,32 +1,34 @@
 #!/usr/bin/env bash
-# Sync-update the OpenLess version in four places.
+# Sync-update or verify the Speak More version across five files.
 # Usage:
-#     ./scripts/bump-version.sh 1.2.21
+#     ./scripts/bump-version.sh 0.1.0-beta.5
+#     ./scripts/bump-version.sh --check
 #
-# Locations to edit (CLAUDE.md stresses they must change together, otherwise
-# release-tauri.yml fails):
-#   - openless-all/app/package.json                "version": "X.Y.Z"
+# Locations checked/updated together:
+#   - openless-all/app/package.json                "version": "X.Y.Z[-pre]"
 #   - openless-all/app/package-lock.json           root package version + nested refs
-#   - openless-all/app/src-tauri/tauri.conf.json   "version": "X.Y.Z"
-#   - openless-all/app/src-tauri/Cargo.toml        version = "X.Y.Z" (top level)
-#   - openless-all/app/src-tauri/Cargo.lock        synced via cargo update -p openless
-#
-# CI's cross-platform job verifies the versions match across the files in its last step;
-# missing one fails outright.
+#   - openless-all/app/src-tauri/tauri.conf.json   "version": "X.Y.Z[-pre]"
+#   - openless-all/app/src-tauri/Cargo.toml        version = "X.Y.Z[-pre]" ([package])
+#   - openless-all/app/src-tauri/Cargo.lock        synced for package "openless"
 
 set -euo pipefail
 
-if [ "${1:-}" = "" ]; then
-  echo "用法: $0 <new-version>" >&2
-  echo "例:   $0 1.2.21" >&2
-  exit 1
-fi
+SEMVER_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+CHECK_ONLY=0
+NEW=""
 
-NEW="$1"
-
-if ! [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "错误：版本号必须是 X.Y.Z 数字格式 (拿到 '$NEW')" >&2
+if [ "${1:-}" = "--check" ]; then
+  CHECK_ONLY=1
+elif [ "${1:-}" = "" ]; then
+  echo "用法: $0 <new-version> | --check" >&2
+  echo "例:   $0 0.1.0-beta.5" >&2
   exit 1
+else
+  NEW="$1"
+  if ! [[ "$NEW" =~ $SEMVER_RE ]]; then
+    echo "错误：版本号必须是合法 SemVer 格式 (拿到 '$NEW')" >&2
+    exit 1
+  fi
 fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,74 +47,84 @@ for f in "$PKG_JSON" "$PKG_LOCK" "$TAURI_CONF" "$CARGO_TOML" "$CARGO_LOCK"; do
   fi
 done
 
-# package.json + package-lock.json: npm version updates both in one line, without a git tag.
-# --allow-same-version makes the script re-runnable (the real release flow won't, but it's
-# dry-run friendly).
-echo "▶ 升 package.json + package-lock.json → $NEW"
-( cd "$APP" && npm version "$NEW" --no-git-tag-version --allow-same-version > /dev/null )
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  NEW=$(node -p "require('$PKG_JSON').version")
+  if ! [[ "$NEW" =~ $SEMVER_RE ]]; then
+    echo "错误：package.json 中的版本号不是合法 SemVer (拿到 '$NEW')" >&2
+    exit 1
+  fi
+else
+  # package.json + package-lock.json: npm version updates both without a git tag.
+  echo "▶ 升 package.json + package-lock.json → $NEW"
+  ( cd "$APP" && npm version "$NEW" --no-git-tag-version --allow-same-version > /dev/null )
 
-# tauri.conf.json: both BSD sed and GNU sed support -E + -i.bak suffix; no line-range address.
-echo "▶ 升 tauri.conf.json → $NEW"
-sed -E -i.bak \
-  "s/\"version\":[[:space:]]*\"[0-9]+\.[0-9]+\.[0-9]+\"/\"version\": \"$NEW\"/" \
-  "$TAURI_CONF"
-rm "$TAURI_CONF.bak"
+  echo "▶ 升 tauri.conf.json → $NEW"
+  node - "$TAURI_CONF" "$NEW" <<'JS'
+const fs = require('node:fs');
+const [file, next] = process.argv.slice(2);
+const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+data.version = next;
+fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+JS
 
-# Cargo.toml: use awk to replace the version = "X.Y.Z" line inside the [package] section.
-# Must anchor on the [package] section: an earlier bare X.Y.Z version line in the file may
-# be a dependency version (e.g. keyring's `version = "3.6.3"`); without the anchor a
-# dependency would get the new version by mistake.
-# No GNU sed `0,/.../` line-range address (macOS BSD sed doesn't support it).
-echo "▶ 升 Cargo.toml → $NEW"
-awk -v new="$NEW" '
-  /^\[package\]$/ { in_package = 1 }
-  in_package && !done && /^version = "[0-9]+\.[0-9]+\.[0-9]+"$/ {
-    sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" new "\"")
-    done = 1
-  }
-  { print }
-' "$CARGO_TOML" > "$CARGO_TOML.tmp"
-mv "$CARGO_TOML.tmp" "$CARGO_TOML"
+  # Cargo.toml: replace only the version line inside [package] so dependency versions stay untouched.
+  echo "▶ 升 Cargo.toml → $NEW"
+  awk -v new="$NEW" '
+    /^\[package\]$/ { in_package = 1 }
+    /^\[/ && !/^\[package\]$/ { in_package = 0 }
+    in_package && !done && /^version = "[^"]+"$/ {
+      sub(/"[^"]+"/, "\"" new "\"")
+      done = 1
+    }
+    { print }
+  ' "$CARGO_TOML" > "$CARGO_TOML.tmp"
+  mv "$CARGO_TOML.tmp" "$CARGO_TOML"
 
-# Cargo.lock: cargo update syncs the openless package explicitly; exit immediately on
-# failure, never swallow errors.
-echo "▶ 同步 Cargo.lock"
-( cd "$APP/src-tauri" && cargo update -p openless 2>&1 | tail -5 )
+  echo "▶ 同步 Cargo.lock"
+  ( export PATH="$HOME/.cargo/bin:$PATH"; cd "$APP/src-tauri" && cargo update -p openless 2>&1 | tail -5 )
+fi
 
-# Verify consistency across the five (package.json / package-lock.json / tauri.conf.json / Cargo.toml / Cargo.lock)
-echo
-echo "===== 验证版本一致性 ====="
+# Verify consistency across all five files.
 PKG=$(node -p "require('$PKG_JSON').version")
 LOCK_ROOT=$(node -p "require('$PKG_LOCK').version")
 LOCK_NESTED=$(node -p "require('$PKG_LOCK').packages[''].version")
 TAU=$(node -p "require('$TAURI_CONF').version")
-CRG=$(grep -E '^version = ' "$CARGO_TOML" | head -1 | sed -E 's/^version = "(.+)"$/\1/')
-CARGO_LOCK_VER=$(awk '/^name = "openless"$/{getline; if (match($0, /version = "([0-9.]+)"/, a)) {print a[1]; exit}}' "$CARGO_LOCK" 2>/dev/null \
-  || awk 'BEGIN{found=0} /^name = "openless"$/{found=1; next} found && /^version = /{gsub(/"/,""); print $3; exit}' "$CARGO_LOCK")
+CRG=$(awk '
+  /^\[package\]$/ { in_package = 1; next }
+  /^\[/ { in_package = 0 }
+  in_package && /^version = "[^"]+"$/ { gsub(/^version = "|"$/, ""); print; exit }
+' "$CARGO_TOML")
+CARGO_LOCK_VER=$(awk '
+  /^name = "openless"$/ { found = 1; next }
+  found && /^version = "[^"]+"$/ { gsub(/^version = "|"$/, ""); print; exit }
+' "$CARGO_LOCK")
 
-printf '%-22s %s\n' 'package.json:'        "$PKG"
-printf '%-22s %s\n' 'package-lock root:'   "$LOCK_ROOT"
-printf '%-22s %s\n' 'package-lock nested:' "$LOCK_NESTED"
-printf '%-22s %s\n' 'tauri.conf.json:'     "$TAU"
-printf '%-22s %s\n' 'Cargo.toml:'          "$CRG"
-printf '%-22s %s\n' 'Cargo.lock (openless):' "$CARGO_LOCK_VER"
+echo "===== 验证版本一致性 ====="
+printf '%-24s %s\n' 'package.json:'          "$PKG"
+printf '%-24s %s\n' 'package-lock root:'     "$LOCK_ROOT"
+printf '%-24s %s\n' 'package-lock nested:'   "$LOCK_NESTED"
+printf '%-24s %s\n' 'tauri.conf.json:'       "$TAU"
+printf '%-24s %s\n' 'Cargo.toml:'            "$CRG"
+printf '%-24s %s\n' 'Cargo.lock (openless):' "$CARGO_LOCK_VER"
 
 mismatch=0
-for v in "$LOCK_ROOT" "$LOCK_NESTED" "$TAU" "$CRG" "$CARGO_LOCK_VER"; do
+for v in "$PKG" "$LOCK_ROOT" "$LOCK_NESTED" "$TAU" "$CRG" "$CARGO_LOCK_VER"; do
   if [ "$v" != "$NEW" ]; then mismatch=1; fi
 done
 
-if [ "$mismatch" -ne 0 ] || [ "$PKG" != "$NEW" ]; then
+if [ "$mismatch" -ne 0 ]; then
   echo
-  echo "::error::版本号未对齐 — 请检查脚本输出" >&2
+  echo "::error::版本号未对齐（期望 $NEW）— 请检查上述五处版本文件" >&2
   exit 1
 fi
 
 echo
-echo "✓ 全部一致：$NEW"
-echo
-echo "下一步建议："
-echo "  git add $PKG_JSON $PKG_LOCK $TAURI_CONF $CARGO_TOML $CARGO_LOCK"
-echo "  git commit -m 'chore(release): $NEW'"
-echo "  git push"
-echo "  git tag v$NEW-tauri && git push origin v$NEW-tauri"
+echo "✓ 五处版本全部一致：$NEW"
+
+if [ "$CHECK_ONLY" -eq 0 ]; then
+  echo
+  echo "下一步建议（遵循 AGENTS.md / RELEASING.md）："
+  echo "  1. 更新 docs/releases/$NEW-release-notes.md 与 README.en.md 下载版本链接"
+  echo "  2. 提交 PR 合并至 main 并切到干净的 main"
+  echo "  3. 运行 bash scripts/release-speak-more-macos.sh（将创建 tag v$NEW 并推送更新源）"
+fi
