@@ -2,7 +2,9 @@
 
 ## 安装
 
-当前测试包要求 macOS 14+ 和 Apple Silicon。下载仓库 Releases 中的 DMG，打开后把 Speak More 拖入“应用程序”，再从固定位置打开。更新前退出旧版，避免两个进程同时响应快捷键。
+当前测试包要求 macOS 14+ 和 Apple Silicon。从[公开下载页](https://github.com/2023liushuya-lab/speak-more-downloads/releases)下载 DMG，打开后把 Speak More 拖入“应用程序”，再从固定位置打开。手动覆盖安装前先退出旧版。
+
+beta.3 或更早版本需要手动安装一次 beta.4 或以上版本。之后在「设置 → 软件更新」中可以查看当前版本、检查新版或关闭自动检查。发现新版后，点「更新并重启」即可；录音和整理任务结束后再更新。
 
 安装包尚未 Apple 公证。若系统阻止首次打开，在系统设置“隐私与安全性”中查看该应用的提示，只对确认来源的这份包选择继续打开，并自行完成系统认证。不要全局关闭 Gatekeeper 或其他系统安全保护。下载文件可用 Release 附带的 SHA-256 校验。
 
