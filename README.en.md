@@ -1,7 +1,7 @@
 <p align="center"><img src="openless-all/app/public/brand/app-icon.png" width="128" alt="Speak More"></p>
 <h1 align="center">Speak More</h1>
 <p align="center">Speak more. Type less.</p>
-<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.2">Download Beta</a> · <a href="README.md">中文</a></p>
+<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.3">Download Beta</a> · <a href="README.md">中文</a></p>
 
 A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press once to start, press again to finish. Your speech is transcribed, cleaned up according to your own prompt, and inserted into the original input field. Messages are never sent automatically.
 
@@ -17,9 +17,9 @@ Interface preview with simulated dictionary data; not a native recording or conn
 
 ## Install
 
-Current download: **0.1.0-beta.2** (2026-11-16), with the features and fixes in the November 8 local build. Version 0.1.0-beta.1 is retained for historical reference.
+The current download is **0.1.0-beta.3** (2026-11-22). Default dictation cleanup can add relevant terms to your draft from the 360-entry VibeHub catalog.
 
-The current package targets **macOS 14+ on Apple Silicon**. Download the DMG from [Releases](https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.2), drag Speak More into Applications, and follow setup for microphone, Accessibility, recognition and cleanup. The default toggle shortcut is Fn.
+The current package targets **macOS 14+ on Apple Silicon**. Download the DMG from [Releases](https://github.com/2023liushuya-lab/speak-more/releases/tag/v0.1.0-beta.3), drag Speak More into Applications, and follow setup for microphone, Accessibility, recognition and cleanup. The default toggle shortcut is Fn.
 
 This is an **ad-hoc-signed Beta, not Apple-notarized**. Permissions may need reconfirmation after an update. No Intel package is currently supplied.
 
