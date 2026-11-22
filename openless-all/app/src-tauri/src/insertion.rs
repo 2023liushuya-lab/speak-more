@@ -67,50 +67,6 @@ impl TextInserter {
         Self
     }
 
-    /// Windows 路径：写剪贴板 + 模拟 `paste_shortcut`。
-    /// - `restore_clipboard_after_paste`：粘贴后是否恢复用户原剪贴板。
-    /// - `paste_shortcut`：模拟按下的粘贴快捷键（如终端可能要 Ctrl+Shift+V）。
-    #[cfg(target_os = "windows")]
-    pub fn insert(
-        &self,
-        text: &str,
-        restore_clipboard_after_paste: bool,
-        paste_shortcut: PasteShortcut,
-    ) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        insert_with_clipboard_restore(text, restore_clipboard_after_paste, paste_shortcut)
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-    pub fn insert_via_clipboard_fallback(
-        &self,
-        text: &str,
-        restore_clipboard_after_paste: bool,
-        paste_shortcut: PasteShortcut,
-    ) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        insert_with_clipboard_restore(text, restore_clipboard_after_paste, paste_shortcut)
-    }
-
-    #[cfg(target_os = "windows")]
-    pub fn insert_via_unicode_keystrokes(
-        &self,
-        text: &str,
-        options: crate::unicode_keystroke::WindowsSendInputOptions,
-    ) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        map_sendinput_type_result(
-            text,
-            crate::unicode_keystroke::type_unicode_chunk_with_options(text, options),
-        )
-    }
-
     /// macOS path: save the original clipboard -> write the transcribed text -> post Cmd+V ->
     /// restore the original clipboard on demand.
     /// `_paste_shortcut` is unused on macOS (fixed Cmd+V); it exists only to match the
@@ -156,33 +112,6 @@ impl TextInserter {
             target_current, session_id, target_bundle)
     }
 
-    /// Android: cross-app input is handled by the dictation flow per user policy; generic
-    /// insertion only writes the clipboard as a fallback.
-    #[cfg(target_os = "android")]
-    pub fn insert(
-        &self,
-        text: &str,
-        _restore_clipboard_after_paste: bool,
-        _paste_shortcut: PasteShortcut,
-    ) -> InsertStatus {
-        if text.is_empty() {
-            return InsertStatus::CopiedFallback;
-        }
-        self.copy_fallback(text)
-    }
-
-    /// 无原生粘贴快捷键实现的桌面构建：退回剪贴板兜底，与
-    /// [`Self::insert_via_clipboard_fallback`] 同语义（典型场景：终端/无合成键平台）。
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
-    pub fn insert(
-        &self,
-        text: &str,
-        restore_clipboard_after_paste: bool,
-        paste_shortcut: PasteShortcut,
-    ) -> InsertStatus {
-        self.insert_via_clipboard_fallback(text, restore_clipboard_after_paste, paste_shortcut)
-    }
-
     /// 只写剪贴板、不模拟粘贴。用于目标控件活跃状态无法验证时的兜底路径。
     pub fn copy_fallback(&self, text: &str) -> InsertStatus {
         if text.is_empty() {
@@ -199,25 +128,6 @@ impl TextInserter {
 impl Default for TextInserter {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn map_sendinput_type_result(
-    text: &str,
-    result: Result<usize, crate::unicode_keystroke::TypeError>,
-) -> InsertStatus {
-    let expected = crate::unicode_keystroke::expected_sendinput_typed_chars(text);
-    match result {
-        Ok(typed_chars) if typed_chars == expected => InsertStatus::Inserted,
-        Ok(typed_chars) => {
-            log::warn!("[insertion] Unicode SendInput typed only {typed_chars}/{expected} chars");
-            InsertStatus::CopiedFallback
-        }
-        Err(err) => {
-            log::warn!("[insertion] Unicode SendInput failed: {err}");
-            InsertStatus::CopiedFallback
-        }
     }
 }
 
@@ -290,31 +200,6 @@ fn copy_to_clipboard_with_restore_plan(text: &str) -> Result<ClipboardRestorePla
         previous_generation,
         previous_text,
     })
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-fn insert_with_clipboard_restore(
-    text: &str,
-    restore_clipboard_after_paste: bool,
-    paste_shortcut: PasteShortcut,
-) -> InsertStatus {
-    let restore_plan = match copy_to_clipboard_with_restore_plan(text) {
-        Ok(plan) => plan,
-        Err(err) => {
-            log::error!("[insertion] clipboard write failed: {}", err);
-            return InsertStatus::Failed;
-        }
-    };
-
-    if let Err(err) = simulate_paste(paste_shortcut) {
-        log::warn!("[insertion] simulated paste failed: {}", err);
-        return InsertStatus::CopiedFallback;
-    }
-
-    if restore_clipboard_after_paste {
-        schedule_clipboard_restore(restore_plan);
-    }
-    insertion_success_status()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -494,64 +379,9 @@ fn simulate_macos_guarded_paste_with(
     })
 }
 
-/// Split `PasteShortcut` into `(modifiers, primary)`; the order defines press/release order.
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-fn paste_keys(shortcut: PasteShortcut) -> (Vec<enigo::Key>, enigo::Key) {
-    use enigo::Key;
-    match shortcut {
-        PasteShortcut::CtrlV => (vec![Key::Control], Key::Unicode('v')),
-        PasteShortcut::CtrlShiftV => (vec![Key::Control, Key::Shift], Key::Unicode('v')),
-        PasteShortcut::ShiftInsert => (vec![Key::Shift], Key::Insert),
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-fn simulate_paste(shortcut: PasteShortcut) -> Result<(), String> {
-    use enigo::{Direction, Enigo, Keyboard, Settings};
-    let (modifiers, primary) = paste_keys(shortcut);
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-
-    // Order: press modifiers -> tap the primary key -> release modifiers in reverse.
-    // If any step fails, release the already-pressed modifiers in reverse to avoid stuck keys.
-    let mut pressed = 0usize;
-    let mut first_err: Option<String> = None;
-
-    for modifier in &modifiers {
-        if let Err(e) = enigo.key(*modifier, Direction::Press) {
-            first_err = Some(e.to_string());
-            break;
-        }
-        pressed += 1;
-    }
-
-    if first_err.is_none() {
-        if let Err(e) = enigo.key(primary, Direction::Click) {
-            first_err = Some(e.to_string());
-        }
-    }
-
-    for modifier in modifiers[..pressed].iter().rev() {
-        if let Err(e) = enigo.key(*modifier, Direction::Release) {
-            if first_err.is_none() {
-                first_err = Some(e.to_string());
-            }
-        }
-    }
-
-    match first_err {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
-}
-
 #[cfg(target_os = "macos")]
 fn insertion_success_status() -> InsertStatus {
     // Posting Cmd+V proves only delivery of a synthetic event, never visible text.
-    InsertStatus::PasteSent
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
-fn insertion_success_status() -> InsertStatus {
     InsertStatus::PasteSent
 }
 

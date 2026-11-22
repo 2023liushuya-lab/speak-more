@@ -15,7 +15,7 @@ Speak More 是基于 OpenLess 改造的 **macOS 14+（Apple Silicon）** 中文/
 
 ## 2. 全局协作与发布红线
 
-1. **只承诺并交付 macOS 能力**：独立非 macOS 子工程（`ios/`、`android/`、`harmony/`、`linux-egui/`、`mobile-ime/`、`windows-ime/`、`third_party/`）、已停用前端旧页面及 `src-tauri/` 纯 Android / Mobile / Windows 模块与平台依赖已在第 4 阶段裁剪；`src-tauri/` 与 `openless-core` 仍留有部分旧桌面服务与兼容代码（待 Stage 4C-2 / 4D 裁剪），不得在 Speak More 产品链路中重新暴露已下线页面，也不得用“本地存在源码/浏览器 mock 截图”替代真机或原生验证结论。
+1. **只承诺并交付 macOS 能力**：独立非 macOS 子工程（`ios/`、`android/`、`harmony/`、`linux-egui/`、`mobile-ime/`、`windows-ime/`、`third_party/`）、停用前端页面/孤儿组件、`src-tauri/` 纯非 macOS 与 `remote_server` 模块/依赖，以及 6 个超大 Rust 文件的内联 `mod tests`（已拆至同级 `*_tests.rs`）均已在第 4 阶段完成裁剪与拆分；受兼容/合约约束保留的旧桌面入口与本地占位由 `product_isolation.rs` 强屏蔽，严禁重新暴露或用非真机验证替代结论。
 2. **分支与工作区纪律**：严禁直接 push 到 `main`；功能与整改必须走独立分支 + PR。`outputs/`、密钥文件（`*.key`）与个人运行日志不得提交入库。
 3. **UI 单源与中英文一致**：Speak More 产品界面仅使用 `tokens.css` / `speakMore.css` 等已定义的 CSS 变量，禁止使用未定义变量或硬编码绕开深浅色主题；桌面主导航与产品设置文案保持规范简体中文，避免系统非中文时出现混语。
 4. **测试分层与控频**：编码途中只跑对应局部快测或 `tsc --noEmit`；整批改完或合并主干前再统一跑门禁测试（`npm test`）与必要的 Rust / E2E 重测（CI 由 `.github/workflows/frontend.yml` 与 `speak-more-ci.yml` 门禁）。

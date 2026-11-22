@@ -96,3 +96,27 @@ test('Stage 4C Batch 1 pure non-macOS Tauri modules, tests, and Cargo platform d
   const cargoToml = readRepo('openless-all/app/src-tauri/Cargo.toml');
   assert.doesNotMatch(cargoToml, /target_os\s*=\s*"(android|ios|windows)"/);
 });
+
+test('Stage 4C-2 removed remote_server, HTTP/TLS crates, and orphan frontend files stay removed', () => {
+  for (const removed of [
+    'openless-all/app/src-tauri/src/remote_server',
+    'openless-all/app/src-tauri/backend-tests/tests/remote_tls.rs',
+    'openless-all/app/scripts/pin-persistence-security-contract.test.mjs',
+    'openless-all/app/src/components/GithubLoginModal.tsx',
+    'openless-all/app/src/components/Heatmap.tsx',
+    'openless-all/app/src/components/QaSurface.tsx',
+    'openless-all/app/src/components/ThinkingDots.tsx',
+    'openless-all/app/src/components/ui/ToolWindowHeader.tsx',
+    'openless-all/app/src/lib/localeFormat.ts',
+    'openless-all/app/src/lib/useRafThrottle.ts',
+    'openless-all/app/src/lib/vocabPresets.ts',
+  ]) {
+    assert.equal(existsSync(resolve(REPO_ROOT, removed)), false, `${removed} should stay removed`);
+  }
+
+  const cargoToml = readRepo('openless-all/app/src-tauri/Cargo.toml');
+  assert.doesNotMatch(
+    cargoToml,
+    /^\s*(axum|hyper|hyper-util|tower|tokio-rustls|rcgen|x509-parser|local-ip-address)\s*=/m,
+  );
+});

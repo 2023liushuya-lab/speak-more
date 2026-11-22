@@ -349,68 +349,6 @@ pub async fn set_settings(
             );
         }
     });
-    // Remote input: start/stop or restart the service when the switch/port changes
-    // (PIN changes go through the regenerate_remote_pin command).
-    if remote_prev.remote_input_enabled != prefs.remote_input_enabled
-        || remote_prev.remote_input_port != prefs.remote_input_port
-    {
-        coord
-            .backend()
-            .services()
-            .remote_input
-            .configure(openless_core::RemoteInputConfig {
-                enabled: prefs.remote_input_enabled,
-                port: prefs.remote_input_port,
-            })
-            .await
-            .map_err(|error| error.message)?;
-    }
-    Ok(prefs)
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn set_settings(
-    coord: CoordinatorState<'_>,
-    mut prefs: UserPreferences,
-    edits: Option<std::collections::BTreeMap<String, serde_json::Value>>,
-) -> Result<UserPreferences, String> {
-    let previous = coord.backend().get_preferences();
-    if let Some(edits) = &edits {
-        prefs = openless_core::preference_patch::patch_preferences(&prefs, edits)
-            .map_err(|e| e.to_string())?;
-    }
-    let packs = coord
-        .backend()
-        .list_style_packs(&prefs.active_style_pack_id)
-        .map_err(|e| e.to_string())?;
-    sync_style_pack_preferences(&mut prefs, &packs);
-    prefs.android_overlay_trigger = prefs.android_overlay_trigger.normalized();
-    validate_voice_activation_preferences(&prefs)?;
-    invalidate_llm_tests_if_thinking_changed(&coord, &previous, &prefs).await?;
-    if let Some(edits) = edits {
-        persist_setting_fields(&coord, &edits)?;
-    } else {
-        persist_settings_preserving_update_channel(&coord, prefs)?;
-    }
-    let prefs = coord.backend().get_preferences();
-    sync_low_latency_capture_preferences(&prefs);
-    if voice_activation_preferences_changed(&previous, &prefs) {
-        if let Err(error) = coord.backend().configure_voice_activation().await {
-            log::warn!("[voice-activation] settings reconfiguration failed: {error}");
-        }
-    }
-    // Sync the capsule-style atom on save (same source as the Android notification capsule payload; see emit_capsule).
-    coord.sync_capsule_style_from_preferences();
-    // Rebuild the client connection pool immediately when the system-proxy switch changes (issue #869).
-    if previous.use_system_proxy != prefs.use_system_proxy {
-        crate::net::set_use_system_proxy(prefs.use_system_proxy);
-    }
-    // Do not emit "prefs:changed" here directly: coord.backend().update_settings()
-    // (called via persist_settings_preserving_update_channel above) already fires
-    // a BackendEventKind::PreferencesChanged event that tauri_events.rs relays to
-    // every webview, including Android's (mobile_runtime.rs wires up
-    // tauri_events::start()). An inline emit here would just double-broadcast.
     Ok(prefs)
 }
 
@@ -792,17 +730,6 @@ async fn resolve_beta_manifest_endpoints() -> Result<Vec<url::Url>, String> {
     Ok(vec![mirror_url, direct_url])
 }
 
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn app_check_update_with_channel(
-    coord: CoordinatorState<'_>,
-    _timeout_ms: Option<u64>,
-    channel: Option<UpdateChannel>,
-) -> Result<Option<AppUpdateMetadata>, String> {
-    let _ = (coord, channel);
-    Err("应用内更新请使用 macOS Speak More 更新器".to_string())
-}
-
 /// Replace the single dictation binding under the existing settings transaction.
 pub(crate) fn replace_dictation_hotkey(
     coord: &Coordinator,
@@ -903,16 +830,5 @@ pub async fn update_setting_fields(
 ) -> Result<SettingsSnapshot, String> {
     let prefs = coord.backend().get_preferences();
     set_settings(coord.clone(), app, prefs, Some(edits)).await?;
-    settings_snapshot(&coord.backend())
-}
-
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn update_setting_fields(
-    coord: CoordinatorState<'_>,
-    edits: std::collections::BTreeMap<String, serde_json::Value>,
-) -> Result<SettingsSnapshot, String> {
-    let prefs = coord.backend().get_preferences();
-    set_settings(coord.clone(), prefs, Some(edits)).await?;
     settings_snapshot(&coord.backend())
 }
