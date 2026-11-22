@@ -8,10 +8,18 @@
   line-height: 1.5;
 }
 .sm-settings-page header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
   margin-bottom: 26px;
 }
+.sm-settings-page header > button {
+  grid-column: 2;
+  grid-row: 1;
+}
 .sm-settings-page h1 {
-  font-size: 25px;
+  font-size: var(--sm-heading-size, 25px);
   line-height: 1.25;
   font-weight: 650;
   letter-spacing: -0.025em;
@@ -24,14 +32,12 @@
   margin: 6px 0;
 }
 .sm-settings-section {
-  border: 1px solid var(--ol-line);
-  border-radius: 12px;
-  background: var(--ol-surface);
-  padding: 22px 24px;
-  margin-bottom: 20px;
+  border-top: 1px solid var(--ol-line);
+  padding: 20px 0 0;
+  margin-bottom: 30px;
 }
 .sm-settings-section h2 {
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.4;
   font-weight: 650;
   margin: 0 0 18px;
@@ -251,7 +257,7 @@
     padding: 18px 16px 40px;
   }
   .sm-settings-section {
-    padding: 14px 16px;
+    padding: 16px 0 0;
   }
   .sm-row,
   .sm-field > label {

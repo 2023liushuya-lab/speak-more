@@ -128,18 +128,26 @@ export function ProductOnboarding({ onComplete }: { onComplete: () => void }) {
                     <strong>麦克风</strong>
                     <p>用来听到你的声音。</p>
                   </div>
-                  <button disabled={mic || busy} onClick={() => void permit('microphone')}>
-                    {mic ? '已允许 ✓' : '允许麦克风'}
-                  </button>
+                  {mic ? (
+                    <span className="sm-permission-granted">已允许 ✓</span>
+                  ) : (
+                    <button disabled={busy} onClick={() => void permit('microphone')}>
+                      允许麦克风
+                    </button>
+                  )}
                 </div>
                 <div className="sm-setup-permission">
                   <div>
                     <strong>辅助功能</strong>
                     <p>用来响应全局快捷键，将文字填入当前应用。</p>
                   </div>
-                  <button disabled={ax || busy} onClick={() => void permit('accessibility')}>
-                    {ax ? '已允许 ✓' : '前往授权'}
-                  </button>
+                  {ax ? (
+                    <span className="sm-permission-granted">已允许 ✓</span>
+                  ) : (
+                    <button disabled={busy} onClick={() => void permit('accessibility')}>
+                      前往授权
+                    </button>
+                  )}
                 </div>
               </>
             )}
