@@ -103,5 +103,179 @@ class FinderPictureSchemaTests(unittest.TestCase):
                     self.verify()
 
 
+class BuildDmgAndAssetsTests(unittest.TestCase):
+    def test_build_dmg_creates_rw_resizes_applies_layout_converts_and_verifies(self):
+        temporary = tempfile.TemporaryDirectory(prefix="speak-more-dmg-build-test-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        volume = root / "volume"
+        (volume / "Speak More.app/Contents").mkdir(parents=True)
+        (volume / "Speak More.app/Contents/Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleShortVersionString": "0.1.0-beta.5"})
+        )
+        (volume / "Applications").symlink_to("/Applications")
+        background = root / "src-tauri/dmg/background.tiff"
+        background.parent.mkdir(parents=True)
+        background.write_bytes(b"controlled-background-fixture")
+        output_dmg = root / "out/SpeakMore.dmg"
+        output_dmg.parent.mkdir(parents=True)
+        output_dmg.write_bytes(b"stale-dmg")
+
+        dmg = {
+            "windowPosition": {"x": 120, "y": 120},
+            "windowSize": {"width": 768, "height": 512},
+            "appPosition": {"x": 216, "y": 206},
+            "applicationFolderPosition": {"x": 552, "y": 206},
+        }
+        style = {"iconSize": 128, "textSize": 14, "retinaBackground": "dmg/background.tiff"}
+        seen_commands = []
+        created_rw_paths = []
+        mounted_volume = root / "mounted-vol"
+        mounted_volume.mkdir()
+
+        def fake_run(cmd, **_kwargs):
+            seen_commands.append(cmd)
+            if cmd[:2] == [layout.HDIUTIL, "create"]:
+                rw = Path(cmd[-1])
+                created_rw_paths.append(rw)
+                rw.write_bytes(b"rw")
+                return SimpleNamespace(stdout="", stderr="")
+            if cmd[:2] == [layout.HDIUTIL, "resize"] and "-limits" in cmd:
+                return SimpleNamespace(stdout="10000\t20000\t999999\n", stderr="")
+            if cmd[:2] == [layout.HDIUTIL, "convert"]:
+                Path(cmd[-1]).write_bytes(b"udzo")
+            return SimpleNamespace(stdout="", stderr="")
+
+        with contextlib.ExitStack() as mocks:
+            mocks.enter_context(patch.object(layout, "APP_ROOT", root))
+            mocks.enter_context(
+                patch.object(
+                    layout,
+                    "settings",
+                    return_value=(
+                        {"productName": "Speak More", "version": "0.1.0-beta.5"},
+                        dmg,
+                        style,
+                    ),
+                )
+            )
+            mocks.enter_context(patch.object(layout, "verify_retina_background"))
+            write_mock = mocks.enter_context(patch.object(layout, "write_layout"))
+            verify_mock = mocks.enter_context(patch.object(layout, "verify_layout"))
+            mocks.enter_context(
+                patch.object(
+                    layout,
+                    "mounted",
+                    side_effect=lambda _img, writable=False: contextlib.nullcontext(mounted_volume),
+                )
+            )
+            mocks.enter_context(patch.object(layout.subprocess, "run", side_effect=fake_run))
+
+            layout.build_dmg(volume, output_dmg, "Speak More")
+
+        self.assertEqual(len(created_rw_paths), 1)
+        rw_path = str(created_rw_paths[0])
+        self.assertFalse(created_rw_paths[0].parent.exists())
+        self.assertEqual(
+            seen_commands,
+            [
+                [
+                    layout.HDIUTIL,
+                    "create",
+                    "-quiet",
+                    "-fs",
+                    "HFS+",
+                    "-format",
+                    "UDRW",
+                    "-volname",
+                    "Speak More",
+                    "-srcfolder",
+                    str(volume.resolve()),
+                    rw_path,
+                ],
+                [layout.HDIUTIL, "resize", "-limits", rw_path],
+                [layout.HDIUTIL, "resize", "-quiet", "-sectors", str(20000 + 65536), rw_path],
+                ["/bin/sync"],
+                [
+                    layout.HDIUTIL,
+                    "convert",
+                    rw_path,
+                    "-quiet",
+                    "-format",
+                    "UDZO",
+                    "-imagekey",
+                    "zlib-level=9",
+                    "-o",
+                    str(output_dmg.resolve()),
+                ],
+                [layout.HDIUTIL, "verify", "-quiet", str(output_dmg.resolve())],
+            ],
+        )
+        write_mock.assert_called_once_with(mounted_volume)
+        verify_mock.assert_called_once_with(output_dmg.resolve())
+        self.assertEqual(output_dmg.read_bytes(), b"udzo")
+
+        # Failure during convert must propagate without verify_layout and still clean up temp rw.dmg.
+        created_rw_paths.clear()
+        def fail_on_convert(cmd, **_kwargs):
+            if cmd[:2] == [layout.HDIUTIL, "convert"]:
+                raise RuntimeError("convert failed")
+            return fake_run(cmd)
+
+        with contextlib.ExitStack() as mocks:
+            mocks.enter_context(patch.object(layout, "APP_ROOT", root))
+            mocks.enter_context(
+                patch.object(
+                    layout,
+                    "settings",
+                    return_value=(
+                        {"productName": "Speak More", "version": "0.1.0-beta.5"},
+                        dmg,
+                        style,
+                    ),
+                )
+            )
+            mocks.enter_context(patch.object(layout, "verify_retina_background"))
+            mocks.enter_context(patch.object(layout, "write_layout"))
+            verify_fail_mock = mocks.enter_context(patch.object(layout, "verify_layout"))
+            mocks.enter_context(
+                patch.object(
+                    layout,
+                    "mounted",
+                    side_effect=lambda _img, writable=False: contextlib.nullcontext(mounted_volume),
+                )
+            )
+            mocks.enter_context(patch.object(layout.subprocess, "run", side_effect=fail_on_convert))
+
+            with self.assertRaisesRegex(RuntimeError, "convert failed"):
+                layout.build_dmg(volume, output_dmg, "Speak More")
+
+        self.assertEqual(len(created_rw_paths), 1)
+        self.assertFalse(created_rw_paths[0].parent.exists())
+        verify_fail_mock.assert_not_called()
+
+    def test_checked_in_speak_more_dmg_assets_and_layout_match_config(self):
+        app, dmg, style = layout.settings()
+        self.assertEqual(app["productName"], "Speak More")
+        background = layout.APP_ROOT / "src-tauri" / style["retinaBackground"]
+        self.assertTrue(background.is_file())
+        layout.verify_retina_background(background, dmg["windowSize"])
+
+        width = dmg["windowSize"]["width"]
+        height = dmg["windowSize"]["height"]
+        half_icon = style["iconSize"] / 2
+        app_pos = dmg["appPosition"]
+        folder_pos = dmg["applicationFolderPosition"]
+
+        self.assertGreater(folder_pos["x"] - app_pos["x"], style["iconSize"])
+        for pos in (app_pos, folder_pos):
+            self.assertGreaterEqual(pos["x"] - half_icon, 0)
+            self.assertLessEqual(pos["x"] + half_icon, width)
+            self.assertGreaterEqual(pos["y"] - half_icon, 110)
+            # Keep icon + bottom Finder label cleanly above the y=330 first-open guide card.
+            self.assertLessEqual(pos["y"] + half_icon + 40, 330)
+            self.assertLess(pos["y"] + half_icon, height)
+
+
 if __name__ == "__main__":
     unittest.main()
