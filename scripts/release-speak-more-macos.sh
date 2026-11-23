@@ -50,8 +50,17 @@ codesign --verify --strict --deep "$bundle"
 mkdir "$out/volume"
 ditto "$bundle" "$out/volume/Speak More.app"
 ln -s /Applications "$out/volume/Applications"
-hdiutil create -quiet -format UDZO -volname 'Speak More' -srcfolder "$out/volume" "$out/$dmg"
-hdiutil verify "$out/$dmg"
+if command -v uv >/dev/null 2>&1; then
+  uv venv --quiet "$out/dmg-python"
+  dmg_python="$out/dmg-python/bin/python"
+  uv pip install --python "$dmg_python" --quiet --require-hashes --only-binary=:all: --no-deps -r "$app/scripts/macos-dmg-requirements.txt"
+else
+  python3 -m venv "$out/dmg-python"
+  dmg_python="$out/dmg-python/bin/python3"
+  "$dmg_python" -m pip install --quiet --disable-pip-version-check --only-binary=:all: --no-deps --require-hashes -r "$app/scripts/macos-dmg-requirements.txt"
+fi
+"$dmg_python" "$app/scripts/macos-dmg-layout.test.py"
+"$dmg_python" "$app/scripts/macos-dmg-layout.py" build "$out/volume" "$out/$dmg" 'Speak More'
 COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$(dirname "$bundle")" 'Speak More.app'
 "$app/node_modules/.bin/tauri" signer sign --app-version "$version" -f "$key" "$out/$archive" >/dev/null
 git archive --format=tar.gz --prefix="SpeakMore-$version/" -o "$out/$source" HEAD -- LICENSE UPSTREAM.md RELEASING.md scripts openless-all/app "$notes"

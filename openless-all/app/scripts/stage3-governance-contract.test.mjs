@@ -23,6 +23,8 @@ test('release script enforces version, test, main-branch, and rollback-history g
   assert.match(release, /npm test && cargo test --locked -p openless-core/);
   assert.match(release, /origin\/main/);
   assert.match(release, /feed\/history\//);
+  assert.match(release, /macos-dmg-layout\.test\.py/);
+  assert.match(release, /macos-dmg-layout\.py" build/);
   assert.doesNotMatch(release, /node_modules\/semver/);
 
   const rollback = readRepo('scripts/rollback-speak-more-feed.sh');

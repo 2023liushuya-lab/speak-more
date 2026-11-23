@@ -167,11 +167,89 @@ def verify_layout(image):
     print("✓ DMG: Retina background, large icons, window layout and Applications target verified")
 
 
+def build_dmg(volume_dir, output_dmg, volume_name=None):
+    """Build a styled UDZO DMG from a prepared volume directory and verify its layout."""
+    volume_dir = Path(volume_dir).resolve()
+    output_dmg = Path(output_dmg).resolve()
+    app, dmg, style = settings()
+    app_name = app["productName"] + ".app"
+    volume_name = volume_name or app["productName"]
+    ensure_targets(volume_dir, app_name)
+    background_source = APP_ROOT / "src-tauri" / style["retinaBackground"]
+    if not background_source.is_file():
+        raise ValueError("Retina DMG background is missing")
+    verify_retina_background(background_source, dmg["windowSize"])
+
+    with tempfile.TemporaryDirectory(prefix="speak-more-dmg-build-") as build_dir:
+        rw_dmg = Path(build_dir) / "rw.dmg"
+        subprocess.run(
+            [
+                HDIUTIL,
+                "create",
+                "-quiet",
+                "-fs",
+                "HFS+",
+                "-format",
+                "UDRW",
+                "-volname",
+                volume_name,
+                "-srcfolder",
+                str(volume_dir),
+                str(rw_dmg),
+            ],
+            check=True,
+        )
+        limits = subprocess.run(
+            [HDIUTIL, "resize", "-limits", str(rw_dmg)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        limit_lines = [line.strip() for line in limits.stdout.splitlines() if line.strip()]
+        if not limit_lines:
+            raise ValueError("Failed to read HFS+ resize limits for temporary DMG")
+        parts = limit_lines[-1].split()
+        if len(parts) < 2:
+            raise ValueError(f"Unexpected hdiutil resize -limits output: {limit_lines[-1]}")
+        cur_sectors = int(parts[1])
+        # Reserve 32 MiB (65536 * 512B sectors) for .background/installer-background.tiff and .DS_Store.
+        subprocess.run(
+            [HDIUTIL, "resize", "-quiet", "-sectors", str(cur_sectors + 65536), str(rw_dmg)],
+            check=True,
+        )
+        with mounted(rw_dmg, writable=True) as volume:
+            write_layout(volume)
+            subprocess.run(["/bin/sync"], check=True)
+        output_dmg.parent.mkdir(parents=True, exist_ok=True)
+        output_dmg.unlink(missing_ok=True)
+        subprocess.run(
+            [
+                HDIUTIL,
+                "convert",
+                str(rw_dmg),
+                "-quiet",
+                "-format",
+                "UDZO",
+                "-imagekey",
+                "zlib-level=9",
+                "-o",
+                str(output_dmg),
+            ],
+            check=True,
+        )
+    subprocess.run([HDIUTIL, "verify", "-quiet", str(output_dmg)], check=True)
+    verify_layout(output_dmg)
+
+
 def main():
     if len(sys.argv) < 2:
-        raise ValueError("Expected wrap or verify")
+        raise ValueError("Expected build, wrap or verify")
     if sys.argv[1] == "verify":
         verify_layout(Path(sys.argv[2]).resolve())
+    elif sys.argv[1] == "build":
+        if len(sys.argv) not in (4, 5):
+            raise ValueError("Usage: macos-dmg-layout.py build <volume_dir> <output_dmg> [volume_name]")
+        build_dmg(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4] if len(sys.argv) == 5 else None)
     elif sys.argv[1] == "wrap":
         args = sys.argv[2:]
         if args and args[0] == "convert":

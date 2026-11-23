@@ -13,7 +13,7 @@ bash scripts/bump-version.sh --check        # 只读校验五处版本号是否�
 
 ## 2. 一键发布流程与硬门禁
 
-1. 更新五处版本号、填写 `docs/releases/<版本>-release-notes.md` 并同步 `README.en.md` 中的版本下载链接，经 PR 合并到 `main`。
+1. 更新五处版本号、参照 [docs/releases/TEMPLATE.md](docs/releases/TEMPLATE.md) 填写 `docs/releases/<版本>-release-notes.md`（保留其中的「首次安装提示」三步指引）并同步 `README.en.md` 中的版本下载链接，经 PR 合并到 `main`。
 2. 在 Apple Silicon Mac 切回干净且与 `origin/main` 一致的 `main`，运行：
 
 ```sh
@@ -24,7 +24,7 @@ bash scripts/release-speak-more-macos.sh
 - 校验运行环境（`Darwin arm64`）、签名私钥与非空发布说明，拒绝脏工作树或未合入 `main` 分支（除非显式调试）。
 - 运行 `bash scripts/bump-version.sh --check` 与 `README.en.md` 版本检查。
 - 运行 `npm test` 与 `cargo test --locked -p openless-core`，任一失败立即中止。
-- 完成 ad-hoc 开发签名（未公证，不宣称 Apple 公证）、构建 DMG 与版本绑定签名包 `.app.tar.gz`、生成 `BUILD_INFO.json` / `SHA256SUMS.txt` 与对应源码快照。
+- 完成 ad-hoc 开发签名（未公证，不宣称 Apple 公证），通过 `openless-all/app/scripts/macos-dmg-layout.py build` 生成带 Retina 指引背景图（`src-tauri/dmg/installer-background.tiff`）和 `.DS_Store` Finder 布局的 DMG、版本绑定签名包 `.app.tar.gz`、`BUILD_INFO.json` / `SHA256SUMS.txt` 与对应源码快照。
 - 启动本地回环验签冒烟（`verify-release-update.mjs`），确认损坏签名被拒、合法签名可装且 `PlistBuddy`/`codesign` 一致。
 - 校验目标版本号严格高于公开更新源 `2023liushuya-lab/speak-more-downloads` 的 `main/latest.json`，创建公开 prerelease 并逐一反下载校验 SHA-256。
 - 在写入新版 `latest.json` 前自动将上一版清单备份至下载仓 `history/v<prev>.latest.json`，随后推进公开更新源。
