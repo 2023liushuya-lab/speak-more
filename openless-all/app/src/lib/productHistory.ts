@@ -104,8 +104,6 @@ export function historyFailure(item: {
   rawTranscript: string;
   insertStatus?: string;
 }): { reason: string; canRetry: boolean } | null {
-  if (item.insertStatus === 'pasteSent')
-    return { reason: '已尝试插入，尚未确认文字是否已填入；可手动复制。', canRetry: false };
   if (!item.errorCode && item.finalText.trim()) return null;
   if (item.errorCode === 'insertFailed' || item.errorCode === 'outcomeUnknown')
     return { reason: '文字未能自动填入，可复制后粘贴。', canRetry: false };

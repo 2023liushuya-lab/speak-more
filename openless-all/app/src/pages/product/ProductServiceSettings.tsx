@@ -255,6 +255,9 @@ export function ProductServiceSettings({
       setBusy(false);
     }
   };
+  const statusMessage =
+    message && message !== '已完成' ? message : !channelId ? '请选择服务。' : '';
+  void onEditPrompt;
   return (
     <ProviderFormContext.Provider value={form}>
       {kind === 'asr' && (
@@ -401,6 +404,7 @@ export function ProductServiceSettings({
                   ))}
                 {kind === 'llm' && (
                   <details
+                    className="sm-advanced-disclosure"
                     open={advancedOpen}
                     onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
                   >
@@ -424,9 +428,6 @@ export function ProductServiceSettings({
                       ))}
                   </details>
                 )}
-                {provider === 'tencent-cloud' && (
-                  <p>密钥所属账号需已开通语音识别，并有可用额度。</p>
-                )}
                 {kind === 'asr' && !['volcengine', 'tencent-cloud'].includes(provider) && (
                   <CredentialEditor
                     disabled={blocked}
@@ -440,28 +441,24 @@ export function ProductServiceSettings({
                     onEdited={invalidate}
                   />
                 )}
-                <button
-                  type="button"
-                  disabled={blocked || verifiedChannelId === channelId}
-                  onClick={() => void validate()}
-                >
-                  {busy ? '验证中…' : '验证'}
-                </button>
-                <p className="sm-note">验证会发送一次短测试，可能使用服务商额度。</p>
+                <div className="sm-action-row">
+                  <button
+                    type="button"
+                    disabled={blocked || verifiedChannelId === channelId}
+                    onClick={() => void validate()}
+                  >
+                    {busy ? '验证中…' : verifiedChannelId === channelId ? '已完成' : '验证'}
+                  </button>
+                </div>
               </div>
             )
           )}
         </>
       )}
-      <p className="sm-status" role="status">
-        {message || (channelId ? '配置完成后，验证一次即可使用。' : '请选择服务。')}
-      </p>
-      {kind === 'llm' && onEditPrompt && (
-        <>
-          <button type="button" onClick={onEditPrompt} disabled={!onEditPrompt}>
-            编辑整理 Prompt
-          </button>
-        </>
+      {statusMessage && (
+        <p className="sm-status" role="status">
+          {statusMessage}
+        </p>
       )}
     </ProviderFormContext.Provider>
   );

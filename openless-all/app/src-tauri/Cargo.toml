@@ -1,6 +1,6 @@
 [package]
 name = "openless"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 license = "AGPL-3.0-only"
 description = "Speak More — macOS voice input based on OpenLess"
 authors = ["OpenLess"]
