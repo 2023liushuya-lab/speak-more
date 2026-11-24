@@ -30,10 +30,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/screens.png" width="100%" alt="Speak More 浅色整理 Prompt 与深色设置界面预览">
+  <img src="assets/readme/screens.png" width="100%" alt="Speak More 浅色词典与深色设置界面预览">
 </p>
 
-*界面展示使用示例数据（左：浅色整理 Prompt；右：深色语音识别设置）。*
+*界面展示使用示例数据（左：浅色词典；右：深色语音识别设置）。*
 
 ## 第一次使用
 
