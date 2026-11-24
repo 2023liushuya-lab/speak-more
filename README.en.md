@@ -24,10 +24,10 @@ A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openles
 </p>
 
 <p align="center">
-  <img src="assets/readme/screens-en.png" width="100%" alt="Speak More light Prompt Editor and dark Settings preview">
+  <img src="assets/readme/screens-en.png" width="100%" alt="Speak More light Vocabulary and dark Settings preview">
 </p>
 
-*Interface shown with sample data (left: Light Prompt Editor; right: Dark ASR Settings).*
+*Interface shown with sample data (left: Light Vocabulary; right: Dark ASR Settings).*
 
 ## Install & First Run
 
