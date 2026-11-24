@@ -15,7 +15,37 @@ import {
   armHistoryRecovery,
 } from '../lib/productHistory';
 import type { DictationSession } from '../lib/types';
+import { Icon } from '../components/Icon';
 import { Btn, PageHeader } from './_atoms';
+
+function dayKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function formatDayLabel(iso: string, now = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '更早';
+  const key = dayKey(date);
+  if (key === dayKey(now)) return '今天';
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (key === dayKey(yesterday)) return '昨天';
+  if (date.getFullYear() === now.getFullYear())
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+function groupHistoryByDay(items: DictationSession[]) {
+  const groups: { key: string; label: string; entries: DictationSession[] }[] = [];
+  const now = new Date();
+  for (const item of items) {
+    const date = new Date(item.createdAt);
+    const key = Number.isNaN(date.getTime()) ? 'other' : dayKey(date);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.entries.push(item);
+    else groups.push({ key, label: formatDayLabel(item.createdAt, now), entries: [item] });
+  }
+  return groups;
+}
 
 export function History(_props: { quickNotesOnly?: boolean } = {}) {
   const [items, setItems] = useState<DictationSession[]>([]);
@@ -31,6 +61,9 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
   const [recoveries, setRecoveries] = useState<RecoveryAvailability[]>([]);
   const recoveryReceivedAt = useRef(0);
   const [recoveryLoaded, setRecoveryLoaded] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const refresh = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -93,12 +126,18 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
       window.removeEventListener('focus', update);
     };
   }, [refresh]);
-  const copy = async (text: string) => {
+  const copy = async (text: string, id?: string) => {
     setMessage('');
     try {
       if (isTauriNow()) await copyTextToClipboard(text);
       else await navigator.clipboard.writeText(text);
-      setMessage('已复制');
+      if (id) {
+        setCopiedId(id);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopiedId(null), 1600);
+      } else {
+        setMessage('已复制');
+      }
       return true;
     } catch {
       setMessage('复制失败，请重试。');
@@ -200,7 +239,7 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
       className="sm-content-page sm-history-page"
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
     >
-      <PageHeader title="历史记录" desc="仅保存在本机。" />
+      <PageHeader title="历史记录" />
       <div
         role="status"
         aria-live="polite"
@@ -304,82 +343,84 @@ export function History(_props: { quickNotesOnly?: boolean } = {}) {
         </section>
       )}
       <div className="ol-thinscroll" style={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
-        {items.map((item) => {
-          const text =
-            results[item.id] ?? (item.finalText.trim() ? item.finalText : item.rawTranscript);
-          const failure = historyFailure(item);
-          const recovery = recoveryFor(item);
-          return (
-            <article key={item.id} className="sm-history-entry">
-              <time dateTime={item.createdAt}>
-                {new Date(item.createdAt).toLocaleString(undefined, {
-                  year: 'numeric',
-                  month: '2-digit',
-                  day: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
+        <div className="sm-history-groups">
+          {groupHistoryByDay(items).map((group) => (
+            <section key={group.key} aria-label={group.label}>
+              <h2 className="sm-history-day">{group.label}</h2>
+              <div className="sm-history-group-card">
+                {group.entries.map((item) => {
+                  const text =
+                    results[item.id] ??
+                    (item.finalText.trim() ? item.finalText : item.rawTranscript);
+                  const failure = historyFailure(item);
+                  const recovery = recoveryFor(item);
+                  const copied = copiedId === item.id;
+                  return (
+                    <article
+                      key={item.id}
+                      className="sm-history-entry"
+                      data-copied={copied ? 'true' : undefined}
+                    >
+                      <time dateTime={item.createdAt}>
+                        {new Date(item.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hour12: false,
+                        })}
+                      </time>
+                      <div className="sm-history-body">
+                        <p>{text || historyEmptyText(item.errorCode)}</p>
+                        {results[item.id] && (
+                          <p className="sm-history-meta">
+                            重试整理结果，可复制；刷新后仍显示原记录。
+                          </p>
+                        )}
+                        {(failure || recovery) && !results[item.id] && (
+                          <div className="sm-history-meta">
+                            <span>{failureReason(item)}</span>
+                            {recovery && (
+                              <Btn
+                                size="sm"
+                                variant="ghost"
+                                disabled={retrying.has(item.id)}
+                                onClick={() => void recover(item)}
+                              >
+                                {retrying.has(item.id) ? '准备中…' : recovery.label}
+                              </Btn>
+                            )}
+                            {failure?.canRetry && (
+                              <Btn
+                                size="sm"
+                                variant="ghost"
+                                disabled={retrying.has(item.id)}
+                                onClick={() => void retry(item)}
+                              >
+                                {retrying.has(item.id) ? '正在整理…' : '重试整理'}
+                              </Btn>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="sm-history-actions">
+                        <button
+                          type="button"
+                          className="sm-history-copy-btn"
+                          data-copied={copied ? 'true' : undefined}
+                          disabled={!text.trim()}
+                          onClick={() => void copy(text, item.id)}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                        >
+                          <Icon name={copied ? 'check' : 'copy'} size={13} />
+                          {copied ? '已复制' : '复制'}
+                        </button>
+                      </div>
+                    </article>
+                  );
                 })}
-              </time>
-              <div style={{ minWidth: 0 }}>
-                <p
-                  style={{
-                    margin: 0,
-                    whiteSpace: 'pre-wrap',
-                    overflowWrap: 'anywhere',
-                    lineHeight: 1.8,
-                  }}
-                >
-                  {text || historyEmptyText(item.errorCode)}
-                </p>
-                {results[item.id] && (
-                  <p style={{ fontSize: 12, color: 'var(--ol-ink-3)', margin: '6px 0 0' }}>
-                    重试整理结果，可复制；刷新后仍显示原记录。
-                  </p>
-                )}
-                {(failure || recovery) && !results[item.id] && (
-                  <div style={{ marginTop: 8, color: 'var(--ol-ink-3)', fontSize: 12 }}>
-                    {failureReason(item)}
-                    {(recovery || item.rawTranscript.trim()) && (
-                      <span
-                        style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8, marginLeft: 8 }}
-                      >
-                        {recovery && (
-                          <Btn
-                            size="sm"
-                            variant="ghost"
-                            disabled={retrying.has(item.id)}
-                            onClick={() => void recover(item)}
-                          >
-                            {retrying.has(item.id) ? '准备中…' : recovery.label}
-                          </Btn>
-                        )}
-                        {failure?.canRetry && (
-                          <Btn
-                            size="sm"
-                            variant="ghost"
-                            disabled={retrying.has(item.id)}
-                            onClick={() => void retry(item)}
-                          >
-                            {retrying.has(item.id) ? '正在整理…' : '重试整理'}
-                          </Btn>
-                        )}
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
-              <Btn
-                icon="copy"
-                size="sm"
-                variant="ghost"
-                disabled={!text.trim()}
-                onClick={() => void copy(text)}
-              >
-                复制
-              </Btn>
-            </article>
-          );
-        })}
+            </section>
+          ))}
+        </div>
       </div>
     </section>
   );

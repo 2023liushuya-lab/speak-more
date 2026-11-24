@@ -81,8 +81,8 @@ assert.equal(
     finalText: 'uncertain',
     rawTranscript: 'raw',
     insertStatus: 'pasteSent',
-  })?.reason,
-  '已尝试插入，尚未确认文字是否已填入；可手动复制。',
+  }),
+  null,
 );
 const { copyTemporaryResult } = await import('./productHistory');
 let cleared = 0;

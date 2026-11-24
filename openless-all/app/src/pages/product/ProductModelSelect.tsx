@@ -180,9 +180,6 @@ export function ProductModelSelect({
       {status?.phase === 'downloading' && (
         <progress aria-label="模型下载进度" max={100} value={downloadPercent(status)} />
       )}
-      <p className="sm-note">
-        下载完成后验证一次即可使用。仅检查文件和运行环境，不录音、不调用云服务。
-      </p>
       {(error || controller.error || status?.error || status?.unavailableReason) && (
         <p role="alert">
           {failureStageLabel && `${failureStageLabel}：`}

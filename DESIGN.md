@@ -1,7 +1,7 @@
 # Speak More visual system
 
 ## Current direction
-2026-10-27: macOS system typography, warm near-white canvas, neutral stone sidebar, graphite text and a small system-blue focus/control accent. Reference Apple Human Interface Guidelines for familiar controls, hierarchy, legibility and progress feedback. Keep the approved navigation and one-page settings architecture.
+2026-11-23 (updated): Typeless-inspired monochrome neutral macOS desktop system—pure white canvas (`#ffffff`) and quiet cool-gray sidebar (`#f7f7f8`) in light mode, inverted charcoal (`#161618` / `#1d1d20` / `#111113`) in dark mode, graphite ink (`#18181b` / `#f4f4f5`) and neutral active pill (`#eaecef` / `rgba(255,255,255,0.09)`), with zero blue-on-black accent clashes, zero card shadows, and zero decorative gradients. Primary actions use solid monochrome pill CTAs (`9999px`: `#18181b` in light, `#f4f4f5` in dark) with subtle press feedback (`scale(0.97)`); secondary actions and inputs use `8–10px` radii. Keep the approved navigation, 820-point reading rail, one-page five-group settings architecture, and native recorder capsule.
 
 ## Identity
 Approved folded S ribbon + three voice bars. The AI-assisted transparent master is versioned at `assets/brand/speak-more-master.png`; Dock/Finder and the sidebar use raster exports from that exact master. The menu bar uses a simplified transparent S + bars template at `openless-all/app/public/brand/speech-mark.svg`, so macOS supplies the appropriate tint. Sidebar is static and quiet. Previous Microsoft emoji assets and their attribution remain in the source but are no longer the product icon.
@@ -19,7 +19,7 @@ After submission, bars settle into a centered 64×3-point track that accumulates
 A standalone four-step setup workspace owns the initial window: permissions, recognition, cleanup, shortcut/first-use instructions. It reuses the real service forms and saved channels. Permissions and local-model activation or provider checks gate progress. Users can defer setup and reopen it in Settings. No background download or chargeable validation happens just by opening the guide.
 
 ## Surfaces
-History, dictionary and one Prompt share an 820-point reading width, consistent heading scale and quiet actions. Settings remains one scrolling page with five logical groups; aligned labels, native semantic selects, light borders, keyboard focus rings and compact switch controls. No new dashboard, modes, settings tabs or decorative motion. Light and dark palettes preserve semantic error/success distinctions.
+History groups records by local day (`今天` / `昨天` / date) inside light-bordered cards with compact `HH:mm` rows and hover-revealed copy buttons that confirm inline (`已复制 ✓`). Dictionary pairs a compact single-line add bar and header overflow menu (`⋯`) with a responsive 3-column card grid where edit/delete actions reveal on hover. One Prompt uses a clean editor with `⌘S` save and minimal chrome. Settings uses a balanced two-column form (`340px` right control rail), section icons, concise copy, uniform `36px` inputs, `2px` neutral focus rings, and compact `36×21` switches. Light and dark monochrome palettes preserve WCAG AA text contrast and semantic error/success distinctions.
 
 ## Verification boundary
 Browser mock screenshots validate layout, not service configuration or native ASR/insertion. Native helper behavior tests validate controls and waveform state. Compiled development bundles require actual macOS verification and do not imply Apple notarization, five-app compatibility or Typeless performance parity.

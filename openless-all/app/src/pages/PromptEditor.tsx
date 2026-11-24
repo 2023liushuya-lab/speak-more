@@ -167,34 +167,37 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
       data-update-blocked={dirty || saving || undefined}
       aria-label="整理 Prompt"
     >
-      <header>
-        <h1 style={{ margin: 0, fontSize: 28 }}>整理 Prompt</h1>
-        <p style={{ color: 'var(--ol-ink-3)', lineHeight: 1.7 }}>
-          设置口述文字的整理规则，保存后对后续输入生效。
-        </p>
+      <header className="sm-prompt-header">
+        <h1 style={{ margin: 0 }}>整理 Prompt</h1>
+        {dirty && <span className="sm-dirty-pill">未保存</span>}
       </header>
-      <label htmlFor="voice-prompt">
-        整理规则 <span style={{ color: 'var(--ol-ink-3)' }}>{dirty ? '· 未保存' : ''}</span>
-      </label>
       <textarea
         id="voice-prompt"
+        aria-label="整理规则"
         value={text}
         disabled={loading || saving || !!comparison}
         onChange={(event) => {
           setText(event.target.value);
           setStatus('');
         }}
+        onKeyDown={(event) => {
+          if (
+            (event.metaKey || event.ctrlKey) &&
+            event.key.toLowerCase() === 's' &&
+            !loading &&
+            !saving &&
+            !comparison &&
+            pack &&
+            text.trim()
+          ) {
+            event.preventDefault();
+            void save();
+          }
+        }}
         spellCheck={false}
         style={{
           flex: 1,
-          minHeight: 220,
-          resize: 'vertical',
-          borderRadius: 12,
-          padding: 20,
-          border: '1px solid var(--ol-line)',
-          background: 'var(--ol-surface)',
-          color: 'var(--ol-ink)',
-          font: '14px/1.85 var(--ol-font-sans)',
+          minHeight: 240,
         }}
       />
       {error && (

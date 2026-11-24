@@ -108,9 +108,6 @@ export function ProductLocalCli({
         </details>
       )}
       <p role="status">{error}</p>
-      <p className="sm-note">
-        检测检查安装、版本与客户端登录，不发送模型请求；实际整理仍受网络与账号额度影响。
-      </p>
     </div>
   );
 }

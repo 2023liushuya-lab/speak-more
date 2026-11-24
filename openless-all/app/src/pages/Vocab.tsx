@@ -17,20 +17,9 @@ import {
   type VocabularyPreview,
 } from '../lib/vocabularyTxt';
 import type { DictionaryEntry } from '../lib/types';
+import { Icon } from '../components/Icon';
 import { Btn, PageHeader } from './_atoms';
 
-const fieldStyle = {
-  width: '100%',
-  boxSizing: 'border-box',
-  flex: '1 1 0',
-  minWidth: 0,
-  padding: '12px 14px',
-  border: '1px solid var(--ol-line)',
-  borderRadius: 8,
-  background: 'var(--ol-surface)',
-  color: 'var(--ol-ink)',
-  font: 'inherit',
-} as const;
 export function Vocab() {
   const [items, setItems] = useState<DictionaryEntry[]>([]);
   const [draft, setDraft] = useState('');
@@ -39,10 +28,27 @@ export function Vocab() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const mutation = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState<{ text: string; preview: VocabularyPreview } | null>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
   const refresh = useCallback(async () => {
     setLoading(true);
     setLoadError(false);
@@ -184,7 +190,67 @@ export function Vocab() {
     });
   return (
     <section className="sm-content-page sm-vocab-page" style={{ minHeight: 0 }}>
-      <PageHeader title="个人词典" desc="让常用词按你希望的写法出现。" />
+      <PageHeader
+        title="词典"
+        titleRight={
+          <div className="sm-vocab-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="sm-icon-btn"
+              aria-label="词典导入与导出"
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <Icon name="more" size={16} />
+            </button>
+            {menuOpen && (
+              <div role="menu" className="sm-vocab-menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  title="UTF-8 TXT，每行一个词，不超过 2 MB"
+                  disabled={busy || loading || loadError}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    choose();
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                >
+                  <Icon name="upload" size={14} />
+                  导入词典
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy || loading || loadError}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void download();
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                >
+                  <Icon name="download" size={14} />
+                  下载词典
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={busy}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void downloadTemplate();
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                >
+                  <Icon name="doc" size={14} />
+                  下载模板
+                </button>
+              </div>
+            )}
+          </div>
+        }
+      />
       <input
         ref={fileInput}
         type="file"
@@ -201,14 +267,12 @@ export function Vocab() {
           void add();
         }}
         className="sm-vocab-add"
-        style={{ display: 'flex', gap: 8 }}
       >
         <input
           aria-label="输入词语"
-          placeholder="输入词语，例如 worktree"
+          placeholder="输入常用词，回车添加"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          style={fieldStyle}
           disabled={busy || loading || loadError}
         />
         <Btn variant="primary" disabled={busy || loading || loadError || !draft.trim()}>
@@ -270,96 +334,94 @@ export function Vocab() {
           </div>
         </div>
       )}
-      <div className="sm-vocab-tools">
-        <h2>词条{!loading && !loadError && ` · ${items.length}`}</h2>
-        <Btn
-          icon="download"
-          disabled={busy || loading || loadError}
-          onClick={() => void download()}
-        >
-          下载词典
-        </Btn>
-        <Btn
-          icon="upload"
-          title="UTF-8 TXT，每行一个词，文件不超过 2 MB。"
-          disabled={busy || loading || loadError}
-          onClick={choose}
-        >
-          导入词典
-        </Btn>
-        <Btn
-          icon="download"
-          title="下载 TXT 模板，按每行一个词填写。"
-          disabled={busy}
-          onClick={() => void downloadTemplate()}
-        >
-          下载模板
-        </Btn>
+      {!loading && !loadError && <p className="sm-vocab-count">{items.length} 个词条</p>}
+      <div className="sm-vocab-grid">
+        {items.map((item) => {
+          const isEditing = editing === item.id;
+          return (
+            <div
+              key={item.id}
+              className="sm-vocab-card"
+              data-editing={isEditing ? 'true' : undefined}
+            >
+              {isEditing ? (
+                <>
+                  <input
+                    aria-label="编辑词条"
+                    className="sm-vocab-card-edit"
+                    value={editDraft}
+                    onChange={(event) => setEditDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        void save();
+                      }
+                      if (event.key === 'Escape') setEditing(null);
+                    }}
+                    disabled={busy}
+                    autoFocus
+                  />
+                  <div className="sm-vocab-card-actions">
+                    <button
+                      type="button"
+                      aria-label="保存词条"
+                      title="保存"
+                      disabled={busy}
+                      onClick={() => void save()}
+                    >
+                      <Icon name="check" size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="取消编辑"
+                      title="取消"
+                      disabled={busy}
+                      onClick={() => setEditing(null)}
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="sm-vocab-card-label" title={item.phrase}>
+                    {item.phrase}
+                  </span>
+                  <div className="sm-vocab-card-actions">
+                    <button
+                      type="button"
+                      aria-label={`编辑 ${item.phrase}`}
+                      title="编辑"
+                      disabled={busy}
+                      onClick={() => {
+                        setEditing(item.id);
+                        setEditDraft(item.phrase);
+                      }}
+                    >
+                      <Icon name="pencil" size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除 ${item.phrase}`}
+                      title="删除"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          await removeVocab(item.id);
+                          await refresh();
+                          setMessage('已删除');
+                        })
+                      }
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
-      {items.map((item) => (
-        <div key={item.id} className="sm-vocab-row">
-          {editing === item.id ? (
-            <>
-              <input
-                aria-label="编辑词条"
-                value={editDraft}
-                onChange={(event) => setEditDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault();
-                    void save();
-                  }
-                  if (event.key === 'Escape') setEditing(null);
-                }}
-                style={fieldStyle}
-                disabled={busy}
-                autoFocus
-              />
-              <Btn disabled={busy} onClick={() => void save()}>
-                保存
-              </Btn>
-              <Btn disabled={busy} onClick={() => setEditing(null)}>
-                取消
-              </Btn>
-            </>
-          ) : (
-            <>
-              <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{item.phrase}</span>
-              <Btn
-                icon="edit"
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => {
-                  setEditing(item.id);
-                  setEditDraft(item.phrase);
-                }}
-              >
-                编辑
-              </Btn>
-              <Btn
-                icon="trash"
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await removeVocab(item.id);
-                    await refresh();
-                    setMessage('已删除');
-                  })
-                }
-              >
-                删除
-              </Btn>
-            </>
-          )}
-        </div>
-      ))}
-      <p style={{ fontSize: 12, color: 'var(--ol-ink-3)', marginTop: 24 }}>
-        UTF-8 TXT，一行一个词。导入自动合并重复词；最多 10,000 条，单条最多 100 个 Unicode
-        字符，文件不超过 2 MB。
-      </p>
     </section>
   );
 }
