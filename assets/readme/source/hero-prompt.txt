@@ -1,0 +1,4 @@
+Asset type: matched-background studio hardware & acoustic sculpture subject for a GitHub README hero
+Background: #0b0d12 matte obsidian surface with clean dark margins on all four edges
+Subject: Macro corner of an anodized silver-gray Apple-style aluminum keyboard resting on #0b0d12, one keycap glowing subtly with #2563eb cobalt-blue rim light, with thin vertical silver-and-cobalt glass/metallic acoustic frequency bars rising above it (echoing Speak More's floating voice capsule).
+Constraints: Strictly NO text, NO letters, NO numbers, NO logos, NO UI windows, NO watermarks.

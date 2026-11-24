@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="120" height="56" viewBox="0 0 120 56"
+     role="img" aria-labelledby="cap-title cap-desc">
+  <title id="cap-title">Speak More compact recording capsule</title>
+  <desc id="cap-desc">Exact compact native capsule geometry (104x46): matte charcoal pill (#1c1b1b) with subtle rim (#5e5d5c) and 10 white waveform bars.</desc>
+  <rect x="7" y="5" width="106" height="48" rx="24" fill="rgba(0,0,0,0.08)"/>
+  <rect x="8" y="5" width="104" height="46" rx="23" fill="#1c1b1b" stroke="#5e5d5c" stroke-width="1.2"/>
+  <g stroke="#f4f4f2" stroke-width="2.6" stroke-linecap="round">
+    <line x1="33.0" y1="26.0" x2="33.0" y2="30.0"/>
+    <line x1="39.0" y1="23.5" x2="39.0" y2="32.5"/>
+    <line x1="45.0" y1="20.0" x2="45.0" y2="36.0"/>
+    <line x1="51.0" y1="17.5" x2="51.0" y2="38.5"/>
+    <line x1="57.0" y1="16.0" x2="57.0" y2="40.0"/>
+    <line x1="63.0" y1="16.0" x2="63.0" y2="40.0"/>
+    <line x1="69.0" y1="17.5" x2="69.0" y2="38.5"/>
+    <line x1="75.0" y1="20.0" x2="75.0" y2="36.0"/>
+    <line x1="81.0" y1="23.5" x2="81.0" y2="32.5"/>
+    <line x1="87.0" y1="26.0" x2="87.0" y2="30.0"/>
+  </g>
+</svg>

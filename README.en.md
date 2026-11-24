@@ -1,36 +1,57 @@
-<p align="center"><img src="openless-all/app/public/brand/app-icon.png" width="128" alt="Speak More"></p>
-<h1 align="center">Speak More</h1>
-<p align="center">Speak more. Type less.</p>
-<p align="center"><a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5">Download Beta</a> · <a href="README.md">中文</a></p>
+<p align="center">
+  <img src="assets/readme/hero-en.png" width="100%" alt="Speak More — Voice input for macOS">
+</p>
 
-A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press Fn anywhere to start, press again to finish. You can switch apps or move the cursor while recording and processing; your cleaned-up text is bound to the active editable field right before insertion, and messages are never sent automatically.
+<p align="center">
+  <a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5"><strong>Download Beta (v0.1.0-beta.5)</strong></a> ·
+  <a href="USAGE.md">Usage Guide</a> ·
+  <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">Issues</a> ·
+  <a href="README.md">中文</a>
+</p>
 
-- Local model downloads (`SenseVoice Small` and `Qwen3-ASR 0.6B`) or cloud ASR with your own credentials.
-- A compatible LLM API, local Codex, or Claude Code for text cleanup.
-- Simple history, an importable personal dictionary, and one editable prompt.
-- Target validation blocks password/secure fields and aborts blind insertion if the target or original text changes during commit.
-- Encrypted sync through your own private GitHub repository, limited to dictionary, prompt and input preferences. History, recordings and API keys are excluded.
+<p align="center"><sub>macOS 14+ · Apple Silicon · Current Release 0.1.0-beta.5</sub></p>
 
-![Dictionary preview](docs/images/speak-more/dictionary-preview.png)
+---
 
-Interface preview with simulated dictionary data; not a native recording or connectivity test.
+A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openless). Press `Fn` anywhere to dictate, clean up wording with your dictionary and prompt, and insert safely at the cursor.
 
-## Install
+<p align="center">
+  <img src="assets/readme/capsule-recording.gif" width="140" alt="Speak More native compact floating recording capsule animation">
+</p>
 
-The current download is **0.1.0-beta.5** (2026-11-22). Users on beta.3 or earlier should install this version manually once; users on beta.4 or later can update inside the app.
+<p align="center">
+  <img src="assets/readme/workflow-en.png" width="100%" alt="Speak More four-step workflow: Press Fn, Transcribe, Refine, Safe Insert">
+</p>
 
-The current package targets **macOS 14+ on Apple Silicon**. Download the DMG from [Releases](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5), drag Speak More into Applications, and follow setup for microphone, Accessibility, recognition and cleanup. The default toggle shortcut is Fn.
+<p align="center">
+  <img src="assets/readme/screens-en.png" width="100%" alt="Speak More light Prompt Editor and dark Settings preview">
+</p>
 
-This is an **ad-hoc-signed Beta, not Apple-notarized**. Permissions may need reconfirmation after an update. No Intel package is currently supplied.
+*Interface shown with sample data (left: Light Prompt Editor; right: Dark ASR Settings).*
 
-## Privacy, costs and status
+## Install & First Run
 
-Local ASR keeps recognition on the Mac. Cloud cleanup and Codex / Claude Code may still upload the recognized text. Third-party services require your own accounts, keys and available quota; open-source software does not make those services free.
+The current release is **0.1.0-beta.5** (macOS 14+ on Apple Silicon; no Intel build is supplied).
 
-Real local long-audio inference, DeepSeek cleanup and guarded native insertion have been exercised. Systematic five-app acceptance and matched-audio Typeless benchmarking are unfinished. We do not claim Typeless performance parity.
+1. Download the DMG from [Releases (v0.1.0-beta.5)](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.5) and drag **Speak More** into Applications. (Users on `beta.4` can update directly inside the app; `beta.3` or earlier requires one manual DMG install.)
+2. Grant Microphone and Accessibility permissions during setup, then pick a local ASR model (`SenseVoice Small`, `Qwen3-ASR 0.6B`) or configure cloud ASR, plus a text-cleanup backend.
+3. Put the cursor in Notes, press `Fn` to speak, and press `Fn` again to insert.
 
-See the [usage guide](USAGE.md), [historical verification evidence (2026-10-27)](docs/archive/acceptance/TENCENT-LONG-20261027.md), [contribution guide](CONTRIBUTING.md) and [issue forms](https://github.com/2023liushuya-lab/speak-more/issues/new/choose). Other-platform sources are inherited from upstream; this project's current delivery target is macOS.
+This is an **ad-hoc-signed Beta, not Apple-notarized**. macOS may ask to reconfirm permissions after updates. See [USAGE.md](USAGE.md) for setup and troubleshooting.
 
-## License and provenance
+## Key Capabilities
 
-AGPL-3.0. OpenLess and third-party license notices are retained. See [LICENSE](LICENSE) and [UPSTREAM.md](UPSTREAM.md). This is an independent project, not an official OpenLess or Typeless release. No proprietary Typeless code is included.
+- **Local or cloud ASR**: Download `SenseVoice`, `Whisper`, or `TextStream` locally, or bring your own Tencent Cloud, Volcengine, or Aliyun credentials.
+- **Customizable prompt cleanup**: Connect any compatible LLM API (such as DeepSeek) or local `Codex` / `Claude Code` to remove filler words, resolve self-corrections, and format text under one editable prompt.
+- **Personal dictionary**: Import, edit, and export TXT word lists (one term per line) so names and technical terms spell consistently.
+- **Encrypted preference sync**: Sync dictionary, prompt, and input preferences via your own private GitHub repository. History, recordings, and API keys stay local.
+
+## Privacy, Costs & Current Status
+
+- Local ASR keeps audio on your Mac, though cloud LLM cleanup or Codex / Claude Code still sends recognized text to the selected provider. API keys remain in local credential storage.
+- Third-party cloud ASR, LLM APIs, and CLI tools use your own accounts and quota.
+- Real local long-audio inference, DeepSeek cleanup, and guarded native insertion have been exercised. Systematic five-app acceptance and matched-audio Typeless benchmarking remain unfinished. See [historical verification evidence (2026-10-27)](docs/archive/acceptance/TENCENT-LONG-20261027.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [issue forms](https://github.com/2023liushuya-lab/speak-more/issues/new/choose).
+
+## License & Provenance
+
+AGPL-3.0. OpenLess and third-party license notices are retained in [LICENSE](LICENSE) and [UPSTREAM.md](UPSTREAM.md). This is an independent macOS project, not an official OpenLess or Typeless release, and contains no proprietary Typeless code.
