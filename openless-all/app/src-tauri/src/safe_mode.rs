@@ -287,19 +287,11 @@ pub(crate) fn speak_more_safe_mode_exit_and_relaunch(
 ) -> Result<(), String> {
     main_window(&webview)?;
     state.mark_boot_healthy();
-    let app = webview.app_handle().clone();
-    webview
-        .app_handle()
-        .run_on_main_thread(move || {
-            if let Some(coordinator) =
-                app.try_state::<std::sync::Arc<crate::coordinator::Coordinator>>()
-            {
-                coordinator.tauri_host().stop_native_capsule();
-            }
-            crate::prepare_for_restart(crate::restart_preparation::RestartIntent::Ordinary);
-            app.restart();
-        })
-        .map_err(|e| e.to_string())
+    crate::restart_app_on_main_thread(
+        webview.app_handle(),
+        crate::restart_preparation::RestartIntent::Ordinary,
+        None,
+    )
 }
 
 #[cfg(test)]

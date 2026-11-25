@@ -1575,31 +1575,47 @@ fn set_windows_caption_theme(app: AppHandle, dark: bool) {
 }
 
 #[tauri::command]
-fn restart_app(app: AppHandle) {
-    // The main-thread restart path skips the RunEvent::Exit handlers; stop the
-    // disposable capsule explicitly. The child also self-closes when the
-    // inherited pipe hits EOF, so an exit here can never orphan it.
-    #[cfg(not(mobile))]
-    if let Some(coordinator) = app.try_state::<Arc<coordinator::Coordinator>>() {
-        coordinator.tauri_host().stop_native_capsule();
-    }
-    prepare_for_restart(restart_preparation::RestartIntent::Ordinary);
-    restart_on_main_thread(app);
+fn restart_app(app: AppHandle) -> Result<(), String> {
+    restart_app_on_main_thread(&app, restart_preparation::RestartIntent::Ordinary, None)
 }
 
-/// `AppHandle::restart` from a command thread routes through
-/// `ExitRequested { code: None }`, which the low-memory background policy
-/// deliberately prevents; hopping to the main thread takes tauri's direct
-/// spawn-and-exit path instead.
+// HostAction::RequestRestart is a fire-and-forget caller.
 fn restart_on_main_thread(app: AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || handle.restart());
+    if let Err(error) = restart_app(app) {
+        log::warn!("[restart] {error}");
+    }
 }
 
 #[tauri::command]
-fn reset_accessibility_permission_and_restart_app(app: AppHandle) {
-    prepare_for_restart(restart_preparation::RestartIntent::AccessibilityRecovery);
-    restart_on_main_thread(app);
+fn reset_accessibility_permission_and_restart_app(app: AppHandle) -> Result<(), String> {
+    restart_app_on_main_thread(
+        &app,
+        restart_preparation::RestartIntent::AccessibilityRecovery,
+        None,
+    )
+}
+
+/// Main-thread restart skips RunEvent::Exit. Clean up the capsule and singleton
+/// socket before Tauri launches the replacement process.
+pub(crate) fn restart_app_on_main_thread(
+    handle: &AppHandle,
+    intent: restart_preparation::RestartIntent,
+    lease: Option<openless_core::ConfigurationMutationLease>,
+) -> Result<(), String> {
+    let app = handle.clone();
+    handle
+        .run_on_main_thread(move || {
+            let _lease = lease;
+            #[cfg(not(mobile))]
+            if let Some(coordinator) = app.try_state::<Arc<coordinator::Coordinator>>() {
+                coordinator.tauri_host().stop_native_capsule();
+            }
+            prepare_for_restart(intent);
+            #[cfg(not(mobile))]
+            tauri_plugin_single_instance::destroy(&app);
+            app.restart();
+        })
+        .map_err(|error| format!("无法重启 Speak More：{error}"))
 }
 
 fn prepare_for_restart(intent: restart_preparation::RestartIntent) {
