@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Channel, invoke, Resource } from '@tauri-apps/api/core';
 import { getCapsuleSnapshot } from '../lib/ipc/dictation';
+import { openExternal } from '../lib/ipc/utils';
 import { useHotkeySettings } from '../state/HotkeySettingsContext';
 import { Btn } from '../pages/_atoms';
 import { Modal } from './ui/Modal';
+import { SPEAK_MORE_RELEASES_URL } from './SafeModeScreen';
 
 type Offer = { rid: number; version: string; notes?: string };
 type View =
@@ -30,13 +32,14 @@ async function blockedReason() {
 export default function SpeakMoreUpdates() {
   const { prefs } = useHotkeySettings();
   const [view, setView] = useState<View | null>(null);
-  const pending = useRef(false);
-  const visible = useRef(false);
+  const pending = useRef<{ manual: boolean } | 'installing' | null>(null);
+  const visible = useRef<View['kind'] | null>(null);
+  const retryTimer = useRef<number | undefined>(undefined);
   const alive = useRef(false);
   const offer = useRef<Offer | null>(null);
   const display = useCallback((next: View | null) => {
     if (!alive.current) return;
-    visible.current = next !== null;
+    visible.current = next?.kind ?? null;
     setView(next);
   }, []);
   const dismiss = () => {
@@ -46,31 +49,36 @@ export default function SpeakMoreUpdates() {
     display(null);
   };
   const check = useCallback(
-    async (manual: boolean) => {
-      if (pending.current || visible.current) return;
-      pending.current = true;
+    async (manual: boolean, signal?: AbortSignal) => {
+      if (pending.current) {
+        if (manual && pending.current !== 'installing' && !pending.current.manual) {
+          pending.current.manual = true;
+          display({ kind: 'checking' });
+        }
+        return;
+      }
+      if (visible.current && !(manual && visible.current === 'error')) return;
+      window.clearTimeout(retryTimer.current);
+      const request = { manual };
+      pending.current = request;
+      let next: Offer | null = null;
       try {
         if (manual) display({ kind: 'checking' });
-        const next = await invoke<Offer | null>('speak_more_check_update');
-        try {
-          if (next && !manual && (await blockedReason())) {
-            closeOffer(next);
-            return;
-          }
-        } catch (error) {
-          closeOffer(next);
-          throw error;
-        }
-        if (!alive.current) {
-          closeOffer(next);
-          return;
-        }
+        next = await invoke<Offer | null>('speak_more_check_update');
+        const blocked = next && !request.manual && (await blockedReason());
+        if (!alive.current || (!request.manual && signal?.aborted)) return;
+        // A manual check can take over while the capsule status is being fetched.
+        if (blocked && !request.manual) return 'blocked';
         offer.current = next;
-        display(next ? { kind: 'available', offer: next } : manual ? { kind: 'current' } : null);
+        display(
+          next ? { kind: 'available', offer: next } : request.manual ? { kind: 'current' } : null,
+        );
+        next = null;
       } catch (error) {
-        if (manual) display({ kind: 'error', message: String(error) });
+        if (request.manual) display({ kind: 'error', message: String(error) });
       } finally {
-        pending.current = false;
+        closeOffer(next);
+        pending.current = null;
       }
     },
     [display],
@@ -88,24 +96,33 @@ export default function SpeakMoreUpdates() {
   }, [check]);
   useEffect(() => {
     if (!prefs?.autoUpdateCheck) return;
-    const tick = () => void check(false);
+    const controller = new AbortController();
+    const tick = async () => {
+      if ((await check(false, controller.signal)) === 'blocked' && !controller.signal.aborted) {
+        retryTimer.current = window.setTimeout(() => void check(false, controller.signal), 60_000);
+      }
+    };
     const startup = window.setTimeout(tick, 4000);
-    const hourly = window.setInterval(tick, 3600000);
+    const interval = window.setInterval(tick, 1_800_000);
     return () => {
+      controller.abort();
+      window.clearTimeout(retryTimer.current);
       clearTimeout(startup);
-      clearInterval(hourly);
+      clearInterval(interval);
     };
   }, [check, prefs?.autoUpdateCheck]);
 
   const install = async () => {
     if (!offer.current || pending.current) return;
-    pending.current = true;
+    pending.current = 'installing';
     try {
       const reason = await blockedReason();
       if (reason) throw Error(reason);
       const rid = offer.current.rid;
       const progress = new Channel<number>();
-      progress.onmessage = (percent) => display({ kind: 'installing', progress: percent });
+      progress.onmessage = (percent) => {
+        if (pending.current === 'installing') display({ kind: 'installing', progress: percent });
+      };
       display({ kind: 'installing', progress: 0 });
       await invoke('speak_more_install_update', { rid, progress });
     } catch (error) {
@@ -113,7 +130,7 @@ export default function SpeakMoreUpdates() {
       display({ kind: 'error', message: String(error) });
     } finally {
       offer.current = null;
-      pending.current = false;
+      pending.current = null;
     }
   };
 
@@ -154,6 +171,14 @@ export default function SpeakMoreUpdates() {
           </>
         )}
         {(view.kind === 'current' || view.kind === 'error') && <Btn onClick={dismiss}>关闭</Btn>}
+        {view.kind === 'error' && (
+          <>
+            <Btn onClick={() => void openExternal(SPEAK_MORE_RELEASES_URL)}>手动下载</Btn>
+            <Btn variant="primary" onClick={() => void check(true)}>
+              重试
+            </Btn>
+          </>
+        )}
       </div>
     </Modal>
   );
