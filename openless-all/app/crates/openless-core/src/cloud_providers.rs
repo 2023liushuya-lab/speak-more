@@ -103,6 +103,7 @@ pub struct SharedCloudTranscriptionEngine {
     credentials: Arc<dyn CredentialStore>,
     task_spawner: Arc<dyn TaskSpawner>,
     account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    tencent_app_id_cache: Arc<crate::tencent_account::TencentAppIdCache>,
     #[cfg(test)]
     tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -120,6 +121,7 @@ impl SharedCloudTranscriptionEngine {
             credentials,
             task_spawner,
             account_transport: Arc::new(crate::provider_transport::ReqwestProviderTransport::new()),
+            tencent_app_id_cache: Arc::new(crate::tencent_account::TencentAppIdCache::new()),
             #[cfg(test)]
             tencent_connection_attempts: None,
         }
@@ -187,6 +189,7 @@ struct PreparedCloudTranscription {
     startup_cancellation: crate::provider_transport::ProviderCancellation,
     task_spawner: Arc<dyn TaskSpawner>,
     account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    tencent_app_id_cache: Arc<crate::tencent_account::TencentAppIdCache>,
     #[cfg(test)]
     tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 }
@@ -202,6 +205,7 @@ impl PreparedTranscription for PreparedCloudTranscription {
     ) -> BoxFuture<'static, Result<Arc<dyn TranscriptionSession>, BackendError>> {
         let preparation = self.preparation.clone();
         let account_transport = Arc::clone(&self.account_transport);
+        let tencent_app_id_cache = Arc::clone(&self.tencent_app_id_cache);
         let startup_cancellation = self.startup_cancellation.clone();
         #[cfg(test)]
         let tencent_connection_attempts = self.tencent_connection_attempts.clone();
@@ -212,6 +216,7 @@ impl PreparedTranscription for PreparedCloudTranscription {
                 Arc::clone(&task_spawner),
                 partials,
                 account_transport,
+                tencent_app_id_cache,
                 startup_cancellation,
                 #[cfg(test)]
                 tencent_connection_attempts,
@@ -265,6 +270,7 @@ impl TranscriptionEngine for SharedCloudTranscriptionEngine {
                 startup_cancellation: crate::provider_transport::ProviderCancellation::new(),
                 task_spawner: Arc::clone(&self.task_spawner),
                 account_transport: Arc::clone(&self.account_transport),
+                tencent_app_id_cache: Arc::clone(&self.tencent_app_id_cache),
                 #[cfg(test)]
                 tencent_connection_attempts: self.tencent_connection_attempts.clone(),
             }) as Arc<dyn PreparedTranscription>)
@@ -698,6 +704,7 @@ async fn build_cloud_transcription_session(
     task_spawner: Arc<dyn TaskSpawner>,
     partials: Arc<dyn TextStreamSink>,
     account_transport: Arc<dyn crate::provider_transport::ProviderTransport>,
+    tencent_app_id_cache: Arc<crate::tencent_account::TencentAppIdCache>,
     startup_cancellation: crate::provider_transport::ProviderCancellation,
     #[cfg(test)] tencent_connection_attempts: Option<Arc<std::sync::atomic::AtomicUsize>>,
 ) -> Result<(CloudTranscriptionSessionKind, crate::AsrCallLabel), BackendError> {
@@ -988,9 +995,10 @@ async fn build_cloud_transcription_session(
             let secret_key = preparation
                 .value(TENCENT_CLOUD_SECRET_KEY_ACCOUNT)
                 .unwrap_or_default();
-            let app_id = crate::tencent_account::lookup_app_id(
+            let (app_id, app_id_from_cache) = crate::tencent_account::lookup_app_id_cached(
                 &secret_id,
                 &secret_key,
+                tencent_app_id_cache.as_ref(),
                 account_transport,
                 startup_cancellation.clone(),
             )
@@ -1017,8 +1025,8 @@ async fn build_cloud_transcription_session(
                 TencentCloudStreamingASR::with_task_spawner(
                     TencentCloudCredentials {
                         app_id,
-                        secret_id,
-                        secret_key,
+                        secret_id: secret_id.clone(),
+                        secret_key: secret_key.clone(),
                         model: model.clone(),
                     },
                     Arc::clone(&task_spawner),
@@ -1042,7 +1050,20 @@ async fn build_cloud_transcription_session(
                     provider.cancel();
                     return Err(BackendError::new(BackendErrorCode::Provider, crate::tencent_account::CANCELLED));
                 }
-                result = provider.open_session() => result.map_err(map_tencent_asr_error)?,
+                result = provider.open_session() => {
+                    if let Err(error) = result {
+                        if app_id_from_cache
+                            && matches!(
+                                error,
+                                TencentCloudASRError::AuthRejected(_)
+                                    | TencentCloudASRError::AccountUnavailable(_)
+                            )
+                        {
+                            tencent_app_id_cache.invalidate(&secret_id, &secret_key);
+                        }
+                        return Err(map_tencent_asr_error(error));
+                    }
+                }
             }
             (
                 CloudTranscriptionSessionKind::TencentCloud(provider),
@@ -1108,6 +1129,8 @@ const TENCENT_ASR_PUBLIC_ERRORS: &[&str] = &[
     "腾讯云语音识别未返回最终结果，请重试。",
     "等待腾讯云语音识别最终结果超时，请重试。",
     "腾讯云语音识别请求失败，请检查账号与服务状态后重试。",
+    "连接腾讯云语音识别超时，请检查网络后重试。",
+    "腾讯云语音识别握手超时，请检查网络后重试。",
 ];
 pub(crate) fn safe_tencent_asr_error(message: &str) -> bool {
     TENCENT_ASR_PUBLIC_ERRORS.contains(&message)
@@ -1124,6 +1147,8 @@ fn map_tencent_asr_error(error: TencentCloudASRError) -> BackendError {
         TencentCloudASRError::ServiceUnavailable(_) => (7, true),
         TencentCloudASRError::NoFinalResult => (8, true),
         TencentCloudASRError::FinalResultTimeout => (9, true),
+        TencentCloudASRError::ConnectTimeout => (11, true),
+        TencentCloudASRError::HandshakeTimeout => (12, true),
         _ => (10, false),
     };
     BackendError::new(BackendErrorCode::Provider, TENCENT_ASR_PUBLIC_ERRORS[index])
@@ -3436,6 +3461,8 @@ mod tests {
         use crate::asr::tencent_cloud::TencentCloudASRError;
 
         for error in [
+            TencentCloudASRError::ConnectTimeout,
+            TencentCloudASRError::HandshakeTimeout,
             TencentCloudASRError::ConnectionFailed,
             TencentCloudASRError::RateLimited,
             TencentCloudASRError::NoFinalResult,
@@ -3446,6 +3473,7 @@ mod tests {
             assert_eq!(error.code, BackendErrorCode::Provider);
             assert!(error.retryable, "{error:?}");
             assert!(error.details.is_none());
+            assert!(safe_tencent_asr_error(&error.message));
         }
         for error in [
             TencentCloudASRError::CredentialsMissing,
@@ -3457,7 +3485,80 @@ mod tests {
             assert_eq!(error.code, BackendErrorCode::Provider);
             assert!(!error.retryable, "{error:?}");
             assert!(error.details.is_none());
+            assert!(safe_tencent_asr_error(&error.message));
         }
+    }
+
+    #[tokio::test]
+    async fn tencent_engine_caches_app_id_across_starts_until_keys_rotate() {
+        use crate::testing::FakeProviderTransport;
+
+        let store = Arc::new(InMemoryCredentialStore::default());
+        write_channel_secret(
+            store.as_ref(),
+            CredentialNamespace::Asr,
+            "tencent-channel",
+            TENCENT_CLOUD_SECRET_ID_ACCOUNT,
+            "id-1",
+        )
+        .await;
+        write_channel_secret(
+            store.as_ref(),
+            CredentialNamespace::Asr,
+            "tencent-channel",
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+            "key-1",
+        )
+        .await;
+
+        let transport = Arc::new(FakeProviderTransport::default());
+        transport.push_response(200, br#"{"Response":{"AppId":1234567890}}"#.to_vec());
+        let ws_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let engine = SharedCloudTranscriptionEngine::new(store.clone())
+            .with_account_transport(transport.clone())
+            .observe_tencent_connections(Arc::clone(&ws_attempts));
+
+        let context = Arc::new(DictationContext {
+            asr: crate::ProviderInvocation::new("tencent-channel", "tencent-cloud"),
+            ..DictationContext::default()
+        });
+
+        for _ in 0..2 {
+            let error = match engine
+                .start(
+                    SessionId::new(),
+                    Arc::clone(&context),
+                    Arc::new(IgnoreTextStreamSink),
+                )
+                .await
+            {
+                Ok(_) => panic!("synthetic interceptor must abort before network WS"),
+                Err(error) => error,
+            };
+            assert_eq!(error.message, "synthetic Tencent connection intercepted");
+        }
+        assert_eq!(transport.requests().len(), 1);
+        assert_eq!(ws_attempts.load(Ordering::SeqCst), 2);
+
+        write_channel_secret(
+            store.as_ref(),
+            CredentialNamespace::Asr,
+            "tencent-channel",
+            TENCENT_CLOUD_SECRET_KEY_ACCOUNT,
+            "key-2",
+        )
+        .await;
+        transport.push_response(200, br#"{"Response":{"AppId":2345678901}}"#.to_vec());
+        let error = match engine
+            .start(SessionId::new(), context, Arc::new(IgnoreTextStreamSink))
+            .await
+        {
+            Ok(_) => panic!("synthetic interceptor must abort before network WS"),
+            Err(error) => error,
+        };
+        assert_eq!(error.message, "synthetic Tencent connection intercepted");
+        assert_eq!(transport.requests().len(), 2);
+        assert_eq!(ws_attempts.load(Ordering::SeqCst), 3);
     }
 
     struct IgnoreTextStreamSink;

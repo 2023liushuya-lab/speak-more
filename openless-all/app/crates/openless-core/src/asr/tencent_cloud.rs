@@ -94,6 +94,10 @@ impl TencentCloudCredentials {
 pub enum TencentCloudASRError {
     #[error("credentials missing")]
     CredentialsMissing,
+    #[error("connection timed out")]
+    ConnectTimeout,
+    #[error("handshake timed out")]
+    HandshakeTimeout,
     #[error("connection failed")]
     ConnectionFailed,
     #[error("credentials rejected or service unavailable ({0})")]
@@ -192,6 +196,15 @@ impl TencentCloudSession {
     }
 
     pub async fn open_session(self: &Arc<Self>) -> Result<(), TencentCloudASRError> {
+        self.open_session_with_timeouts(CONNECT_TIMEOUT, HANDSHAKE_TIMEOUT)
+            .await
+    }
+
+    async fn open_session_with_timeouts(
+        self: &Arc<Self>,
+        connect_timeout: Duration,
+        handshake_timeout: Duration,
+    ) -> Result<(), TencentCloudASRError> {
         if !self.credentials.auth_ok() {
             return Err(TencentCloudASRError::CredentialsMissing);
         }
@@ -200,9 +213,9 @@ impl TencentCloudSession {
             .connect_url()
             .into_client_request()
             .map_err(|_| TencentCloudASRError::ConnectionFailed)?;
-        let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(request))
+        let (ws, _) = tokio::time::timeout(connect_timeout, connect_async(request))
             .await
-            .map_err(|_| TencentCloudASRError::ConnectionFailed)?
+            .map_err(|_| TencentCloudASRError::ConnectTimeout)?
             .map_err(|_| TencentCloudASRError::ConnectionFailed)?;
         let (write, read) = ws.split();
         *self.writer.lock().await = Some(write);
@@ -290,7 +303,7 @@ impl TencentCloudSession {
             }
         }));
 
-        match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake_rx).await {
+        match tokio::time::timeout(handshake_timeout, handshake_rx).await {
             Ok(Ok(Ok(()))) => Ok(()),
             Ok(Ok(Err(error))) => {
                 self.cancel();
@@ -302,7 +315,7 @@ impl TencentCloudSession {
             }
             Err(_) => {
                 self.cancel();
-                Err(TencentCloudASRError::ConnectionFailed)
+                Err(TencentCloudASRError::HandshakeTimeout)
             }
         }
     }
@@ -1191,6 +1204,57 @@ mod tests {
             asr.await_final_result().await,
             Err(TencentCloudASRError::NoFinalResult)
         ));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn connect_timeout_returns_connect_timeout_variant() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/asr/v2", listener.local_addr().unwrap());
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            let _ = done_rx.await;
+        });
+        let asr = Arc::new(TencentCloudSession::with_endpoint(
+            credentials(),
+            Arc::new(TokioTaskSpawner),
+            endpoint,
+        ));
+
+        let error = asr
+            .open_session_with_timeouts(Duration::from_millis(40), Duration::from_millis(200))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, TencentCloudASRError::ConnectTimeout));
+        let _ = done_tx.send(());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_timeout_returns_handshake_timeout_variant() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/asr/v2", listener.local_addr().unwrap());
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = done_rx.await;
+        });
+        let asr = Arc::new(TencentCloudSession::with_endpoint(
+            credentials(),
+            Arc::new(TokioTaskSpawner),
+            endpoint,
+        ));
+
+        let error = asr
+            .open_session_with_timeouts(Duration::from_millis(500), Duration::from_millis(40))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, TencentCloudASRError::HandshakeTimeout));
+        let _ = done_tx.send(());
         server.await.unwrap();
     }
 }

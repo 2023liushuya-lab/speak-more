@@ -48,6 +48,31 @@ impl BackendError {
             "未开始录音：请先点击可编辑的输入框，再按快捷键。" => "dictationTargetUnavailable",
             "未开始录音：暂时无法获取当前应用的输入框信息，请稍后重试。" => "dictationCaptureFocusQueryFailed",
             "未开始录音：原输入位置在启动期间发生变化，请重新点击输入框后再试。" => "dictationTargetChanged",
+            msg if msg == crate::tencent_account::TIMED_OUT => "tencentAccountTimeout",
+            msg if msg == crate::tencent_account::NETWORK => "tencentAccountNetworkFailed",
+            msg if msg == crate::tencent_account::AUTH
+                || msg == crate::tencent_account::HTTP_AUTH
+                || msg == crate::tencent_account::PERMISSION =>
+            {
+                "tencentAccountAuthFailed"
+            }
+            msg if msg == crate::tencent_account::INVALID
+                || msg == crate::tencent_account::HTTP_FAILED
+                || msg == crate::tencent_account::FAILED =>
+            {
+                "tencentAccountLookupFailed"
+            }
+            "连接腾讯云语音识别超时，请检查网络后重试。" => "tencentAsrConnectTimeout",
+            "腾讯云语音识别握手超时，请检查网络后重试。" => "tencentAsrHandshakeTimeout",
+            "无法连接腾讯云语音识别，请检查网络后重试。" => "tencentAsrConnectionFailed",
+            "等待腾讯云语音识别最终结果超时，请重试。" => "tencentAsrFinalTimeout",
+            "腾讯云语音识别未返回最终结果，请重试。" => "tencentAsrNoFinalResult",
+            "腾讯云语音识别鉴权失败（4002），请检查 SecretId 和 SecretKey 是否匹配。"
+            | "腾讯云语音识别尚未开通（4003），请在密钥所属账号开通语音识别服务。"
+            | "腾讯云语音识别额度不足（4004），请检查可用额度及后付费服务是否已开通。"
+            | "腾讯云账号已欠费（4005），请结清欠费后重试。" => "tencentAsrAuthOrQuotaFailed",
+            "腾讯云语音识别请求过于频繁，请稍后重试。" => "tencentAsrRateLimited",
+            "腾讯云语音识别服务暂不可用，请稍后重试。" => "tencentAsrServiceUnavailable",
             _ => match self.code {
                 BackendErrorCode::InvalidArgument => "InvalidArgument",
                 BackendErrorCode::InvalidState => "InvalidState",
@@ -124,5 +149,26 @@ mod tests {
         assert!(value.get("token").is_none());
         assert!(value.get("authorization").is_none());
         assert!(value.get("pin").is_none());
+    }
+
+    #[test]
+    fn tencent_failures_map_to_distinct_diagnostic_reasons() {
+        for (message, expected) in [
+            (crate::tencent_account::TIMED_OUT, "tencentAccountTimeout"),
+            (crate::tencent_account::NETWORK, "tencentAccountNetworkFailed"),
+            (crate::tencent_account::AUTH, "tencentAccountAuthFailed"),
+            (crate::tencent_account::FAILED, "tencentAccountLookupFailed"),
+            ("连接腾讯云语音识别超时，请检查网络后重试。", "tencentAsrConnectTimeout"),
+            ("腾讯云语音识别握手超时，请检查网络后重试。", "tencentAsrHandshakeTimeout"),
+            ("无法连接腾讯云语音识别，请检查网络后重试。", "tencentAsrConnectionFailed"),
+            ("等待腾讯云语音识别最终结果超时，请重试。", "tencentAsrFinalTimeout"),
+            ("腾讯云语音识别未返回最终结果，请重试。", "tencentAsrNoFinalResult"),
+            ("腾讯云语音识别鉴权失败（4002），请检查 SecretId 和 SecretKey 是否匹配。", "tencentAsrAuthOrQuotaFailed"),
+            ("腾讯云语音识别请求过于频繁，请稍后重试。", "tencentAsrRateLimited"),
+            ("腾讯云语音识别服务暂不可用，请稍后重试。", "tencentAsrServiceUnavailable"),
+        ] {
+            let error = BackendError::new(BackendErrorCode::Provider, message);
+            assert_eq!(error.diagnostic_reason(), expected);
+        }
     }
 }
