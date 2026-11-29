@@ -4,10 +4,17 @@ use crate::provider_transport::{
 };
 use crate::{BackendError, BackendErrorCode};
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::Mutex as ParkingMutex;
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const APP_ID_CACHE_MAX_ENTRIES: usize = 8;
+const APP_ID_CACHE_TTL: Duration = Duration::from_secs(3600);
 const HOST: &str = "cam.tencentcloudapi.com";
 // Tencent API v3 only accepts form content type for GET. The canonical
 // request and the transmitted header must agree; JSON is POST-only.
@@ -134,6 +141,96 @@ pub(crate) async fn lookup_app_id(
         .filter(|id| *id > 0)
         .map(|id| id.to_string())
         .ok_or_else(|| failure(INVALID))
+}
+
+#[derive(Clone)]
+struct CachedAppId {
+    app_id: String,
+    cached_at: Instant,
+}
+
+/// Bounded in-memory cache of derived Tencent Cloud AppIds keyed by a SHA-256
+/// credential fingerprint. Never persists derived AppIds or stores raw secrets.
+#[derive(Default)]
+pub(crate) struct TencentAppIdCache {
+    entries: ParkingMutex<HashMap<[u8; 32], CachedAppId>>,
+}
+
+impl TencentAppIdCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn get(&self, secret_id: &str, secret_key: &str) -> Option<String> {
+        let key = credential_fingerprint(secret_id, secret_key);
+        let mut entries = self.entries.lock();
+        let entry = entries.get(&key)?;
+        if entry.cached_at.elapsed() < APP_ID_CACHE_TTL {
+            Some(entry.app_id.clone())
+        } else {
+            entries.remove(&key);
+            None
+        }
+    }
+
+    pub(crate) fn insert(&self, secret_id: &str, secret_key: &str, app_id: String) {
+        let key = credential_fingerprint(secret_id, secret_key);
+        let now = Instant::now();
+        let mut entries = self.entries.lock();
+        entries.retain(|_, entry| now.saturating_duration_since(entry.cached_at) < APP_ID_CACHE_TTL);
+        if !entries.contains_key(&key) && entries.len() >= APP_ID_CACHE_MAX_ENTRIES {
+            if let Some(oldest) = entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.cached_at)
+                .map(|(k, _)| *k)
+            {
+                entries.remove(&oldest);
+            }
+        }
+        entries.insert(
+            key,
+            CachedAppId {
+                app_id,
+                cached_at: now,
+            },
+        );
+    }
+
+    pub(crate) fn invalidate(&self, secret_id: &str, secret_key: &str) {
+        self.entries
+            .lock()
+            .remove(&credential_fingerprint(secret_id, secret_key));
+    }
+}
+
+fn credential_fingerprint(secret_id: &str, secret_key: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update((secret_id.len() as u64).to_be_bytes());
+    hasher.update(secret_id.as_bytes());
+    hasher.update((secret_key.len() as u64).to_be_bytes());
+    hasher.update(secret_key.as_bytes());
+    hasher.finalize().into()
+}
+
+pub(crate) async fn lookup_app_id_cached(
+    secret_id: &str,
+    secret_key: &str,
+    cache: &TencentAppIdCache,
+    transport: Arc<dyn ProviderTransport>,
+    cancellation: ProviderCancellation,
+) -> Result<(String, bool), BackendError> {
+    if cancellation.is_cancelled() {
+        return Err(failure(CANCELLED));
+    }
+    if let Some(app_id) = cache.get(secret_id, secret_key) {
+        return Ok((app_id, true));
+    }
+    let app_id = lookup_app_id(secret_id, secret_key, transport, cancellation.clone()).await?;
+    if cancellation.is_cancelled() {
+        return Err(failure(CANCELLED));
+    }
+    cache.insert(secret_id, secret_key, app_id.clone());
+    Ok((app_id, false))
 }
 
 #[cfg(test)]
@@ -432,5 +529,137 @@ mod tests {
                 expected
             );
         }
+    }
+
+    struct CountingTransport {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        body: &'static str,
+    }
+    impl ProviderTransport for CountingTransport {
+        fn execute(
+            &self,
+            _: ProviderTransportRequest,
+            _: ProviderCancellation,
+        ) -> BoxFuture<'static, Result<ProviderTransportResponse, ProviderTransportError>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = self.body.as_bytes().to_vec();
+            Box::pin(async move { Ok(ProviderTransportResponse { status: 200, body }) })
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_lookup_reuses_app_id_for_same_keys_and_misses_on_rotation_or_invalidation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = TencentAppIdCache::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport: Arc<dyn ProviderTransport> = Arc::new(CountingTransport {
+            calls: Arc::clone(&calls),
+            body: r#"{"Response":{"AppId":1234567890}}"#,
+        });
+
+        let (first, from_cache) = lookup_app_id_cached(
+            "id-1",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first, "1234567890");
+        assert!(!from_cache);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (second, from_cache) = lookup_app_id_cached(
+            "id-1",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(second, "1234567890");
+        assert!(from_cache);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let (_, from_cache) = lookup_app_id_cached(
+            "id-2",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!from_cache);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        let (_, from_cache) = lookup_app_id_cached(
+            "id-1",
+            "key-2",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!from_cache);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        cache.invalidate("id-1", "key-1");
+        let (_, from_cache) = lookup_app_id_cached(
+            "id-1",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .unwrap();
+        assert!(!from_cache);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn failed_lookup_is_never_cached() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingErrorTransport(Arc<AtomicUsize>);
+        impl ProviderTransport for CountingErrorTransport {
+            fn execute(
+                &self,
+                _: ProviderTransportRequest,
+                _: ProviderCancellation,
+            ) -> BoxFuture<'static, Result<ProviderTransportResponse, ProviderTransportError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err(ProviderTransportError::Timeout) })
+            }
+        }
+
+        let cache = TencentAppIdCache::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let transport: Arc<dyn ProviderTransport> = Arc::new(CountingErrorTransport(Arc::clone(&calls)));
+
+        assert!(lookup_app_id_cached(
+            "id-1",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .is_err());
+        assert!(lookup_app_id_cached(
+            "id-1",
+            "key-1",
+            &cache,
+            Arc::clone(&transport),
+            ProviderCancellation::new(),
+        )
+        .await
+        .is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -122,6 +122,18 @@ fn reason_code(reason: &str) -> &'static str {
         "invalidPcmLength" => "invalid_pcm_length",
         "noValidAudio" => "no_valid_audio",
         "invalidDictationPlan" => "invalid_dictation_plan",
+        "tencentAccountTimeout" => "tencent_account_timeout",
+        "tencentAccountNetworkFailed" => "tencent_account_network_failed",
+        "tencentAccountAuthFailed" => "tencent_account_auth_failed",
+        "tencentAccountLookupFailed" => "tencent_account_lookup_failed",
+        "tencentAsrConnectTimeout" => "tencent_asr_connect_timeout",
+        "tencentAsrHandshakeTimeout" => "tencent_asr_handshake_timeout",
+        "tencentAsrConnectionFailed" => "tencent_asr_connection_failed",
+        "tencentAsrFinalTimeout" => "tencent_asr_final_timeout",
+        "tencentAsrNoFinalResult" => "tencent_asr_no_final_result",
+        "tencentAsrAuthOrQuotaFailed" => "tencent_asr_auth_or_quota_failed",
+        "tencentAsrRateLimited" => "tencent_asr_rate_limited",
+        "tencentAsrServiceUnavailable" => "tencent_asr_service_unavailable",
         "Provider" => "provider_failure",
         "Network" => "network_failure",
         "Timeout" => "processing_timeout",
@@ -427,5 +439,40 @@ mod tests {
         symlink(&unrelated, &file).unwrap();
         assert!(journal.append(&case).is_err());
         assert_eq!(fs::read_to_string(unrelated).unwrap(), "PRIVATE");
+    }
+
+    #[test]
+    fn tencent_diagnostic_reasons_serialize_to_distinct_snake_case_codes() {
+        for (reason, expected) in [
+            ("tencentAccountTimeout", "tencent_account_timeout"),
+            ("tencentAccountNetworkFailed", "tencent_account_network_failed"),
+            ("tencentAccountAuthFailed", "tencent_account_auth_failed"),
+            ("tencentAccountLookupFailed", "tencent_account_lookup_failed"),
+            ("tencentAsrConnectTimeout", "tencent_asr_connect_timeout"),
+            ("tencentAsrHandshakeTimeout", "tencent_asr_handshake_timeout"),
+            ("tencentAsrConnectionFailed", "tencent_asr_connection_failed"),
+            ("tencentAsrFinalTimeout", "tencent_asr_final_timeout"),
+            ("tencentAsrNoFinalResult", "tencent_asr_no_final_result"),
+            ("tencentAsrAuthOrQuotaFailed", "tencent_asr_auth_or_quota_failed"),
+            ("tencentAsrRateLimited", "tencent_asr_rate_limited"),
+            ("tencentAsrServiceUnavailable", "tencent_asr_service_unavailable"),
+        ] {
+            let value = serde_json::to_value(Case::new(
+                Phase::Pipeline,
+                reason,
+                None,
+                None,
+            ))
+            .unwrap();
+            assert_eq!(value["reason"], expected);
+        }
+        let unknown = serde_json::to_value(Case::new(
+            Phase::Pipeline,
+            "unlisted tencent error with secret",
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(unknown["reason"], "unclassified");
     }
 }
