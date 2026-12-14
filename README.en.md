@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.7"><strong>Download Beta (v0.1.0-beta.7)</strong></a> ·
+  <a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.8"><strong>Download Beta (v0.1.0-beta.8)</strong></a> ·
   <a href="USAGE.md">Usage Guide</a> ·
   <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">Issues</a> ·
   <a href="README.md">中文</a>
 </p>
 
-<p align="center"><sub>macOS 14+ · Apple Silicon · Current Release 0.1.0-beta.7</sub></p>
+<p align="center"><sub>macOS 14+ · Apple Silicon · Current Release 0.1.0-beta.8</sub></p>
 
 ---
 
@@ -31,9 +31,9 @@ A macOS voice-input app built on [OpenLess](https://github.com/Open-Less/openles
 
 ## Install & First Run
 
-The current release is **0.1.0-beta.7** (macOS 14+ on Apple Silicon; no Intel build is supplied).
+The current release is **0.1.0-beta.8** (macOS 14+ on Apple Silicon; no Intel build is supplied).
 
-1. Download the DMG from [Releases (v0.1.0-beta.7)](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.7) and drag **Speak More** into Applications. (Users on `beta.4` / `beta.5` / `beta.6` can update directly inside the app; `beta.3` or earlier requires one manual DMG install.)
+1. Download the DMG from [Releases (v0.1.0-beta.8)](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.8) and drag **Speak More** into Applications. (Users on `beta.4` / `beta.5` / `beta.6` / `beta.7` can update directly inside the app; `beta.3` or earlier requires one manual DMG install.)
 2. Grant Microphone and Accessibility permissions during setup, then pick a local ASR model (`SenseVoice Small`, `Qwen3-ASR 0.6B`) or configure cloud ASR, plus a text-cleanup backend.
 3. Put the cursor in Notes, press `Fn` to speak, and press `Fn` again to insert.
 

@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.7"><strong>下载 Mac 版 Beta（v0.1.0-beta.7）</strong></a> ·
+  <a href="https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.8"><strong>下载 Mac 版 Beta（v0.1.0-beta.8）</strong></a> ·
   <a href="USAGE.md">使用指南</a> ·
   <a href="https://github.com/2023liushuya-lab/speak-more/issues/new/choose">反馈问题</a> ·
   <a href="README.en.md">English</a>
 </p>
 
-<p align="center"><sub>macOS 14 及以上 · Apple Silicon（M 系列）· 当前版本 0.1.0-beta.7</sub></p>
+<p align="center"><sub>macOS 14 及以上 · Apple Silicon（M 系列）· 当前版本 0.1.0-beta.8</sub></p>
 
 ---
 
@@ -37,7 +37,7 @@
 
 ## 第一次使用
 
-1. **安装应用。** 从[发布页（v0.1.0-beta.7）](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.7)下载 DMG，拖入「应用程序」。当前 Beta 使用开发签名，尚未通过 Apple 公证；首次打开遇到提示见[使用指南](USAGE.md)。已安装 `beta.4` / `beta.5` / `beta.6` 的用户可在客户端内直接点击「更新并重启」。
+1. **安装应用。** 从[发布页（v0.1.0-beta.8）](https://github.com/2023liushuya-lab/speak-more-downloads/releases/tag/v0.1.0-beta.8)下载 DMG，拖入「应用程序」。当前 Beta 使用开发签名，尚未通过 Apple 公证；首次打开遇到提示见[使用指南](USAGE.md)。已安装 `beta.4` / `beta.5` / `beta.6` / `beta.7` 的用户可在客户端内直接点击「更新并重启」。
 2. **授权并配置。** 按引导开启麦克风与辅助功能权限；下载本地语音模型或填写云识别凭据，再连接文字整理服务。
 3. **试说一句。** 打开备忘录把光标放进空白行，按一次 `Fn` 说话，说完再按一次。快捷键可在设置中修改。
 
