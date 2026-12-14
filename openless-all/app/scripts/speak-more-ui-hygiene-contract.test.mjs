@@ -69,3 +69,21 @@ test('FloatingShell preloads PromptEditor for style and uses consistent Chinese 
   assert.doesNotMatch(sidebar, /t\(['"]shell\.footer\.settings['"]\)/);
   assert.doesNotMatch(sidebar, /t\(['"]shell\.navHint\.settings['"]\)/);
 });
+
+test('WebView fallback capsule matches DESIGN.md flat charcoal 10-bar specification', () => {
+  const css = read('src/components/OpenLessCapsule.css');
+  assert.match(css, /width:\s*104px;/, 'compact fallback capsule width must be 104px');
+  assert.match(css, /width:\s*164px;/, 'expanded fallback capsule width must be 164px');
+  assert.match(css, /height:\s*46px;/, 'fallback capsule height must be 46px');
+  assert.match(css, /background:\s*#1c1b1b;/, 'fallback capsule must use flat charcoal #1c1b1b');
+  assert.match(css, /#5e5d5c/, 'fallback capsule must use restrained #5e5d5c border');
+  assert.match(css, /width:\s*36px;/, 'action circle width must be 36px');
+  assert.match(css, /height:\s*36px;/, 'action circle height must be 36px');
+  assert.doesNotMatch(css, /linear-gradient/, 'metallic smoke-silver gradient must be removed');
+  assert.doesNotMatch(css, /inset\s+0\s+1px\s+0/, 'top inner highlight must be removed');
+
+  const tsx = read('src/components/OpenLessCapsule.tsx');
+  assert.match(tsx, /CAPSULE_BAR_COUNT/, 'OpenLessCapsule must render CAPSULE_BAR_COUNT (10) bars');
+  assert.doesNotMatch(tsx, /length:\s*31/, 'legacy 31-bar SVG must be removed');
+  assert.doesNotMatch(tsx, /silverBars/, 'legacy silverBars helper must not be used');
+});

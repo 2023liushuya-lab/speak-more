@@ -4092,8 +4092,9 @@ fn get_capsule_auxiliary_snapshot(
 }
 
 /// Runtime health of the disposable native capsule, for the settings page:
-/// `active` mirrors the launch-time low-memory switch, `available` is false
-/// when the sidecar helper is missing or failed to initialize.
+/// `active` is true when the launch prefers the native capsule (default on
+/// macOS, or whenever low-memory background mode is enabled), and `available`
+/// is false when the sidecar helper is missing or failed to initialize.
 #[cfg(not(mobile))]
 #[tauri::command]
 fn native_capsule_status(
@@ -4101,7 +4102,7 @@ fn native_capsule_status(
 ) -> serde_json::Value {
     let (available, error) = coord.tauri_host().native_capsule_status();
     serde_json::json!({
-        "active": crate::desktop_resources::active(),
+        "active": crate::desktop_resources::prefers_native_capsule(),
         "available": available,
         "error": error,
     })

@@ -1302,10 +1302,10 @@ impl TauriCapsuleWindow {
 
     #[cfg(not(mobile))]
     pub(crate) fn set_card_hit_test_mode(&self) -> tauri::Result<()> {
-        if crate::desktop_resources::active() {
+        if crate::desktop_resources::prefers_native_capsule() {
             if let Some(coordinator) = self.app.try_state::<Arc<crate::coordinator::Coordinator>>()
             {
-                coordinator.tauri_host().stop_native_capsule();
+                coordinator.tauri_host().stop_native_capsule_only();
             }
         }
         crate::desktop_resources::ensure_card_window(&self.app)?;
@@ -2018,6 +2018,37 @@ impl TauriCapsuleWindow {
     }
 }
 
+#[cfg(not(mobile))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeCapsuleRoute {
+    UseNative,
+    FallbackToWebView,
+}
+
+#[cfg(not(mobile))]
+pub(crate) fn native_capsule_route(
+    prefers_native: bool,
+    native_ready: bool,
+    native_has_error: bool,
+    low_memory_active: bool,
+) -> NativeCapsuleRoute {
+    if !prefers_native {
+        return NativeCapsuleRoute::FallbackToWebView;
+    }
+    if native_ready && !native_has_error {
+        return NativeCapsuleRoute::UseNative;
+    }
+    // Low-memory mode omits the resident WebView recording capsule, so keep
+    // native ownership (leaving disposable cards untouched). When low-memory
+    // mode is off (e.g. default macOS launch), fall back to the WebView capsule
+    // whenever the helper is missing or unhealthy.
+    if low_memory_active {
+        NativeCapsuleRoute::UseNative
+    } else {
+        NativeCapsuleRoute::FallbackToWebView
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TauriCoordinatorHost {
     app: crate::core_adapters::AppHandleSlot,
@@ -2050,14 +2081,20 @@ impl TauriCoordinatorHost {
 
     pub(crate) fn bind(&self, app: AppHandle) {
         #[cfg(not(mobile))]
-        if crate::desktop_resources::active() {
+        if crate::desktop_resources::prefers_native_capsule() {
             match crate::native_capsule::NativeCapsule::new(app.clone()) {
                 Ok(native) => {
                     *self.native.lock() = Some(Arc::new(native));
                     *self.native_capsule_error.lock() = None;
                 }
                 Err(error) => {
-                    log::error!("[native-capsule] {error}; dictation remains available");
+                    if crate::desktop_resources::active() {
+                        log::error!("[native-capsule] {error}; dictation remains available");
+                    } else {
+                        log::warn!(
+                            "[native-capsule] {error}; falling back to WebView capsule renderer"
+                        );
+                    }
                     *self.native_capsule_error.lock() = Some(error.to_string());
                 }
             }
@@ -2077,40 +2114,89 @@ impl TauriCoordinatorHost {
     }
 
     #[cfg(not(mobile))]
+    pub(crate) fn should_fallback_to_webview_on_native_error(&self) -> bool {
+        let low_memory_active = crate::desktop_resources::active();
+        let prefers_native = crate::desktop_resources::prefers_native_capsule();
+        if !prefers_native || low_memory_active {
+            return false;
+        }
+        let native = self.native.lock();
+        let native_ready = native.is_some();
+        let native_has_error = native.as_ref().is_some_and(|n| n.last_error().is_some());
+        native_capsule_route(
+            prefers_native,
+            native_ready,
+            native_has_error,
+            low_memory_active,
+        ) == NativeCapsuleRoute::FallbackToWebView
+    }
+
+    #[cfg(not(mobile))]
     pub(crate) fn present_native_capsule(
         &self,
         payload: &CapsulePayload,
         epoch: u64,
         previous: Option<CapsuleState>,
     ) -> bool {
-        if !crate::desktop_resources::active() {
-            return false;
-        }
-        if let Some(app) = self.app() {
-            let preferences = app
-                .state::<Arc<crate::coordinator::Coordinator>>()
-                .backend()
-                .get_preferences();
-            if payload.state == CapsuleState::Recording && previous != Some(CapsuleState::Recording)
-            {
-                if preferences.audio_cue_on_record
-                    && !preferences.mute_during_recording
-                    && !payload.selection_polish
+        let low_memory_active = crate::desktop_resources::active();
+        if low_memory_active {
+            if let Some(app) = self.app() {
+                let preferences = app
+                    .state::<Arc<crate::coordinator::Coordinator>>()
+                    .backend()
+                    .get_preferences();
+                if payload.state == CapsuleState::Recording
+                    && previous != Some(CapsuleState::Recording)
                 {
-                    crate::native_audio_cue::play_start();
+                    if preferences.audio_cue_on_record
+                        && !preferences.mute_during_recording
+                        && !payload.selection_polish
+                    {
+                        crate::native_audio_cue::play_start();
+                    }
+                } else if payload.state != CapsuleState::Recording
+                    && previous == Some(CapsuleState::Recording)
+                {
+                    crate::native_audio_cue::stop();
                 }
-            } else if payload.state != CapsuleState::Recording
-                && previous == Some(CapsuleState::Recording)
-            {
-                crate::native_audio_cue::stop();
             }
         }
-        if let Some(native) = self.native.lock().as_ref() {
-            if self.capsule.fallback_card_visible.load(Ordering::SeqCst)
+        let prefers_native = crate::desktop_resources::prefers_native_capsule();
+        let native = self.native.lock().clone();
+        let native_has_error = native.as_ref().is_some_and(|n| n.last_error().is_some());
+        if native_capsule_route(
+            prefers_native,
+            native.is_some(),
+            native_has_error,
+            low_memory_active,
+        ) == NativeCapsuleRoute::FallbackToWebView
+        {
+            if let Some(native) = native.as_ref() {
+                // Ensure the unhealthy native helper is reaped before the WebView
+                // fallback renders so both capsules can never appear together.
+                native.stop();
+            }
+            return false;
+        }
+        if let Some(native) = native.as_ref() {
+            let card_or_qa_active = self.capsule.fallback_card_visible.load(Ordering::SeqCst)
                 || self.capsule.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD
-            {
+                || self.capsule.qa_voice_active.load(Ordering::SeqCst);
+            if card_or_qa_active {
                 native.stop();
             } else {
+                if !low_memory_active && self.capsule.capsule_visible.load(Ordering::SeqCst) {
+                    // Defensive anti-dual-capsule guard: hide any lingering WebView
+                    // capsule before the native helper presents.
+                    if let Some(capsule) = self.capsule_window() {
+                        let _ = capsule.run_on_main_thread(|capsule| {
+                            let _ = capsule.hide();
+                        });
+                    }
+                    let mut idle_payload = payload.clone();
+                    idle_payload.state = CapsuleState::Idle;
+                    self.emit_capsule_state_to_capsule(&idle_payload);
+                }
                 let (text, committing) = {
                     let snapshot = self.capsule.snapshot.lock();
                     (snapshot.text.clone(), snapshot.committing_for(payload))
@@ -2136,11 +2222,18 @@ impl TauriCoordinatorHost {
     }
 
     #[cfg(not(mobile))]
-    pub(crate) fn stop_native_capsule(&self) {
+    pub(crate) fn stop_native_capsule_only(&self) {
         if let Some(native) = self.native.lock().as_ref() {
             native.stop();
         }
-        crate::native_audio_cue::stop();
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn stop_native_capsule(&self) {
+        self.stop_native_capsule_only();
+        if crate::desktop_resources::active() {
+            crate::native_audio_cue::stop();
+        }
     }
 
     fn app(&self) -> Option<AppHandle> {
@@ -2162,6 +2255,8 @@ impl TauriCoordinatorHost {
     pub(crate) fn set_qa_voice_active(&self, active: bool) {
         if self.capsule.qa_voice_active.swap(active, Ordering::SeqCst) == active { return; }
         if active {
+            #[cfg(not(mobile))]
+            self.stop_native_capsule_only();
             if let Some(capsule) = self.capsule_window() {
                 let _ = capsule.run_on_main_thread(|capsule| { let _ = capsule.hide(); });
             }
@@ -2216,7 +2311,7 @@ impl TauriCoordinatorHost {
     pub(crate) fn record_backend_event(&self, event: &BackendEvent) {
         self.capsule.snapshot.lock().record_backend_event(event);
         #[cfg(not(mobile))]
-        if crate::desktop_resources::active()
+        if crate::desktop_resources::prefers_native_capsule()
             && matches!(
                 event.kind,
                 openless_core::BackendEventKind::TranscriptDelta(_)
@@ -2228,7 +2323,9 @@ impl TauriCoordinatorHost {
                 (snapshot.session_id.clone(), snapshot.text.clone())
             };
             if let (Some(session_id), Some(native)) = (session_id, self.native.lock().as_ref()) {
-                native.update_transcript(&session_id, text);
+                if native.last_error().is_none() {
+                    native.update_transcript(&session_id, text);
+                }
             }
         }
     }
@@ -2686,6 +2783,53 @@ mod tests {
         assert_eq!(
             capsule_window_action(false, false, CapsuleState::Recording, false),
             CapsuleWindowAction::HideCapsule
+        );
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn default_macos_prefers_native_capsule_and_falls_back_when_unavailable_or_unhealthy() {
+        let macos_default_prefers = crate::desktop_resources::prefers_native_capsule_for(true, false);
+        assert!(macos_default_prefers);
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, true, false, false),
+            NativeCapsuleRoute::UseNative,
+            "default macOS launch with low_memory_background_enabled=false must use native capsule"
+        );
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, false, false, false),
+            NativeCapsuleRoute::FallbackToWebView,
+            "missing native helper binary must safely fall back to WebView capsule"
+        );
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, true, true, false),
+            NativeCapsuleRoute::FallbackToWebView,
+            "errored native helper must safely fall back to WebView capsule"
+        );
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn low_memory_and_non_macos_native_capsule_routes_remain_isolated() {
+        let low_memory_prefers = crate::desktop_resources::prefers_native_capsule_for(true, true);
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, true, false, true),
+            NativeCapsuleRoute::UseNative
+        );
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, false, false, true),
+            NativeCapsuleRoute::UseNative,
+            "low-memory mode has no resident WebView recording capsule"
+        );
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, true, true, true),
+            NativeCapsuleRoute::UseNative
+        );
+        let non_macos_default = crate::desktop_resources::prefers_native_capsule_for(false, false);
+        assert!(!non_macos_default);
+        assert_eq!(
+            native_capsule_route(non_macos_default, true, false, false),
+            NativeCapsuleRoute::FallbackToWebView
         );
     }
 

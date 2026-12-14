@@ -336,6 +336,7 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
     };
     let host = inner.host.clone();
     let backend = Arc::clone(&inner.backend);
+    let replay_epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
     let _ = capsule.run_on_main_thread(move |capsule| {
         host.clear_insert_fallback();
         // Hide before changing geometry: restoring size and position while the
@@ -358,7 +359,12 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
             // During the card, QA / Selection Polish still advance capsule
             // state but cannot touch the shared window. Re-apply the latest
             // state once the card is released; if it is Idle, the helper hides
-            // normally.
+            // normally. Route through the native capsule first so macOS never
+            // displays both renderers after dismissing a fallback card.
+            #[cfg(not(mobile))]
+            if host.present_native_capsule(&payload, replay_epoch, None) {
+                return;
+            }
             let preferences = backend.get_preferences();
             let show_capsule = payload.selection_polish || preferences.show_capsule;
             capsule.apply_capsule_payload(&payload, show_capsule, preferences.capsule_style, true);
@@ -1037,6 +1043,11 @@ impl Coordinator {
 
     pub(crate) fn tauri_host(&self) -> crate::tauri_coordinator_host::TauriCoordinatorHost {
         self.inner.host.clone()
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn fallback_capsule_to_webview_if_native_failed(&self) {
+        fallback_capsule_to_webview_if_native_failed(&self.inner);
     }
 
     pub fn android_insert_strategy(&self) -> crate::types::AndroidInsertStrategy {

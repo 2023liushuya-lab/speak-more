@@ -1,7 +1,23 @@
-import { capsuleControls, waveformPoints, silverBars, settleSilver } from './borderlessCapsule';
+import {
+  CAPSULE_BAR_COUNT,
+  CAPSULE_BAR_REST_HEIGHT,
+  CAPSULE_COMPACT_WIDTH,
+  CAPSULE_EXPANDED_WIDTH,
+  CAPSULE_HEIGHT,
+  approachCapsule,
+  capsuleBarSamples,
+  capsuleControls,
+  capsuleExpanded,
+  processingProgress,
+  pushCapsuleLevel,
+  settleSilver,
+} from './borderlessCapsule';
+
 const assert = (value: unknown, message: string) => {
   if (!value) throw new Error(message);
 };
+
+// Control availability across dictation states
 assert(!capsuleControls('recording', true, false).confirm, 'cannot finish before first PCM');
 assert(capsuleControls('recording', true, false).cancel, 'startup remains cancellable');
 assert(capsuleControls('recording', false, false).confirm, 'real recording can finish');
@@ -9,40 +25,6 @@ assert(!capsuleControls('polishing', false, false).confirm, 'processing cannot s
 assert(capsuleControls('polishing', false, false).cancel, 'processing remains cancellable');
 assert(!capsuleControls('done', false, false).cancel, 'completed cannot cancel');
 assert(!capsuleControls('recording', false, true).confirm, 'leaving cannot submit');
-const peak = (points: number[][]) => Math.max(...points.map((p) => Math.abs(p[1])));
-assert(
-  peak(waveformPoints(0.8, 0, 0, false)) > peak(waveformPoints(0, 0, 0, false)) * 3,
-  'RMS changes amplitude',
-);
-assert(
-  JSON.stringify(waveformPoints(0.4, 0, 2, true)) ===
-    JSON.stringify(waveformPoints(0.4, 100, 2, true)),
-  'reduced motion stops time animation',
-);
-assert(
-  waveformPoints(NaN, 0, 0, false).every((p) => p.every(Number.isFinite)),
-  'invalid meter cannot corrupt SVG',
-);
-assert(
-  waveformPoints(1, 0, 0, false)[100][0] - waveformPoints(1, 0, 0, false)[0][0] === 128,
-  'compact 128 point wave',
-);
-assert(
-  JSON.stringify(waveformPoints(0, 1, 1, false, true)) ===
-    JSON.stringify(waveformPoints(1, 1, 1, false, true)),
-  'processing must not pretend to measure microphone input',
-);
-assert(
-  JSON.stringify(waveformPoints(0, 1, 1, false, true)) !==
-    JSON.stringify(waveformPoints(0, 2, 1, false, true)),
-  'indeterminate activity keeps moving',
-);
-assert(
-  JSON.stringify(waveformPoints(0, 1, 1, true, true)) ===
-    JSON.stringify(waveformPoints(0, 2, 1, true, true)),
-  'processing respects reduced motion',
-);
-console.log('borderless capsule behavior passed');
 assert(
   !capsuleControls('polishing', false, false, true).cancel,
   'native commit disables cancellation',
@@ -56,32 +38,63 @@ assert(
   'precommit processing stays cancellable',
 );
 
-const barsPeak = (level: number) =>
-  Math.max(...silverBars(level, 0, 0, false).map((b) => b.height));
-assert(barsPeak(0.8) > barsPeak(0) * 3, 'silver bars follow actual RMS');
+// Dimensions & hover/focus expansion
 assert(
-  JSON.stringify(silverBars(0, 1, 1, false)) === JSON.stringify(silverBars(1, 1, 1, false)),
-  'settled processing ignores audio',
+  CAPSULE_COMPACT_WIDTH === 104 && CAPSULE_EXPANDED_WIDTH === 164 && CAPSULE_HEIGHT === 46,
+  'capsule dimensions match DESIGN.md (104x46 compact, 164x46 expanded)',
+);
+assert(!capsuleExpanded(true, false, false), 'rest state stays compact');
+assert(capsuleExpanded(true, true, false), 'hover expands interactive capsule');
+assert(capsuleExpanded(true, false, true), 'keyboard focus expands interactive capsule');
+assert(!capsuleExpanded(false, true, true), 'non-interactive capsule stays compact');
+assert(!capsuleExpanded(true, true, true, true), 'preview capsule stays compact');
+
+// 10-bar audio-driven waveform: silence settles to dots with no idle sine motion
+assert(CAPSULE_BAR_COUNT === 10, 'waveform uses 10 bars');
+const silent = capsuleBarSamples(Array(10).fill(0));
+assert(silent.length === 10, 'bar samples count is 10');
+assert(
+  silent.every((height) => height === CAPSULE_BAR_REST_HEIGHT),
+  'silence settles every bar to a 3pt dot without decorative idle motion',
 );
 assert(
-  JSON.stringify(silverBars(0.5, 1, 1, true)) === JSON.stringify(silverBars(0.5, 99, 1, true)),
-  'reduce motion freezes processing',
+  JSON.stringify(capsuleBarSamples(Array(10).fill(0))) ===
+    JSON.stringify(capsuleBarSamples(Array(10).fill(0))),
+  'silence output is deterministic with no time-driven idle oscillation',
 );
+
+const speechLevels = Array(10).fill(0);
+speechLevels[5] = 0.5;
+const speechBars = capsuleBarSamples(speechLevels);
+assert(speechBars[5] > speechBars[0] * 3, 'bars respond to real microphone RMS');
 assert(
-  silverBars(NaN, 1, 0, false).every((b) => Number.isFinite(b.height)),
-  'invalid RMS is sanitized',
+  capsuleBarSamples(Array(10).fill(Number.NaN)).every(Number.isFinite),
+  'invalid RMS values are sanitized',
 );
+
+const rolled = pushCapsuleLevel(Array(10).fill(0), 0.4, false);
+assert(
+  rolled.length === 10 && rolled[9] === 0.4 && rolled[0] === 0,
+  'normal mode rolls recent levels',
+);
+const reducedRoll = pushCapsuleLevel(Array(10).fill(0), 0.4, true);
+assert(
+  reducedRoll.length === 10 && reducedRoll.every((value) => value === 0.4),
+  'reduced motion fills all bars uniformly',
+);
+
+// 120ms exponential blend
 let mix = 0;
 for (let i = 0; i < 18; i++) {
-  const next = settleSilver(mix, 1, 1 / 60, false);
+  const next = approachCapsule(mix, 1, 1 / 60, false);
   assert(next > mix && next - mix < 0.14, 'phase transition has no sudden jump');
   mix = next;
 }
 assert(mix > 0.9 && mix < 1, 'transition settles within 300ms');
-assert(settleSilver(0, 1, 0.016, true) === 1, 'reduce motion switches immediately');
-console.log('silver capsule motion passed');
+assert(approachCapsule(0, 1, 0.016, true) === 1, 'reduced motion switches immediately');
+assert(settleSilver(0, 1, 0.016, true) === 1, 'settleSilver alias matches approachCapsule');
 
-const { processingProgress } = await import('./borderlessCapsule');
+// Workflow stage progress milestones
 const milestones = ['transcribing', 'polishing', 'inserting', 'done'].map(processingProgress);
 assert(
   milestones.every((v, i) => v > (milestones[i - 1] ?? 0)),
@@ -96,3 +109,5 @@ assert(
   processingProgress('cancelled') === 0 && processingProgress('error') === 0,
   'failure/cancel never manufacture completion',
 );
+
+console.log('borderless capsule 10-bar & interaction behavior passed');

@@ -10,6 +10,21 @@ pub(crate) fn active() -> bool {
     LOW_MEMORY_ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Whether this launch should prefer the native egui capsule helper over the
+/// WebView capsule window.
+///
+/// On macOS, Speak More defaults to the native capsule regardless of
+/// `low_memory_background_enabled` so default/new installs never fall back to
+/// the WebView pill unless the native helper is missing or unhealthy. Other
+/// desktop targets remain tied to low-memory background mode.
+pub(crate) fn prefers_native_capsule_for(is_macos: bool, low_memory_active: bool) -> bool {
+    is_macos || low_memory_active
+}
+
+pub(crate) fn prefers_native_capsule() -> bool {
+    prefers_native_capsule_for(cfg!(target_os = "macos"), active())
+}
+
 #[cfg(not(mobile))]
 pub(crate) fn configure(context: &mut tauri::Context<tauri::Wry>, enabled: bool) {
     LOW_MEMORY_ACTIVE.store(enabled, Ordering::Relaxed);
@@ -239,4 +254,21 @@ pub(crate) fn hide_capsule_window<R: tauri::Runtime>(
 #[tauri::command]
 pub(crate) fn desktop_low_memory_active() -> bool {
     active()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefers_native_capsule_for;
+
+    #[test]
+    fn macos_prefers_native_capsule_even_when_low_memory_mode_is_off() {
+        assert!(prefers_native_capsule_for(true, false));
+        assert!(prefers_native_capsule_for(true, true));
+    }
+
+    #[test]
+    fn non_macos_keeps_native_capsule_tied_to_low_memory_mode() {
+        assert!(!prefers_native_capsule_for(false, false));
+        assert!(prefers_native_capsule_for(false, true));
+    }
 }

@@ -3,31 +3,36 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  width: 136px;
-  height: 30px;
+  width: 104px;
+  height: 46px;
+  box-sizing: border-box;
   flex: 0 0 auto;
   padding: 0;
-  border: 1px solid oklch(0.9 0.008 230 / 0.17);
-  border-radius: 15px;
-  background: linear-gradient(
-    180deg,
-    oklch(0.348 0.015 235),
-    oklch(0.276 0.016 235) 48%,
-    oklch(0.244 0.015 235)
-  );
-  box-shadow:
-    0 4px 10px oklch(0.18 0.018 240 / 0.18),
-    inset 0 1px 0 oklch(0.95 0.006 230 / 0.09);
-  color: oklch(0.91 0.012 230);
-  transition: opacity 150ms ease;
+  border: 1.2px solid #5e5d5c;
+  border-radius: 23px;
+  background: #1c1b1b;
+  box-shadow: none;
+  color: #e9e8e6;
+  transition:
+    width 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
   isolation: isolate;
   overflow: visible;
 }
+
+.sm-borderless-capsule[data-expanded='true'],
+.sm-borderless-capsule[data-interactive='true']:hover,
+.sm-borderless-capsule[data-interactive='true']:focus-within {
+  width: 164px;
+}
+
+/* 44px hit target around the 36px circular visual control; travels with the shell edge. */
 .sm-recording-action {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
   display: grid;
   place-items: center;
-  flex: 0 0 44px;
   width: 44px;
   height: 44px;
   padding: 0;
@@ -36,39 +41,97 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
   transition:
-    opacity 180ms ease-out,
+    opacity 120ms ease-out,
+    transform 100ms ease-out;
+}
+
+.sm-recording-action--cancel {
+  left: 1px;
+}
+
+.sm-recording-action--confirm {
+  right: 1px;
+}
+
+.sm-borderless-capsule[data-expanded='true'] .sm-recording-action:not([data-hidden='true']),
+.sm-borderless-capsule[data-interactive='true']:hover
+  .sm-recording-action:not([data-hidden='true']),
+.sm-borderless-capsule[data-interactive='true']:focus-within
+  .sm-recording-action:not([data-hidden='true']) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sm-borderless-capsule .sm-recording-action[data-hidden='true'] {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.sm-recording-action-circle {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  transition:
     background-color 120ms ease-out,
     transform 100ms ease-out;
 }
-.sm-recording-action svg {
-  width: 13px;
-  height: 13px;
+
+.sm-recording-action--cancel .sm-recording-action-circle {
+  background: #41403f;
+  color: #e9e8e6;
 }
-.sm-recording-action:hover:enabled {
-  background: oklch(0.95 0.006 230 / 0.07);
+
+.sm-recording-action--cancel:hover:enabled .sm-recording-action-circle {
+  background: #504f4e;
 }
-.sm-recording-action:active:enabled {
-  transform: scale(0.92);
+
+.sm-recording-action--confirm .sm-recording-action-circle {
+  background: #faf9f7;
+  color: #41403f;
 }
+
+.sm-recording-action--confirm:hover:enabled .sm-recording-action-circle {
+  background: #ffffff;
+}
+
+.sm-recording-action:active:enabled .sm-recording-action-circle {
+  transform: scale(0.94);
+}
+
 .sm-recording-action:disabled {
-  opacity: 0.28;
   cursor: default;
 }
-.sm-recording-action:focus-visible {
-  outline: 2px solid oklch(0.79 0.065 230);
-  outline-offset: -3px;
+
+.sm-recording-action:disabled .sm-recording-action-circle {
+  opacity: 0.28;
 }
+
+.sm-recording-action:focus-visible {
+  outline: none;
+}
+
+.sm-recording-action:focus-visible .sm-recording-action-circle {
+  outline: 1.5px solid #e9e8e6;
+  outline-offset: 2px;
+}
+
 .sm-recording-wave {
-  flex: 0 0 52px;
-  width: 52px;
-  height: 22px;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 28px;
   overflow: visible;
   pointer-events: none;
 }
+
 .sm-recording-notice {
   position: absolute;
-  bottom: 48px;
+  bottom: 54px;
   left: 50%;
   transform: translateX(-50%);
   max-width: 420px;
@@ -77,9 +140,10 @@
   line-height: 1.4;
   text-align: center;
   white-space: normal;
-  color: var(--ol-ink, oklch(0.3 0.01 235));
+  color: var(--ol-ink, #343434);
   pointer-events: none;
 }
+
 .sm-recording-sr {
   position: absolute;
   width: 1px;
@@ -88,21 +152,11 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
 @media (prefers-reduced-motion: reduce) {
   .sm-borderless-capsule,
-  .sm-recording-action {
+  .sm-recording-action,
+  .sm-recording-action-circle {
     transition: none;
   }
-}
-
-/* Compact visual shell, generous independent pointer targets. */
-.sm-recording-action {
-  position: absolute;
-  top: -7px;
-}
-.sm-recording-action:first-child {
-  left: -2px;
-}
-.sm-recording-action:nth-of-type(2) {
-  right: -2px;
 }

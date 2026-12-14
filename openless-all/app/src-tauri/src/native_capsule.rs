@@ -95,6 +95,12 @@ impl NativeCapsule {
         let health_app = app.clone();
         let on_health_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = health_app.emit("native-capsule:health-changed", ());
+            let app = health_app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(coordinator) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+                    coordinator.fallback_capsule_to_webview_if_native_failed();
+                }
+            });
         });
         let supervisor = CapsuleSupervisor::spawn(
             &handle,

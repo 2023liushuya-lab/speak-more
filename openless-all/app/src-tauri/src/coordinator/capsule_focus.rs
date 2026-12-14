@@ -320,6 +320,21 @@ fn emit_capsule_payload_locked(
         return event_epoch;
     };
 
+    present_webview_capsule_locked(inner, &capsule, &payload, prev_state);
+    // The main window also needs the capsule:state event: AudioCueListener uses it to trigger
+    // recording cues. On Linux the cue must still work while the capsule is hidden, so it is
+    // also sent to the main window. Always immediate, decoupled from capsule window show timing.
+    inner.host.emit_capsule_state_to_main(&payload);
+    event_epoch
+}
+
+fn present_webview_capsule_locked(
+    inner: &Arc<Inner>,
+    capsule: &crate::tauri_coordinator_host::TauriCapsuleWindow,
+    payload: &CapsulePayload,
+    prev_state: Option<CapsuleState>,
+) {
+    let state = payload.state;
     // visible / translation are part of "this frame's capsule:state event payload" — they must
     // be computed at the call site (i.e. when the audio thread triggers emit_capsule); reading
     // them inside the main-thread closure would see the next frame's state, mismatching the
@@ -377,13 +392,30 @@ fn emit_capsule_payload_locked(
     // 非入场帧（录音中的 level 更新、离场/终态）保持即时同步 emit，最低延迟；
     // 入场帧已在上面的主线程闭包里、window.show 之后 emit 过，这里跳过避免重复下发。
     if !defer_capsule_emit {
-        inner.host.emit_capsule_state_to_capsule(&payload);
+        inner.host.emit_capsule_state_to_capsule(payload);
     }
-    // The main window also needs the capsule:state event: AudioCueListener uses it to trigger
-    // recording cues. On Linux the cue must still work while the capsule is hidden, so it is
-    // also sent to the main window. Always immediate, decoupled from capsule window show timing.
-    inner.host.emit_capsule_state_to_main(&payload);
-    event_epoch
+}
+
+/// When the native capsule sidecar fails mid-session (e.g. spawn/handshake error
+/// during transcribing/polishing when audio frames have stopped), reap the
+/// broken helper and replay the active snapshot to the WebView fallback capsule.
+#[cfg(not(mobile))]
+pub(super) fn fallback_capsule_to_webview_if_native_failed(inner: &Arc<Inner>) {
+    let _event_guard = inner.capsule_event_lock.lock();
+    if !inner.host.should_fallback_to_webview_on_native_error() {
+        return;
+    }
+    inner.host.stop_native_capsule_only();
+    let Some(snapshot) = inner.host.capsule_snapshot() else {
+        return;
+    };
+    if matches!(snapshot.payload.state, CapsuleState::Idle) {
+        return;
+    }
+    let Some(capsule) = inner.host.capsule_window() else {
+        return;
+    };
+    present_webview_capsule_locked(inner, &capsule, &snapshot.payload, None);
 }
 
 /// Whether a selection-polish terminal timer is still eligible to collapse the capsule.
