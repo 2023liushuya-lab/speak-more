@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { VoiceOrbStage } from './VoiceOrbStage';
 import { Icon } from './Icon';
 import { useReducedMotion } from '../lib/motion';
@@ -6,6 +7,10 @@ import type { OS } from './WindowChrome';
 import type { CapsuleState, CapsuleStyle } from '../lib/types';
 import {
   CAPSULE_BAR_COUNT,
+  CAPSULE_COMPACT_WIDTH,
+  CAPSULE_EXPANDED_WIDTH,
+  CAPSULE_HEIGHT,
+  controlsReady,
   CAPSULE_BAR_REST_HEIGHT,
   CAPSULE_SAMPLE_INTERVAL_S,
   approachCapsule,
@@ -187,6 +192,7 @@ interface OpenLessPillProps {
 }
 
 export function OpenLessPill({
+  os,
   state,
   committing = false,
   level,
@@ -201,11 +207,51 @@ export function OpenLessPill({
   const processing = !committing && (state === 'transcribing' || state === 'polishing');
   const [submitted, setSubmitted] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const pill = useRef<HTMLDivElement>(null);
+  const nativePointer = os === 'mac' && isTauri() && !preview;
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
 
   const interactive = !preview && !leaving && !committing && (controls.cancel || controls.confirm);
   const expanded = capsuleExpanded(interactive, hovered, focused, preview);
+  const armed = useRef(false);
+  useEffect(() => {
+    if (!expanded) armed.current = false;
+  }, [expanded]);
+
+  // WKWebView receives no mouseenter while the transparent NSPanel ignores clicks.
+  // Sample the actual animated bounds, with at most one outstanding IPC request.
+  useEffect(() => {
+    if (!nativePointer || !interactive) return;
+    let disposed = false;
+    let frame = 0;
+    const poll = async () => {
+      const rect = pill.current?.getBoundingClientRect();
+      if (!rect || disposed) return;
+      const hit = await invoke<boolean>('capsule_pointer_hit', {
+        width: rect.width,
+        height: rect.height,
+        bottom: window.innerHeight - rect.bottom,
+      }).catch(() => false);
+      if (disposed) return;
+      setHovered(hit);
+      frame = requestAnimationFrame(poll);
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [interactive, nativePointer]);
+
+  const armControl = (event: React.PointerEvent<HTMLButtonElement>) => {
+    armed.current = controlsReady(expanded, Number(getComputedStyle(event.currentTarget).opacity));
+  };
+  const acceptClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const accepted = event.detail === 0 || (expanded && armed.current);
+    armed.current = false;
+    return accepted;
+  };
 
   useEffect(() => {
     if (state === 'recording') {
@@ -242,16 +288,21 @@ export function OpenLessPill({
 
   return (
     <div
+      ref={pill}
       className="sm-borderless-capsule"
       data-expanded={expanded}
       data-interactive={interactive}
       data-processing={processing || committing || state === 'done'}
       data-leaving={leaving}
-      style={{ opacity: leaving ? 0 : 1 }}
-      onMouseEnter={() => {
-        if (interactive) setHovered(true);
+      style={{
+        opacity: leaving ? 0 : 1,
+        width: expanded ? CAPSULE_EXPANDED_WIDTH : CAPSULE_COMPACT_WIDTH,
+        height: CAPSULE_HEIGHT,
       }}
-      onMouseLeave={() => setHovered(false)}
+      onMouseEnter={() => {
+        if (!nativePointer && interactive) setHovered(true);
+      }}
+      onMouseLeave={() => { if (!nativePointer) setHovered(false); }}
       onFocus={() => {
         if (interactive) setFocused(true);
       }}
@@ -268,9 +319,11 @@ export function OpenLessPill({
         aria-hidden={cancelHidden}
         data-hidden={cancelHidden}
         disabled={!controls.cancel || preview || cancelled}
+        onPointerDown={armControl}
+        onPointerCancel={() => { armed.current = false; }}
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => {
-          if (!expanded && e.detail !== 0) return;
+          if (!acceptClick(e)) return;
           setCancelled(true);
           onCancel?.();
         }}
@@ -298,9 +351,11 @@ export function OpenLessPill({
         aria-hidden={confirmHidden}
         data-hidden={confirmHidden}
         disabled={!controls.confirm || preview || submitted || cancelled}
+        onPointerDown={armControl}
+        onPointerCancel={() => { armed.current = false; }}
         onMouseDown={(e) => e.preventDefault()}
         onClick={(e) => {
-          if (!expanded && e.detail !== 0) return;
+          if (!acceptClick(e)) return;
           setSubmitted(true);
           onConfirm?.();
         }}

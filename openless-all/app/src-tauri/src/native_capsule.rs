@@ -153,6 +153,18 @@ impl NativeCapsule {
         let mut latest = self.latest.lock();
         self.stop_locked(&mut latest);
     }
+    /// Close every watch sender. Each supervise future holds its own action
+    /// callback until run_instance has shut down and waited for its child.
+    /// Do not let a replacement renderer draw until all those leases drop.
+    pub(crate) fn retire(&self) {
+        self.stop();
+        self.supervisors.lock().clear();
+    }
+
+    pub(crate) fn has_live_supervisors(&self) -> bool {
+        Arc::strong_count(&self.on_action) > 1
+    }
+
     pub(crate) fn dismiss_terminal(&self, source: &str) {
         let mut latest = self.latest.lock();
         if latest.frame.as_ref().is_some_and(|f| f.session_id == source
@@ -233,10 +245,6 @@ impl NativeCapsule {
         transcript: String,
         committing: bool,
     ) {
-        if committing || matches!(payload.state, CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing) {
-            crate::learning_toast::dismiss(&self.app);
-            crate::recovery_host::dismiss_for_voice(&self.app);
-        }
         let coordinator = self.app.state::<Arc<crate::coordinator::Coordinator>>();
         let preferences = coordinator.backend().get_preferences();
         if !preferences.show_capsule && !payload.selection_polish {

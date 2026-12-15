@@ -788,7 +788,7 @@ export { SUPPORTED_LANGUAGES } from './languageCatalog';
 export type CapsuleState =
   'idle' | 'recording' | 'transcribing' | 'polishing' | 'done' | 'cancelled' | 'error';
 
-/** Recording capsule style: 'siri' = flowing Siri light-effect version (default); 'classic' = Openless classic pill version. */
+/** Legacy wire styles remain readable. Speak More projects recording to classic. */
 export type CapsuleStyle = 'siri' | 'classic' | 'typeless';
 
 export interface CapsulePayload {

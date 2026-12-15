@@ -10,7 +10,7 @@ import {
   capsuleExpanded,
   processingProgress,
   pushCapsuleLevel,
-  settleSilver,
+  controlsReady,
 } from './borderlessCapsule';
 
 const assert = (value: unknown, message: string) => {
@@ -92,7 +92,9 @@ for (let i = 0; i < 18; i++) {
 }
 assert(mix > 0.9 && mix < 1, 'transition settles within 300ms');
 assert(approachCapsule(0, 1, 0.016, true) === 1, 'reduced motion switches immediately');
-assert(settleSilver(0, 1, 0.016, true) === 1, 'settleSilver alias matches approachCapsule');
+assert(!controlsReady(true, 0.949), 'ignore clicks during expansion');
+assert(controlsReady(true, 0.95), 'accept at native opacity threshold');
+assert(!controlsReady(false, 1), 'collapse disarms immediately');
 
 // Workflow stage progress milestones
 const milestones = ['transcribing', 'polishing', 'inserting', 'done'].map(processingProgress);

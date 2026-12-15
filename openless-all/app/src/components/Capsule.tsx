@@ -236,9 +236,7 @@ function ClassicCapsule({
   );
 }
 
-// Must stay in sync with the @keyframes capsule-out duration — otherwise the timer
-// unmounts before the animation ends and the user sees it cut off mid-flight. Both
-// The spectral renderer exits in 520ms; the default capsule contracts in 180ms.
+// Keep the pill mounted through its opacity transition.
 const EXIT_ANIM_MS_CLASSIC = DEFAULT_CAPSULE_EXIT_MS;
 
 // Average capsule warm→ready duration (ms), driving the predicted pace of the entry
@@ -383,6 +381,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
   // Insert-failure fallback card. Same pattern as the vocab card: own event channel,
   // not part of the session state machine.
   const [insertFallback, setInsertFallback] = useState<InsertFallbackCardPayload | null>(null);
+  const [recordingSession, setRecordingSession] = useState<string>();
   const hostMetrics = getCapsuleHostMetrics(os, translation, capsuleStyle);
   const badgeBottom = Math.round(metrics.height * 0.73);
 
@@ -418,6 +417,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
           // didn't show/render". Pair with backend [capsule] logs to locate the cause.
           console.info('[capsule] first capsule:state received in webview, state=', p.state);
         }
+        if (p.state === 'recording' && p.sessionId) setRecordingSession(p.sessionId);
         setState(p.state);
         setCommitting(p.committing === true);
         setLevel(p.level ?? 0);
@@ -746,6 +746,7 @@ export function Capsule({ os: forcedOs }: CapsuleProps = {}) {
       {!renderedSelectionPolish &&
         (isClassic ? (
           <ClassicCapsule
+            key={recordingSession}
             os={os}
             state={renderedState}
             committing={committing}

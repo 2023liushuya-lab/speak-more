@@ -72,8 +72,9 @@ export function approachCapsule(
   return reduced ? target : value + (target - value) * (1 - Math.exp(-dt / 0.12));
 }
 
-/** Alias kept for compatibility with existing callers/tests. */
-export const settleSilver = approachCapsule;
+export function controlsReady(expanded: boolean, opacity: number): boolean {
+  return expanded && opacity >= 0.95;
+}
 
 /** Workflow milestones, not a time estimate or provider completion percentage. */
 export function processingProgress(phase: string): number {

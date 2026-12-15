@@ -260,8 +260,14 @@ fn emit_capsule_payload_locked(
     payload: CapsulePayload,
     captured_revision: u64,
 ) -> u64 {
+    let mut payload = payload;
     let state = payload.state;
     let selection_polish = payload.selection_polish;
+    // Rejected frames must not invalidate a queued presentation or its timer.
+    if !inner.host.commit_capsule_payload(&mut payload, captured_revision) {
+        // A rejected terminal payload must not arm a timer for the current owner.
+        return inner.capsule_event_epoch.load(Ordering::SeqCst).wrapping_sub(1);
+    }
     // Advance the epoch on every payload. That way an old selection-polish terminal timer is
     // invalidated by any later selection / voice / QA state and cannot force the new visible
     // state back to Idle.
@@ -272,9 +278,6 @@ fn emit_capsule_payload_locked(
     inner
         .selection_polish_capsule_active
         .store(selection_polish, Ordering::SeqCst);
-    // Recorded before the app-handle check so headless tests can assert "hotkey pressed → which
-    // capsule appeared". `replace` also fetches the previous frame's state, used to detect an
-    // entrance frame (see defer_capsule_emit below).
     let prev_state = inner.last_capsule_state.lock().replace(state);
     // Esc-exclusive window: while the capsule shows an in-progress state
     // (recording/transcribing/polishing) and this is really a dictation session (phase not
@@ -295,127 +298,76 @@ fn emit_capsule_payload_locked(
         || selection_voice_active;
     let esc_exclusive = esc_exclusive_for_capsule(state, session_active);
     crate::hotkey::set_esc_exclusive(esc_exclusive);
-    // Keep the latest full feedback during a fallback card, even before the window handle is
-    // validated; a re-show must not regress to an old preparing state.
-    defer_capsule_payload_if_fallback_active(inner, &payload);
-    // Commit the replay frame before queueing any native window work. The
-    // snapshot lock therefore has one revision for payload and transcript even
-    // when run_on_main_thread is delayed.
-    if !inner
-        .host
-        .commit_capsule_payload(&payload, captured_revision)
-    {
-        log::debug!("[capsule] skipped stale payload commit at revision {captured_revision}");
-        return event_epoch;
-    }
     #[cfg(not(mobile))]
-    if inner
-        .host
-        .present_native_capsule(&payload, event_epoch, prev_state)
-    {
-        inner.host.emit_capsule_state_to_main(&payload);
-        return event_epoch;
-    }
-    let Some(capsule) = inner.host.capsule_window() else {
-        return event_epoch;
-    };
-
-    present_webview_capsule_locked(inner, &capsule, &payload, prev_state);
-    // The main window also needs the capsule:state event: AudioCueListener uses it to trigger
-    // recording cues. On Linux the cue must still work while the capsule is hidden, so it is
-    // also sent to the main window. Always immediate, decoupled from capsule window show timing.
+    inner.host.on_capsule_event(&payload, prev_state);
+    defer_capsule_payload_if_fallback_active(inner, &payload);
+    queue_capsule_render(inner, payload.clone(), event_epoch);
     inner.host.emit_capsule_state_to_main(&payload);
     event_epoch
 }
 
-fn present_webview_capsule_locked(
-    inner: &Arc<Inner>,
-    capsule: &crate::tauri_coordinator_host::TauriCapsuleWindow,
-    payload: &CapsulePayload,
-    prev_state: Option<CapsuleState>,
-) {
-    let state = payload.state;
-    // visible / translation are part of "this frame's capsule:state event payload" — they must
-    // be computed at the call site (i.e. when the audio thread triggers emit_capsule); reading
-    // them inside the main-thread closure would see the next frame's state, mismatching the
-    // payload actually delivered to JS.
-    let visible = !matches!(state, CapsuleState::Idle);
-    // 入场帧：胶囊从不可见第一次变可见。按平时的「同步 emit + 异步 show」，前端会在窗口
-    // 还隐藏时就起播 capsule-in，等窗口真 show 出来动画早已播完 → 用户看到胶囊「凭空出
-    // 现」而非「滑入」。修法：入场帧把发给 capsule 窗口的事件推迟到主线程闭包里、
-    // window.show 之后再 emit，保证前端起播入场动画时窗口已可见、动画完整可见。
-    let was_visible = matches!(prev_state, Some(s) if !matches!(s, CapsuleState::Idle));
-    let defer_capsule_emit = visible && !was_visible;
-
-    // emit_capsule is called from the cpal process_callback (audio callback thread) at ~30 Hz —
-    // calling NSWindow / HWND APIs on that thread hits the macOS dispatch_assert_queue_fail
-    // SIGTRAP or a Win32 SendMessage deadlock. Marshal window.show/hide + position updates to
-    // the main thread; app.emit_to uses Tauri's internal event bus, which is thread-safe, so it
-    // stays synchronous. See audit 3.2.2.
-    //
-    // show_capsule (user preference) is read on the main thread: users can change settings
-    // mid-recording, and the window between queueing the closure and running it is one or two
-    // frames (~16-33ms); the latest value avoids stale-pref flicker. pr_agent concern — see
-    // audit follow-up.
-    let host_for_main = inner.host.clone();
-    let backend_for_main = Arc::clone(&inner.backend);
-    // An entrance frame must re-send the state to the frontend after window.show, inside the
-    // closure, so it needs its own payload clone moved in; non-entrance frames use the
-    // immediate synchronous emit outside the closure (below), so this is None.
-    let payload_for_deferred_emit = if defer_capsule_emit {
-        Some(payload.clone())
-    } else {
-        None
-    };
-    let payload_for_window = payload.clone();
+fn queue_capsule_render(inner: &Arc<Inner>, payload: CapsulePayload, epoch: u64) {
+    let Some(capsule) = inner.host.capsule_window() else { return };
+    let inner = Arc::clone(inner);
     let _ = capsule.run_on_main_thread(move |capsule| {
-        if !capsule.is_available_for(state) {
-            return;
-        }
-        let preferences = backend_for_main.get_preferences();
-        let show_capsule = payload_for_window.selection_polish || preferences.show_capsule;
-        capsule.apply_capsule_payload(
-            &payload_for_window,
-            show_capsule,
-            preferences.capsule_style,
-            payload_for_deferred_emit.is_some(),
-        );
-        // Entrance frame: the window has just shown (or the user disabled capsule display and we
-        // took the hide branch); only now send the state to the capsule frontend — the
-        // capsule-in animation starts while the window is visible and plays from the beginning.
-        if let Some(mut payload) = payload_for_deferred_emit {
-            payload.capsule_style = preferences.capsule_style;
-            host_for_main.emit_capsule_state_to_capsule(&payload);
-        }
+        render_current_capsule(&inner, &capsule, payload, epoch);
     });
-
-    // 非入场帧（录音中的 level 更新、离场/终态）保持即时同步 emit，最低延迟；
-    // 入场帧已在上面的主线程闭包里、window.show 之后 emit 过，这里跳过避免重复下发。
-    if !defer_capsule_emit {
-        inner.host.emit_capsule_state_to_capsule(payload);
-    }
 }
 
-/// When the native capsule sidecar fails mid-session (e.g. spawn/handshake error
-/// during transcribing/polishing when audio frames have stopped), reap the
-/// broken helper and replay the active snapshot to the WebView fallback capsule.
+pub(super) fn can_render_capsule(current: u64, queued: u64, card_visible: bool, owns_window: bool) -> bool {
+    current == queued && !card_visible && owns_window
+}
+
+pub(super) fn render_current_capsule(
+    inner: &Arc<Inner>,
+    capsule: &crate::tauri_coordinator_host::TauriCapsuleWindow,
+    mut payload: CapsulePayload,
+    epoch: u64,
+) {
+    // Select the owner only after the main-thread hop. No queued WebView
+    // operation can execute independently of its corresponding native frame.
+    if !can_render_capsule(
+        inner.capsule_event_epoch.load(Ordering::SeqCst),
+        epoch,
+        inner.vocab_card_visible.load(Ordering::SeqCst),
+        capsule.recording_owns_window(),
+    ) {
+        return;
+    }
+    #[cfg(not(mobile))]
+    if capsule.card_mode() {
+        inner.host.clear_insert_fallback();
+        if capsule.hide().is_err() || capsule.restore_capsule_hit_test_mode().is_err() {
+            return;
+        }
+    }
+    #[cfg(not(mobile))]
+    if inner.host.present_native_capsule(capsule, &payload, epoch) {
+        return;
+    }
+    let preferences = inner.backend.get_preferences();
+    let show = payload.selection_polish || preferences.show_capsule;
+    if !capsule.ensure_recording_window(payload.state, show) {
+        return;
+    }
+    if inner.capsule_event_epoch.load(Ordering::SeqCst) != epoch {
+        return;
+    }
+    payload.capsule_style = preferences.capsule_style;
+    capsule.apply_capsule_payload(&payload, show, payload.capsule_style, true);
+    inner.host.emit_capsule_state_to_capsule(&payload);
+}
+
+/// A failed handshake can arrive after the last microphone frame.
 #[cfg(not(mobile))]
 pub(super) fn fallback_capsule_to_webview_if_native_failed(inner: &Arc<Inner>) {
     let _event_guard = inner.capsule_event_lock.lock();
     if !inner.host.should_fallback_to_webview_on_native_error() {
         return;
     }
-    inner.host.stop_native_capsule_only();
-    let Some(snapshot) = inner.host.capsule_snapshot() else {
-        return;
-    };
-    if matches!(snapshot.payload.state, CapsuleState::Idle) {
-        return;
+    if let Some(snapshot) = inner.host.capsule_snapshot() {
+        queue_capsule_render(inner, snapshot.payload, inner.capsule_event_epoch.load(Ordering::SeqCst));
     }
-    let Some(capsule) = inner.host.capsule_window() else {
-        return;
-    };
-    present_webview_capsule_locked(inner, &capsule, &snapshot.payload, None);
 }
 
 /// Whether a selection-polish terminal timer is still eligible to collapse the capsule.
@@ -471,6 +423,14 @@ pub(super) fn hide_selection_polish_capsule_if_current(inner: &Arc<Inner>, expec
 #[cfg(test)]
 mod epoch_tests {
     use super::*;
+
+    #[test]
+    fn delayed_replay_requires_current_epoch_and_recording_ownership() {
+        assert!(can_render_capsule(7, 7, false, true));
+        assert!(!can_render_capsule(8, 7, false, true));
+        assert!(!can_render_capsule(7, 7, true, true));
+        assert!(!can_render_capsule(7, 7, false, false));
+    }
 
     #[test]
     fn queued_qa_terminal_and_timer_cannot_hide_direct_native_feedback() {

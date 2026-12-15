@@ -1,5 +1,5 @@
-//! Desktop window policy is fixed at launch. Preference changes take effect
-//! after restart, so an in-flight session never changes renderer ownership.
+//! Launch policy controls resident windows. A disposable panel may still be
+//! created for cards or recording if the preferred helper is unavailable.
 #[cfg(target_os = "macos")]
 #[path = "macos_card_panel.rs"]
 mod macos_card_panel;
@@ -205,8 +205,7 @@ pub(crate) fn main_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Error/correction cards keep their existing UI, but their WebView is created
-/// only while a card is on screen. No recording capsule/rail WebView is needed.
+/// Create the shared nonactivating panel on demand for cards and recording fallback.
 #[cfg(not(mobile))]
 pub(crate) fn ensure_card_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -234,11 +233,12 @@ pub(crate) fn ensure_card_window<R: tauri::Runtime>(
         let _ = window.destroy();
         return Err(error);
     }
-    window.set_ignore_cursor_events(false)?;
+    // Cards explicitly opt in after taking ownership. Recording starts transparent.
+    window.set_ignore_cursor_events(true)?;
     Ok(())
 }
 
-/// Release disposable card content after every dismissal. Shared with the
+/// Release disposable card or recording content after every dismissal. Shared with the
 /// macOS lifecycle fixture so it exercises the production hide/destroy path.
 #[cfg(not(mobile))]
 pub(crate) fn hide_capsule_window<R: tauri::Runtime>(
