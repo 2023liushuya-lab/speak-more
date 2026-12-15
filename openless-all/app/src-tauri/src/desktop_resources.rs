@@ -1,5 +1,5 @@
-//! Desktop window policy is fixed at launch. Preference changes take effect
-//! after restart, so an in-flight session never changes renderer ownership.
+//! Launch policy controls resident windows. A disposable panel may still be
+//! created for cards or recording if the preferred helper is unavailable.
 #[cfg(target_os = "macos")]
 #[path = "macos_card_panel.rs"]
 mod macos_card_panel;
@@ -8,6 +8,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static LOW_MEMORY_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(crate) fn active() -> bool {
     LOW_MEMORY_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Whether this launch should prefer the native egui capsule helper over the
+/// WebView capsule window.
+///
+/// On macOS, Speak More defaults to the native capsule regardless of
+/// `low_memory_background_enabled` so default/new installs never fall back to
+/// the WebView pill unless the native helper is missing or unhealthy. Other
+/// desktop targets remain tied to low-memory background mode.
+pub(crate) fn prefers_native_capsule_for(is_macos: bool, low_memory_active: bool) -> bool {
+    is_macos || low_memory_active
+}
+
+pub(crate) fn prefers_native_capsule() -> bool {
+    prefers_native_capsule_for(cfg!(target_os = "macos"), active())
 }
 
 #[cfg(not(mobile))]
@@ -190,8 +205,7 @@ pub(crate) fn main_destroyed<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Error/correction cards keep their existing UI, but their WebView is created
-/// only while a card is on screen. No recording capsule/rail WebView is needed.
+/// Create the shared nonactivating panel on demand for cards and recording fallback.
 #[cfg(not(mobile))]
 pub(crate) fn ensure_card_window<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -219,11 +233,12 @@ pub(crate) fn ensure_card_window<R: tauri::Runtime>(
         let _ = window.destroy();
         return Err(error);
     }
-    window.set_ignore_cursor_events(false)?;
+    // Cards explicitly opt in after taking ownership. Recording starts transparent.
+    window.set_ignore_cursor_events(true)?;
     Ok(())
 }
 
-/// Release disposable card content after every dismissal. Shared with the
+/// Release disposable card or recording content after every dismissal. Shared with the
 /// macOS lifecycle fixture so it exercises the production hide/destroy path.
 #[cfg(not(mobile))]
 pub(crate) fn hide_capsule_window<R: tauri::Runtime>(
@@ -239,4 +254,21 @@ pub(crate) fn hide_capsule_window<R: tauri::Runtime>(
 #[tauri::command]
 pub(crate) fn desktop_low_memory_active() -> bool {
     active()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prefers_native_capsule_for;
+
+    #[test]
+    fn macos_prefers_native_capsule_even_when_low_memory_mode_is_off() {
+        assert!(prefers_native_capsule_for(true, false));
+        assert!(prefers_native_capsule_for(true, true));
+    }
+
+    #[test]
+    fn non_macos_keeps_native_capsule_tied_to_low_memory_mode() {
+        assert!(!prefers_native_capsule_for(false, false));
+        assert!(prefers_native_capsule_for(false, true));
+    }
 }

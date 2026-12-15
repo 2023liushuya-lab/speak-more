@@ -220,6 +220,8 @@ macro_rules! app_invoke_handler_desktop {
             native_capsule::native_capsule_set_locale,
             get_capsule_auxiliary_snapshot,
             native_capsule_status,
+            #[cfg(target_os = "macos")]
+            tauri_coordinator_host::capsule_pointer_hit,
             commands::get_capsule_snapshot,
             commands::get_dictation_translation_target,
             commands::select_dictation_translation_target,
@@ -643,14 +645,9 @@ fn run_desktop() {
                         Err(e) => log::warn!("[capsule] to_panel failed: {e:?}"),
                     }
                 }
-                // 纯光效舞台没有任何可点元素（✕/✓ 按钮已移除），而窗口放大到 460×180
-                // 盖住屏幕底部中央 —— 必须鼠标穿透，否则会挡住底下应用的点击。
-                let cursor_passthrough_ready = true;
-
-                if cursor_passthrough_ready {
-                    if let Err(e) = capsule.set_ignore_cursor_events(true) {
-                        log::warn!("[capsule] set_ignore_cursor_events failed: {e}");
-                    }
+                // Only the painted recording pill can opt into mouse events.
+                if let Err(e) = capsule.set_ignore_cursor_events(true) {
+                    log::warn!("[capsule] set_ignore_cursor_events failed: {e}");
                 }
                 if let Err(e) = position_capsule_bottom_center(&capsule, false) {
                     log::warn!("[capsule] position failed: {e}");
@@ -4092,8 +4089,9 @@ fn get_capsule_auxiliary_snapshot(
 }
 
 /// Runtime health of the disposable native capsule, for the settings page:
-/// `active` mirrors the launch-time low-memory switch, `available` is false
-/// when the sidecar helper is missing or failed to initialize.
+/// `active` is true when the launch prefers the native capsule (default on
+/// macOS, or whenever low-memory background mode is enabled), and `available`
+/// is false when the sidecar helper is missing or failed to initialize.
 #[cfg(not(mobile))]
 #[tauri::command]
 fn native_capsule_status(
@@ -4101,7 +4099,7 @@ fn native_capsule_status(
 ) -> serde_json::Value {
     let (available, error) = coord.tauri_host().native_capsule_status();
     serde_json::json!({
-        "active": crate::desktop_resources::active(),
+        "active": crate::desktop_resources::prefers_native_capsule(),
         "available": available,
         "error": error,
     })

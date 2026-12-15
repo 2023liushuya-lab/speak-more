@@ -56,6 +56,7 @@ pub(crate) fn project_preferences(preferences: &mut openless_core::shared_types:
     preferences.streaming_insert = false;
     preferences.capsule_transcript_enabled = false;
     preferences.show_capsule = true;
+    preferences.capsule_style = openless_core::shared_types::CapsuleStyle::Classic;
     preferences.multimodal_pipeline_enabled = false;
     preferences.pipeline_mode = PipelineMode::Traditional;
 }
@@ -84,6 +85,18 @@ pub(crate) fn project_hotkey_target(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn legacy_siri_projects_to_interactive_classic() {
+        use openless_core::shared_types::{CapsuleStyle, UserPreferences};
+        let mut saved = UserPreferences::default();
+        saved.capsule_style = CapsuleStyle::Siri;
+        let mut runtime = saved.clone();
+        super::project_preferences(&mut runtime);
+        assert!(runtime.show_capsule);
+        assert_eq!(runtime.capsule_style, CapsuleStyle::Classic);
+        assert_eq!(saved.capsule_style, CapsuleStyle::Siri);
+    }
+
     #[test]
     fn retired_hidden_recording_preferences_cannot_bypass_product_privacy() {
         let mut prefs = openless_core::shared_types::UserPreferences::default();

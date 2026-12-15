@@ -29,6 +29,52 @@ static CAPSULE_WINDOW_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
 const HIT_TEST_MODE_CAPSULE: u8 = 0;
 const HIT_TEST_MODE_CARD: u8 = 1;
 
+#[cfg(any(test, target_os = "macos"))]
+fn pill_hit(dx: f64, y: f64, width: f64, height: f64) -> bool {
+    // Distance from the horizontal spine, excluding transparent rounded corners.
+    let radius = height / 2.0;
+    let edge = (dx.abs() - (width - height) / 2.0).max(0.0);
+    (103.0..=165.0).contains(&width) && (45.0..=47.0).contains(&height)
+        && edge.hypot(y - radius) <= radius
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub(crate) fn capsule_pointer_hit(
+    window: tauri::WebviewWindow,
+    coord: tauri::State<'_, Arc<crate::coordinator::Coordinator>>,
+    width: f64,
+    height: f64,
+    bottom: f64,
+) -> bool {
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_foundation::{NSPoint, NSRect};
+    let host = coord.tauri_host();
+    let state = &host.capsule;
+    if !(window.label() == "capsule"
+        || window.label().starts_with(crate::capsule_mirrors::CAPSULE_MIRROR_PREFIX))
+        || state.hit_test_mode.load(Ordering::SeqCst) != HIT_TEST_MODE_CAPSULE
+        || !state.capsule_visible.load(Ordering::SeqCst)
+        || !state.pointer_enabled.load(Ordering::SeqCst)
+    {
+        return false;
+    }
+    let Ok(raw) = window.ns_window() else { return false };
+    // Synchronous WKWebView IPC runs on the main thread. AppKit returns local
+    // points even when ignoresMouseEvents is set, including on Retina displays.
+    unsafe {
+        let panel = raw as *mut AnyObject;
+        let point: NSPoint = msg_send![panel, mouseLocationOutsideOfEventStream];
+        let frame: NSRect = msg_send![panel, frame];
+        let hit = pill_hit(point.x - frame.size.width / 2.0, point.y - bottom, width, height);
+        let ignores: bool = msg_send![panel, ignoresMouseEvents];
+        if ignores == hit {
+            let _: () = msg_send![panel, setIgnoresMouseEvents: !hit];
+        }
+        hit
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CapsuleTranscriptRailPosition {
     width: f64,
@@ -848,10 +894,13 @@ fn capsule_menu_geometry(y: i32, height: u32, work_top: i32, scale: f64) -> (i32
 }
 
 struct CapsuleWindowState {
+    route: Mutex<RecordingRoute>,
     layout: Mutex<Option<CapsuleLayoutState>>,
     capsule_visible: AtomicBool,
     qa_voice_active: AtomicBool,
     translation_menu: Mutex<Option<CapsuleMenuFrame>>,
+    #[cfg(target_os = "macos")]
+    pointer_enabled: AtomicBool,
     cursor_passthrough: AtomicBool,
     hit_test_mode: AtomicU8,
     transcript_visible: AtomicBool,
@@ -875,14 +924,17 @@ struct CapsuleWindowState {
 impl Default for CapsuleWindowState {
     fn default() -> Self {
         Self {
+            route: Mutex::default(),
             layout: Mutex::new(None),
             capsule_visible: AtomicBool::new(false),
             qa_voice_active: AtomicBool::new(false),
             translation_menu: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            pointer_enabled: AtomicBool::new(false),
             cursor_passthrough: AtomicBool::new(true),
             hit_test_mode: AtomicU8::new(HIT_TEST_MODE_CAPSULE),
             transcript_visible: AtomicBool::new(false),
-            style: AtomicU8::new(0),
+            style: AtomicU8::new(1),
             display_mode: AtomicU8::new(0),
             foreground_monitor: Mutex::new(None),
             foreground_session_id: Mutex::new(None),
@@ -1160,6 +1212,31 @@ impl TauriCapsuleWindow {
         )
     }
 
+    pub(crate) fn card_mode(&self) -> bool {
+        self.state.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD
+    }
+
+    pub(crate) fn recording_owns_window(&self) -> bool {
+        !self.state.qa_voice_active.load(Ordering::SeqCst)
+            && !self.state.fallback_card_visible.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn ensure_recording_window(&self, state: CapsuleState, show: bool) -> bool {
+        #[cfg(not(mobile))]
+        if crate::desktop_resources::active() && self.window().is_none() {
+            if capsule_window_action(false, show, state, false) != CapsuleWindowAction::ShowCapsule {
+                return false;
+            }
+            if let Err(error) = crate::desktop_resources::ensure_card_window(&self.app) {
+                log::warn!("[capsule] temporary panel creation failed: {error}");
+                return false;
+            }
+            self.state.cursor_passthrough.store(true, Ordering::SeqCst);
+            self.invalidate_layout();
+        }
+        self.is_available_for(state)
+    }
+
     pub(crate) fn is_available_for(&self, state: CapsuleState) -> bool {
         let available = self.window().is_some();
         if !available && !CAPSULE_WINDOW_MISSING_LOGGED.swap(true, Ordering::SeqCst) {
@@ -1302,10 +1379,10 @@ impl TauriCapsuleWindow {
 
     #[cfg(not(mobile))]
     pub(crate) fn set_card_hit_test_mode(&self) -> tauri::Result<()> {
-        if crate::desktop_resources::active() {
+        if crate::desktop_resources::prefers_native_capsule() {
             if let Some(coordinator) = self.app.try_state::<Arc<crate::coordinator::Coordinator>>()
             {
-                coordinator.tauri_host().stop_native_capsule();
+                coordinator.tauri_host().stop_native_capsule_only();
             }
         }
         crate::desktop_resources::ensure_card_window(&self.app)?;
@@ -1417,7 +1494,7 @@ impl TauriCapsuleWindow {
         }
 
         let app = self.app.clone();
-        let targets = if visible {
+        let targets = if visible && !crate::desktop_resources::active() {
             mirror_targets(mode, &monitors, primary_rect)
         } else {
             Vec::new()
@@ -1555,6 +1632,10 @@ impl TauriCapsuleWindow {
     pub(crate) fn hide(&self) -> tauri::Result<()> {
         let _ = self.restore_translation_menu(None);
         self.state.capsule_visible.store(false, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        if self.state.pointer_enabled.swap(false, Ordering::SeqCst) {
+            self.set_cursor_passthrough(true)?;
+        }
         self.stop_layout_watch();
         self.hide_transcript_overlay();
         if let Some(window) = self.window() {
@@ -1889,6 +1970,19 @@ impl TauriCapsuleWindow {
                     payload.state,
                     CapsuleState::Recording | CapsuleState::Transcribing | CapsuleState::Polishing
                 );
+            #[cfg(target_os = "macos")]
+            {
+                let enabled = interactive && !self.state.snapshot.lock().committing_for(payload);
+                if self.state.pointer_enabled.swap(enabled, Ordering::SeqCst) && !enabled {
+                    if let Some(window) = self.window() {
+                        let _ = window.set_ignore_cursor_events(true);
+                    }
+                    self.invalidate_layout();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            let want_passthrough = true; // only capsule_pointer_hit opts individual panels in
+            #[cfg(not(target_os = "macos"))]
             let want_passthrough = !interactive;
             if self.state.cursor_passthrough.load(Ordering::SeqCst) != want_passthrough {
                 if let Err(error) = self.set_cursor_passthrough(want_passthrough) {
@@ -2018,6 +2112,58 @@ impl TauriCapsuleWindow {
     }
 }
 
+#[cfg(not(mobile))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeCapsuleRoute {
+    UseNative,
+    FallbackToWebView,
+}
+
+#[cfg(not(mobile))]
+pub(crate) fn native_capsule_route(
+    prefers_native: bool,
+    native_ready: bool,
+    native_has_error: bool,
+) -> NativeCapsuleRoute {
+    if !prefers_native {
+        return NativeCapsuleRoute::FallbackToWebView;
+    }
+    if native_ready && !native_has_error {
+        return NativeCapsuleRoute::UseNative;
+    }
+    NativeCapsuleRoute::FallbackToWebView
+}
+
+#[derive(Default)]
+struct RecordingRoute {
+    session: Option<String>,
+    recording: bool,
+    retry_pending: bool,
+    draining: bool,
+}
+
+impl RecordingRoute {
+    fn observe(&mut self, state: CapsuleState, session: Option<&str>) -> bool {
+        let recording = state == CapsuleState::Recording;
+        let start = recording && match session {
+            Some(id) => self.session.as_deref() != Some(id),
+            None => !self.recording,
+        };
+        self.recording = recording;
+        if start {
+            self.session = session.map(str::to_owned);
+            self.retry_pending = true;
+        } else if state == CapsuleState::Idle {
+            self.retry_pending = false;
+        }
+        start
+    }
+
+    fn take_retry(&mut self, session: Option<&str>) -> bool {
+        !self.draining && self.session.as_deref() == session && std::mem::take(&mut self.retry_pending)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TauriCoordinatorHost {
     app: crate::core_adapters::AppHandleSlot,
@@ -2050,14 +2196,14 @@ impl TauriCoordinatorHost {
 
     pub(crate) fn bind(&self, app: AppHandle) {
         #[cfg(not(mobile))]
-        if crate::desktop_resources::active() {
+        if crate::desktop_resources::prefers_native_capsule() {
             match crate::native_capsule::NativeCapsule::new(app.clone()) {
                 Ok(native) => {
                     *self.native.lock() = Some(Arc::new(native));
                     *self.native_capsule_error.lock() = None;
                 }
                 Err(error) => {
-                    log::error!("[native-capsule] {error}; dictation remains available");
+                    log::warn!("[native-capsule] {error}; using WebView fallback");
                     *self.native_capsule_error.lock() = Some(error.to_string());
                 }
             }
@@ -2077,47 +2223,116 @@ impl TauriCoordinatorHost {
     }
 
     #[cfg(not(mobile))]
+    pub(crate) fn should_fallback_to_webview_on_native_error(&self) -> bool {
+        crate::desktop_resources::prefers_native_capsule()
+            && !self.capsule.route.lock().draining
+            && !self.native_capsule_status().0
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn on_capsule_event(&self, payload: &CapsulePayload, previous: Option<CapsuleState>) {
+        let start = self.capsule.route.lock().observe(payload.state, payload.session_id.as_deref());
+        if start {
+            if let Some(app) = self.app() {
+                crate::learning_toast::dismiss(&app);
+                crate::recovery_host::dismiss_for_voice(&app);
+            }
+        }
+        if crate::desktop_resources::active() {
+            if let Some(app) = self.app() {
+                let preferences = app
+                    .state::<Arc<crate::coordinator::Coordinator>>()
+                    .backend()
+                    .get_preferences();
+                if payload.state == CapsuleState::Recording
+                    && previous != Some(CapsuleState::Recording)
+                {
+                    if preferences.audio_cue_on_record
+                        && !preferences.mute_during_recording
+                        && !payload.selection_polish
+                    {
+                        crate::native_audio_cue::play_start();
+                    }
+                } else if payload.state != CapsuleState::Recording
+                    && previous == Some(CapsuleState::Recording)
+                {
+                    crate::native_audio_cue::stop();
+                }
+            }
+        }
+    }
+
+    // All renderer handoffs execute on the main thread. An unhealthy helper
+    // is detached once; while it drains we retain only the latest snapshot.
+    #[cfg(not(mobile))]
     pub(crate) fn present_native_capsule(
         &self,
+        capsule: &TauriCapsuleWindow,
         payload: &CapsulePayload,
         epoch: u64,
-        previous: Option<CapsuleState>,
     ) -> bool {
-        if !crate::desktop_resources::active() {
+        if !crate::desktop_resources::prefers_native_capsule() {
             return false;
         }
-        if let Some(app) = self.app() {
-            let preferences = app
-                .state::<Arc<crate::coordinator::Coordinator>>()
-                .backend()
-                .get_preferences();
-            if payload.state == CapsuleState::Recording && previous != Some(CapsuleState::Recording)
-            {
-                if preferences.audio_cue_on_record
-                    && !preferences.mute_during_recording
-                    && !payload.selection_polish
-                {
-                    crate::native_audio_cue::play_start();
+        if self.capsule.route.lock().draining {
+            return true;
+        }
+        let retry = self.capsule.route.lock().take_retry(payload.session_id.as_deref());
+        let native = self.native.lock().clone();
+        let error = native.as_ref().and_then(|n| n.last_error());
+        let route = native_capsule_route(
+            crate::desktop_resources::prefers_native_capsule(),
+            native.is_some(),
+            error.is_some(),
+        );
+        if let (Some(broken), Some(error)) = (&native, error) {
+            let broken = Arc::clone(broken);
+            self.native.lock().take();
+            *self.native_capsule_error.lock() = Some(error);
+            self.capsule.route.lock().draining = true;
+            broken.retire();
+            let host = self.clone();
+            tauri::async_runtime::spawn(async move {
+                while broken.has_live_supervisors() {
+                    tokio::time::sleep(std::time::Duration::from_millis(8)).await;
                 }
-            } else if payload.state != CapsuleState::Recording
-                && previous == Some(CapsuleState::Recording)
-            {
-                crate::native_audio_cue::stop();
+                host.capsule.route.lock().draining = false;
+                if let Some(app) = host.app() {
+                    if let Some(coord) = app.try_state::<Arc<crate::coordinator::Coordinator>>() {
+                        coord.fallback_capsule_to_webview_if_native_failed();
+                    }
+                }
+            });
+            return true;
+        }
+        if route == NativeCapsuleRoute::FallbackToWebView && retry {
+            match crate::native_capsule::NativeCapsule::new(capsule.app.clone()) {
+                Ok(helper) => {
+                    *self.native.lock() = Some(Arc::new(helper));
+                    *self.native_capsule_error.lock() = None;
+                }
+                Err(error) => *self.native_capsule_error.lock() = Some(error),
             }
         }
-        if let Some(native) = self.native.lock().as_ref() {
-            if self.capsule.fallback_card_visible.load(Ordering::SeqCst)
-                || self.capsule.hit_test_mode.load(Ordering::SeqCst) == HIT_TEST_MODE_CARD
-            {
-                native.stop();
-            } else {
-                let (text, committing) = {
-                    let snapshot = self.capsule.snapshot.lock();
-                    (snapshot.text.clone(), snapshot.committing_for(payload))
-                };
-                native.present(payload, epoch, text, committing);
+        let native = self.native.lock().clone();
+        let Some(native) = native else { return false };
+        if self.capsule.capsule_visible.load(Ordering::SeqCst)
+            || (crate::desktop_resources::active() && capsule.window().is_some())
+        {
+            if let Err(error) = capsule.hide() {
+                log::warn!("[capsule] cannot relinquish WebView: {error}");
+                self.capsule.capsule_visible.store(true, Ordering::SeqCst);
+                return false;
             }
+            let mut idle = payload.clone();
+            idle.state = CapsuleState::Idle;
+            self.emit_capsule_state_to_capsule(&idle);
         }
+        let (text, committing) = {
+            let snapshot = self.capsule.snapshot.lock();
+            (snapshot.text.clone(), snapshot.committing_for(payload))
+        };
+        native.present(payload, epoch, text, committing);
         true
     }
 
@@ -2136,11 +2351,18 @@ impl TauriCoordinatorHost {
     }
 
     #[cfg(not(mobile))]
-    pub(crate) fn stop_native_capsule(&self) {
+    pub(crate) fn stop_native_capsule_only(&self) {
         if let Some(native) = self.native.lock().as_ref() {
             native.stop();
         }
-        crate::native_audio_cue::stop();
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn stop_native_capsule(&self) {
+        self.stop_native_capsule_only();
+        if crate::desktop_resources::active() {
+            crate::native_audio_cue::stop();
+        }
     }
 
     fn app(&self) -> Option<AppHandle> {
@@ -2162,8 +2384,14 @@ impl TauriCoordinatorHost {
     pub(crate) fn set_qa_voice_active(&self, active: bool) {
         if self.capsule.qa_voice_active.swap(active, Ordering::SeqCst) == active { return; }
         if active {
+            #[cfg(not(mobile))]
+            self.stop_native_capsule_only();
             if let Some(capsule) = self.capsule_window() {
-                let _ = capsule.run_on_main_thread(|capsule| { let _ = capsule.hide(); });
+                let _ = capsule.run_on_main_thread(|capsule| {
+                    if capsule.state.qa_voice_active.load(Ordering::SeqCst) {
+                        let _ = capsule.hide();
+                    }
+                });
             }
         }
     }
@@ -2203,20 +2431,23 @@ impl TauriCoordinatorHost {
 
     pub(crate) fn commit_capsule_payload(
         &self,
-        payload: &CapsulePayload,
+        payload: &mut CapsulePayload,
         captured_revision: u64,
     ) -> bool {
-        self.capsule
-            .snapshot
-            .lock()
-            .commit_capsule_payload(payload, captured_revision)
+        let mut snapshot = self.capsule.snapshot.lock();
+        if !snapshot.commit_capsule_payload(payload, captured_revision) {
+            return false;
+        }
+        // The snapshot can supply the session ID omitted by a level update.
+        payload.session_id.clone_from(&snapshot.session_id);
+        true
     }
 
     /// Update replay state without waiting for the native window callback.
     pub(crate) fn record_backend_event(&self, event: &BackendEvent) {
         self.capsule.snapshot.lock().record_backend_event(event);
         #[cfg(not(mobile))]
-        if crate::desktop_resources::active()
+        if crate::desktop_resources::prefers_native_capsule()
             && matches!(
                 event.kind,
                 openless_core::BackendEventKind::TranscriptDelta(_)
@@ -2228,7 +2459,9 @@ impl TauriCoordinatorHost {
                 (snapshot.session_id.clone(), snapshot.text.clone())
             };
             if let (Some(session_id), Some(native)) = (session_id, self.native.lock().as_ref()) {
-                native.update_transcript(&session_id, text);
+                if native.last_error().is_none() {
+                    native.update_transcript(&session_id, text);
+                }
             }
         }
     }
@@ -2528,7 +2761,7 @@ mod tests {
             } else {
                 assert_eq!(*state.mirror_fingerprint.lock(), Some(123));
             }
-            assert_eq!(state.cached_style(), CapsuleStyle::Siri);
+            assert_eq!(state.cached_style(), CapsuleStyle::Classic);
         }
     }
 
@@ -2562,9 +2795,42 @@ mod tests {
     }
 
     #[test]
+    fn recording_start_preempts_once_and_only_a_new_session_retries() {
+        let mut route = RecordingRoute::default();
+        assert!(route.observe(CapsuleState::Recording, Some("first")));
+        assert!(!route.take_retry(Some("second")));
+        assert!(route.take_retry(Some("first")));
+        assert!(!route.observe(CapsuleState::Recording, Some("first")));
+        assert!(!route.take_retry(Some("first")));
+        route.observe(CapsuleState::Transcribing, Some("first"));
+        assert!(!route.observe(CapsuleState::Recording, Some("first")));
+        assert!(!route.take_retry(Some("first")));
+        route.draining = true;
+        assert!(route.observe(CapsuleState::Recording, Some("second")));
+        assert!(!route.take_retry(Some("second")));
+        route.draining = false;
+        assert!(!route.take_retry(Some("first")));
+        assert!(route.take_retry(Some("second")));
+        assert!(!route.take_retry(Some("second")));
+    }
+
+    #[test]
+    fn pointer_tracks_animated_pill_and_releases_transparent_corners() {
+        assert!(!pill_hit(70., 23., 104., 46.));
+        assert!(pill_hit(51., 23., 104., 46.));
+        assert!(!pill_hit(70., 23., 132., 46.));
+        assert!(pill_hit(70., 23., 164., 46.));
+        assert!(!pill_hit(81., 1., 164., 46.));
+        assert!(!pill_hit(0., 47., 164., 46.));
+        assert!(!pill_hit(83., 23., 164., 46.));
+        assert!(pill_hit(0., 23., 103.99, 45.99));
+        assert!(!pill_hit(0., 23., 460., 100.));
+    }
+
+    #[test]
     fn capsule_style_cache_preserves_every_wire_variant() {
         let state = CapsuleWindowState::default();
-        assert_eq!(state.cached_style(), CapsuleStyle::Siri);
+        assert_eq!(state.cached_style(), CapsuleStyle::Classic);
         for style in [
             CapsuleStyle::Classic,
             CapsuleStyle::Typeless,
@@ -2686,6 +2952,53 @@ mod tests {
         assert_eq!(
             capsule_window_action(false, false, CapsuleState::Recording, false),
             CapsuleWindowAction::HideCapsule
+        );
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn default_macos_prefers_native_capsule_and_falls_back_when_unavailable_or_unhealthy() {
+        let macos_default_prefers = crate::desktop_resources::prefers_native_capsule_for(true, false);
+        assert!(macos_default_prefers);
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, true, false),
+            NativeCapsuleRoute::UseNative,
+            "default macOS launch with low_memory_background_enabled=false must use native capsule"
+        );
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, false, false),
+            NativeCapsuleRoute::FallbackToWebView,
+            "missing native helper binary must safely fall back to WebView capsule"
+        );
+        assert_eq!(
+            native_capsule_route(macos_default_prefers, true, true),
+            NativeCapsuleRoute::FallbackToWebView,
+            "errored native helper must safely fall back to WebView capsule"
+        );
+    }
+
+    #[cfg(not(mobile))]
+    #[test]
+    fn low_memory_and_non_macos_native_capsule_routes_remain_isolated() {
+        let low_memory_prefers = crate::desktop_resources::prefers_native_capsule_for(true, true);
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, true, false),
+            NativeCapsuleRoute::UseNative
+        );
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, false, false),
+            NativeCapsuleRoute::FallbackToWebView,
+            "missing helper requires a temporary recording panel"
+        );
+        assert_eq!(
+            native_capsule_route(low_memory_prefers, true, true),
+            NativeCapsuleRoute::FallbackToWebView
+        );
+        let non_macos_default = crate::desktop_resources::prefers_native_capsule_for(false, false);
+        assert!(!non_macos_default);
+        assert_eq!(
+            native_capsule_route(non_macos_default, true, false),
+            NativeCapsuleRoute::FallbackToWebView
         );
     }
 

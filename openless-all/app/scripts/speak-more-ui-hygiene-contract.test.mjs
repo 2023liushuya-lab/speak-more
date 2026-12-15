@@ -69,3 +69,32 @@ test('FloatingShell preloads PromptEditor for style and uses consistent Chinese 
   assert.doesNotMatch(sidebar, /t\(['"]shell\.footer\.settings['"]\)/);
   assert.doesNotMatch(sidebar, /t\(['"]shell\.navHint\.settings['"]\)/);
 });
+
+test('WebView fallback capsule matches DESIGN.md flat charcoal 10-bar specification', () => {
+  const css = read('src/components/OpenLessCapsule.css');
+  const dimensions = read('src/lib/borderlessCapsule.ts');
+  assert.match(dimensions, /CAPSULE_COMPACT_WIDTH = 104;/);
+  assert.match(dimensions, /CAPSULE_EXPANDED_WIDTH = 164;/);
+  assert.match(dimensions, /CAPSULE_HEIGHT = 46;/);
+  assert.match(css, /--sm-rec-surface: #1c1b1b;/);
+  assert.match(css, /background: var\(--sm-rec-surface\)/);
+  assert.match(css, /#5e5d5c/, 'fallback capsule must use restrained #5e5d5c border');
+  assert.match(css, /width:\s*36px;/, 'action circle width must be 36px');
+  assert.match(css, /height:\s*36px;/, 'action circle height must be 36px');
+  assert.doesNotMatch(css, /linear-gradient/, 'metallic smoke-silver gradient must be removed');
+  assert.doesNotMatch(css, /inset\s+0\s+1px\s+0/, 'top inner highlight must be removed');
+
+  const tsx = read('src/components/OpenLessCapsule.tsx');
+  assert.match(tsx, /width: expanded \? CAPSULE_EXPANDED_WIDTH : CAPSULE_COMPACT_WIDTH/);
+  assert.match(tsx, /height: CAPSULE_HEIGHT/);
+  assert.match(tsx, /CAPSULE_BAR_COUNT/, 'OpenLessCapsule must render CAPSULE_BAR_COUNT (10) bars');
+  assert.doesNotMatch(tsx, /length:\s*31/, 'legacy 31-bar SVG must be removed');
+  assert.doesNotMatch(tsx, /silverBars/, 'legacy silverBars helper must not be used');
+});
+
+test('recording clears both old prompts before selecting a renderer', () => {
+  const focus = read('src-tauri/src/coordinator/capsule_focus.rs');
+  const host = read('src-tauri/src/tauri_coordinator_host.rs');
+  assert.match(focus, /on_capsule_event\(&payload, prev_state\);[\s\S]*?queue_capsule_render\(inner,/);
+  assert.match(host, /fn on_capsule_event[\s\S]*?if start \{[\s\S]*?learning_toast::dismiss\(&app\);\s*crate::recovery_host::dismiss_for_voice\(&app\);/);
+});

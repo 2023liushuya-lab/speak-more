@@ -167,7 +167,16 @@ fn hide_vocab_suggestion_card(inner: &Arc<Inner>) {
     let Some(capsule) = inner.host.capsule_window() else {
         return;
     };
+    let inner = Arc::clone(inner);
+    let epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
     let _ = capsule.run_on_main_thread(move |capsule| {
+        if inner.capsule_event_epoch.load(Ordering::SeqCst) != epoch
+            || inner.vocab_card_visible.load(Ordering::SeqCst)
+            || inner.host.active_insert_fallback_presentation_id().is_some()
+            || !capsule.card_mode()
+        {
+            return;
+        }
         // Hide before changing geometry: restoring size and position while the
         // window is visible can composite a frame with the card stretched wide
         // and flying across half the screen.
@@ -335,8 +344,17 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
         return;
     };
     let host = inner.host.clone();
-    let backend = Arc::clone(&inner.backend);
+    let inner = Arc::clone(inner);
+    let replay_epoch = inner.capsule_event_epoch.load(Ordering::SeqCst);
     let _ = capsule.run_on_main_thread(move |capsule| {
+        if !can_render_capsule(
+            inner.capsule_event_epoch.load(Ordering::SeqCst),
+            replay_epoch,
+            inner.vocab_card_visible.load(Ordering::SeqCst),
+            capsule.recording_owns_window(),
+        ) || !capsule.card_mode() {
+            return;
+        }
         host.clear_insert_fallback();
         // Hide before changing geometry: restoring size and position while the
         // window is visible can composite a frame with the card stretched wide
@@ -355,13 +373,7 @@ fn hide_insert_fallback_card(inner: &Arc<Inner>) {
             log::warn!("[fallback-card] restoring capsule geometry failed: {e}");
         }
         if let Some(payload) = deferred_capsule {
-            // During the card, QA / Selection Polish still advance capsule
-            // state but cannot touch the shared window. Re-apply the latest
-            // state once the card is released; if it is Idle, the helper hides
-            // normally.
-            let preferences = backend.get_preferences();
-            let show_capsule = payload.selection_polish || preferences.show_capsule;
-            capsule.apply_capsule_payload(&payload, show_capsule, preferences.capsule_style, true);
+            render_current_capsule(&inner, &capsule, payload, replay_epoch);
         }
     });
 }
@@ -1037,6 +1049,11 @@ impl Coordinator {
 
     pub(crate) fn tauri_host(&self) -> crate::tauri_coordinator_host::TauriCoordinatorHost {
         self.inner.host.clone()
+    }
+
+    #[cfg(not(mobile))]
+    pub(crate) fn fallback_capsule_to_webview_if_native_failed(&self) {
+        fallback_capsule_to_webview_if_native_failed(&self.inner);
     }
 
     pub fn android_insert_strategy(&self) -> crate::types::AndroidInsertStrategy {

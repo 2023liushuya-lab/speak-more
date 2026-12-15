@@ -65,7 +65,7 @@ export function updateSettingFields(edits: Record<string, unknown>): Promise<Set
   });
 }
 
-/** Runtime mode + sidecar health for the low-memory background switch (desktop). */
+/** Desktop memory policy and independent recording helper health. */
 export function getNativeCapsuleStatus(): Promise<NativeCapsuleStatus> {
   return invokeOrMock('native_capsule_status', undefined, () => ({
     active: false,
