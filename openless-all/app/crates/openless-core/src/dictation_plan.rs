@@ -5,15 +5,12 @@ use serde::Deserialize;
 const INVALID: &str = "invalid_dictation_plan";
 pub const CONTRACT: &str = include_str!("prompts/dictation_plan.md");
 
-/// Only the unmodified product default participates. Custom rules, selection
-/// editing and translation keep their existing plain-text protocol.
-pub fn accepts(context: &crate::dictation_context::DictationContext) -> bool {
-    let polish = &context.polish;
-    polish.mode == crate::types::PolishMode::Structured
-        && !polish.translation_active
-        && !polish.edit_plan_input
-        && !polish.selection_input
-        && polish.style_system_prompt.trim() == include_str!("prompts/voice_default.md").trim()
+/// Default Structured dictation now emits plain mixed-layout text directly
+/// (paragraphs + numbered/bullet lists) instead of forcing a fragile JSON wire
+/// plan that cannot mix intro paragraphs with lists. Keep this module for
+/// backwards compatibility and tests.
+pub fn accepts(_context: &crate::dictation_context::DictationContext) -> bool {
+    false
 }
 
 pub fn transport_prompt(style: &str) -> String {
