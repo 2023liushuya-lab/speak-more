@@ -27,6 +27,8 @@ struct CapsuleApp {
     reduce_motion: bool,
     #[cfg(target_os = "macos")]
     mouse_passthrough: Option<bool>,
+    #[cfg(target_os = "macos")]
+    last_pointer_pos: Option<egui::Pos2>,
 }
 
 #[cfg(target_os = "macos")]
@@ -52,6 +54,7 @@ impl eframe::App for CapsuleApp {
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let point = platform::pointer_position(&self.window, ctx);
+        self.last_pointer_pos = point;
         self.sync_pointer_region(point);
         pointer_region::refresh_hover(raw_input, point);
     }
@@ -100,11 +103,23 @@ impl eframe::App for CapsuleApp {
         let Some(frame) = &self.frame else {
             return;
         };
-        // MouseExited is unavailable during native passthrough. Poll even when
-        // reduced motion has otherwise stopped the renderer's animation timer.
+        // Use vsync-aligned repaint while active so macOS OpenGL stays silky smooth
+        // at 60/120Hz instead of jittering around a 16ms sleep timer.
         #[cfg(target_os = "macos")]
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(16));
+        {
+            let animating = !self.reduce_motion
+                && (frame.leaving
+                    || matches!(
+                        frame.state.phase.as_str(),
+                        "recording" | "transcribing" | "polishing" | "inserting" | "completed"
+                    ));
+            if animating {
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+            }
+        }
         let dark = match frame.theme {
             ThemeMode::Light => false,
             ThemeMode::Dark => true,
@@ -136,7 +151,7 @@ impl eframe::App for CapsuleApp {
             }
         }
         #[cfg(target_os = "macos")]
-        self.sync_pointer_region(platform::pointer_position(&self.window, ui.ctx()));
+        self.sync_pointer_region(self.last_pointer_pos);
     }
 }
 
@@ -302,7 +317,7 @@ fn baseline(bytes: &[u8], face: u32) -> Option<f32> {
 
 fn main() -> eframe::Result<()> {
     platform::configure_early().map_err(eframe::Error::AppCreation)?;
-    let (sender, incoming) = mpsc::sync_channel(2);
+    let (sender, incoming) = mpsc::sync_channel(32);
     let context = Arc::new(Mutex::new(None::<egui::Context>));
     let context_for_reader = Arc::clone(&context);
     std::thread::spawn(move || {
@@ -369,6 +384,8 @@ fn main() -> eframe::Result<()> {
                 reduce_motion: platform::reduce_motion(),
                 #[cfg(target_os = "macos")]
                 mouse_passthrough: None,
+                #[cfg(target_os = "macos")]
+                last_pointer_pos: None,
             }))
         }),
     )

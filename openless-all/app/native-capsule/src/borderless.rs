@@ -27,37 +27,26 @@ fn targets(center: egui::Pos2, width: f32) -> (Rect, Rect) {
     )
 }
 /// Recent microphone levels, with no decorative sine wave or idle motion.
-fn bar_samples(levels: &[f32; 10]) -> Vec<f32> {
-    levels
-        .iter()
-        .enumerate()
-        .map(|(index, level)| {
-            let level = if level.is_finite() {
-                level.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            2.5 + 15.5
-                * (level / 0.35).min(1.0).sqrt()
-                * (std::f32::consts::PI * index as f32 / 9.0).sin().max(0.12)
-        })
-        .collect()
+fn bar_samples(levels: &[f32; 10]) -> [f32; 10] {
+    std::array::from_fn(|index| {
+        let level = levels[index];
+        let level = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if level <= 0.0 {
+            return 2.5;
+        }
+        let envelope = 0.28 + 0.72 * (std::f32::consts::PI * index as f32 / 9.0).sin().powf(0.75);
+        2.5 + 19.5 * (level / 0.18).min(1.0).powf(0.45) * envelope
+    })
 }
-fn approach(value: f32, target: f32, dt: f32, reduced: bool) -> f32 {
+fn approach_tau(value: f32, target: f32, dt: f32, tau: f32, reduced: bool) -> f32 {
     if reduced {
         target
     } else {
-        value + (target - value) * (1.0 - (-dt / 0.12).exp())
-    }
-}
-/// Workflow milestones: advancing requires a backend phase change, never a clock.
-fn processing_progress(phase: &str) -> f32 {
-    match phase {
-        "transcribing" => 0.18,
-        "polishing" => 0.65,
-        "inserting" => 0.9,
-        "completed" => 1.0,
-        _ => 0.0,
+        value + (target - value) * (1.0 - (-dt / tau).exp())
     }
 }
 const COMPACT_WIDTH: f32 = 74.0;
@@ -72,20 +61,23 @@ fn shell_region(center: egui::Pos2, width: f32) -> crate::pointer_region::Pointe
 }
 fn paint_shell(painter: &egui::Painter, center: egui::Pos2, width: f32, opacity: f32) {
     let rect = shell_region(center, width).rect;
-    painter.rect_filled(
-        rect.translate(vec2(0.0, 1.0)).expand(1.0),
-        SHELL_RADIUS + 1.0,
-        Color32::from_black_alpha(12).gamma_multiply(opacity),
-    );
+    // Soft multi-layer ambient drop shadow matching Typeless's elevated floating pill.
+    for (offset_y, spread, alpha) in [(3.0, 3.0, 14), (2.0, 1.5, 22), (1.0, 0.5, 28)] {
+        painter.rect_filled(
+            rect.translate(vec2(0.0, offset_y)).expand(spread),
+            SHELL_RADIUS + spread,
+            Color32::from_black_alpha(alpha).gamma_multiply(opacity),
+        );
+    }
     painter.rect_filled(
         rect,
         SHELL_RADIUS,
-        Color32::from_rgb(28, 27, 27).gamma_multiply(opacity),
+        Color32::from_rgb(0, 0, 0).gamma_multiply(opacity),
     );
     painter.rect_stroke(
         rect,
         SHELL_RADIUS,
-        Stroke::new(1.0, Color32::from_rgb(94, 93, 92).gamma_multiply(opacity)),
+        Stroke::new(1.0, Color32::from_rgb(82, 82, 82).gamma_multiply(opacity)),
         egui::StrokeKind::Inside,
     );
 }
@@ -97,10 +89,10 @@ pub struct BorderlessCapsule {
     smoothed: f32,
     processing_mix: f32,
     levels: [f32; 10],
+    displayed_levels: [f32; 10],
     controls_mix: f32,
     controls_focused: bool,
-    sample_elapsed: f32,
-    progress: f32,
+    processing_since: Option<f64>,
     confirm_sent: bool,
     cancel_sent: bool,
     pointer_region: Option<crate::pointer_region::PointerRegion>,
@@ -145,8 +137,7 @@ impl BorderlessCapsule {
             1.0
         };
         if frame.leaving && opacity > 0.0 {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
+            ui.ctx().request_repaint();
         }
         let bounds = ui.max_rect();
         let center = pos2(bounds.center().x, bounds.bottom() - 38.0);
@@ -161,7 +152,7 @@ impl BorderlessCapsule {
             });
         }
 
-        let ink = Color32::from_rgb(233, 232, 230).gamma_multiply(opacity);
+        let ink = Color32::from_rgb(255, 255, 255).gamma_multiply(opacity);
         let target = frame
             .state
             .audio_level
@@ -182,14 +173,12 @@ impl BorderlessCapsule {
         let hovering = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|point| current_shell.contains(point));
-        self.controls_mix = approach(
+        let want_expand = frame.interactive && (hovering || self.controls_focused);
+        self.controls_mix = approach_tau(
             self.controls_mix,
-            if frame.interactive && (hovering || self.controls_focused) {
-                1.0
-            } else {
-                0.0
-            },
+            if want_expand { 1.0 } else { 0.0 },
             dt,
+            if want_expand { 0.065 } else { 0.095 },
             reduced,
         );
         self.controls_focused = false;
@@ -203,55 +192,83 @@ impl BorderlessCapsule {
             self.smoothed = if reduced {
                 target
             } else {
-                self.smoothed
-                    + (target - self.smoothed)
-                        * (1.0 - (-dt / if target > self.smoothed { 0.035 } else { 0.09 }).exp())
+                approach_tau(
+                    self.smoothed,
+                    target,
+                    dt,
+                    if target > self.smoothed { 0.018 } else { 0.070 },
+                    false,
+                )
             };
         }
-        self.processing_mix = approach(
+        // Snap waveform away quickly on submit so it collapses cleanly into the progress track.
+        self.processing_mix = approach_tau(
             self.processing_mix,
             if busy { 1.0 } else { 0.0 },
             dt,
+            if busy { 0.042 } else { 0.09 },
             reduced,
         );
         if !busy {
+            self.processing_since = None;
             if reduced {
                 self.levels.fill(self.smoothed);
+                self.displayed_levels = self.levels;
+            } else if self.smoothed <= 0.004 {
+                self.levels.fill(0.0);
+                for shown in &mut self.displayed_levels {
+                    *shown = approach_tau(*shown, 0.0, dt, 0.045, false);
+                }
             } else {
-                self.sample_elapsed += dt;
-                if self.sample_elapsed >= 0.045 {
-                    self.sample_elapsed %= 0.045;
-                    self.levels.rotate_left(1);
-                    self.levels[9] = self.smoothed;
+                // Typeless-style fluid harmonic bars: every bar responds immediately to live
+                // microphone energy at display refresh rate, with zero choppy scroll stepping.
+                let t = now as f32;
+                let energy = self.smoothed;
+                for i in 0..10 {
+                    let phase = i as f32 * 0.72;
+                    let ripple = 0.56
+                        + 0.28 * (t * 11.5 + phase).sin().abs()
+                        + 0.16 * (t * 17.3 - phase * 1.35).cos().abs();
+                    self.levels[i] = (energy * ripple).clamp(0.0, 1.0);
+                    self.displayed_levels[i] =
+                        approach_tau(self.displayed_levels[i], self.levels[i], dt, 0.020, false);
                 }
             }
         }
-        for (i, height) in bar_samples(&self.levels).into_iter().enumerate() {
-            let bar = Rect::from_center_size(
-                center + vec2(-18.0 + i as f32 * 4.0, 0.0),
-                vec2(2.0, height),
-            );
-            ui.painter()
-                .rect_filled(bar, 1.0, ink.gamma_multiply(1.0 - self.processing_mix));
-        }
-        let goal = self.progress.max(processing_progress(phase));
-        self.progress = if phase == "completed" {
-            1.0
-        } else {
-            approach(self.progress, goal, dt, reduced)
-        };
-        let mix = self.processing_mix;
-        if mix > 0.001 {
-            let track = Rect::from_min_size(center + vec2(-23.0, -1.25), vec2(46.0, 2.5));
-            ui.painter()
-                .rect_filled(track, 1.25, ink.gamma_multiply(0.18 * mix));
-            if self.progress > 0.0 {
-                let segment = Rect::from_min_max(
-                    pos2(track.left(), track.top()),
-                    pos2(track.left() + track.width() * self.progress, track.bottom()),
+        let bar_alpha = ((1.0 - self.processing_mix) * 1.25 - 0.25).clamp(0.0, 1.0);
+        let collapse = (1.0 - self.processing_mix).clamp(0.0, 1.0);
+        if bar_alpha > 0.01 {
+            for (i, raw_height) in bar_samples(&self.displayed_levels).into_iter().enumerate() {
+                let height = 2.5 + (raw_height - 2.5) * collapse;
+                let bar = Rect::from_center_size(
+                    center + vec2(-18.0 + i as f32 * 4.0, 0.0),
+                    vec2(2.0, height),
                 );
-                ui.painter()
-                    .rect_filled(segment, 1.25, ink.gamma_multiply(0.94 * mix));
+                ui.painter().rect_filled(bar, 1.0, ink.gamma_multiply(bar_alpha));
+            }
+        }
+        let mix = self.processing_mix;
+        if mix > 0.01 {
+            // Typeless-style minimal processing indicator: 3 crisp white breathing/bouncing
+            // dots centered inside the pure-black capsule, with zero chunky progress bar stutter.
+            let start = *self.processing_since.get_or_insert(now);
+            let elapsed = (now - start) as f32;
+            for i in 0..3 {
+                let offset_x = (i as f32 - 1.0) * 9.0;
+                let (lift, dot_alpha, radius) = if reduced {
+                    (0.0, 0.9, 2.2)
+                } else if phase == "completed" {
+                    (0.0, 1.0, 2.4)
+                } else {
+                    let wave = (elapsed * 5.6 - i as f32 * 0.65).sin();
+                    let bounce = wave.max(0.0);
+                    (-2.8 * bounce, 0.36 + 0.64 * (0.5 + 0.5 * wave), 2.1 + 0.45 * bounce)
+                };
+                ui.painter().circle_filled(
+                    center + vec2(offset_x, lift),
+                    radius,
+                    ink.gamma_multiply(dot_alpha * mix),
+                );
             }
         }
         let mut action = CapsuleAction::None;
@@ -310,11 +327,11 @@ impl BorderlessCapsule {
                     },
             );
             let circle_color = if confirm_icon {
-                Color32::from_rgb(250, 249, 247)
+                Color32::from_rgb(255, 255, 255)
             } else if response.hovered() {
-                Color32::from_rgb(80, 79, 78)
+                Color32::from_rgb(92, 92, 92)
             } else {
-                Color32::from_rgb(65, 64, 63)
+                Color32::from_rgb(68, 68, 68)
             };
             ui.painter().circle_filled(
                 action_center,
@@ -329,9 +346,9 @@ impl BorderlessCapsule {
                 if confirm_icon {
                     ui.painter().add(Shape::line(
                         vec![
-                            action_center + vec2(-6.0, 0.0),
-                            action_center + vec2(-1.5, 4.2),
-                            action_center + vec2(6.5, -4.5),
+                            action_center + vec2(-5.8, 0.2),
+                            action_center + vec2(-1.4, 4.3),
+                            action_center + vec2(6.2, -4.3),
                         ],
                         stroke,
                     ));
@@ -348,12 +365,12 @@ impl BorderlessCapsule {
                 }
             };
             let icon_ink = if confirm_icon {
-                Color32::from_rgb(65, 64, 63)
+                Color32::from_rgb(10, 10, 10)
                     .gamma_multiply(opacity * visibility * if enabled { 1.0 } else { 0.28 })
             } else {
                 color
             };
-            glyph(Stroke::new(if confirm_icon { 1.8 } else { 1.6 }, icon_ink));
+            glyph(Stroke::new(if confirm_icon { 2.0 } else { 1.6 }, icon_ink));
             if enabled
                 && response.clicked()
                 && (pointer_ready || !response.clicked_by(egui::PointerButton::Primary))
@@ -400,11 +417,10 @@ impl BorderlessCapsule {
                 "recording" | "transcribing" | "polishing" | "inserting" | "completed"
             )
         {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
+            ui.ctx().request_repaint();
         } else if processing && !state.processing_label {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
+                .request_repaint_after(std::time::Duration::from_millis(33));
         }
         // Never let UI-only states broaden Core's accepted action set.
         if matches!(action, CapsuleAction::Confirm)

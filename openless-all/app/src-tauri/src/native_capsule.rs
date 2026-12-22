@@ -38,7 +38,7 @@ pub(crate) struct NativeCapsule {
 
 /// `DEFAULT_CAPSULE_EXIT_MS` (180) plus a frame: the default capsule's exit
 /// motion plays on the helper before the host reaps it.
-const EXIT_MS: u64 = 200;
+const EXIT_MS: u64 = 150;
 
 impl NativeCapsule {
     pub(crate) fn new(app: tauri::AppHandle) -> Result<Self, String> {

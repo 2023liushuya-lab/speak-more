@@ -1886,8 +1886,8 @@ const CAPSULE_AUTO_HIDE_DELAY_MS: u64 = 2000;
 /// and timers.
 fn core_capsule_hide_delay(state: CapsuleState) -> Option<u64> {
     match state {
-        CapsuleState::Done | CapsuleState::Error => Some(CAPSULE_AUTO_HIDE_DELAY_MS),
-        CapsuleState::Cancelled => Some(0),
+        CapsuleState::Error => Some(CAPSULE_AUTO_HIDE_DELAY_MS),
+        CapsuleState::Done | CapsuleState::Cancelled => Some(0),
         _ => None,
     }
 }
@@ -1909,8 +1909,8 @@ mod core_capsule_tests {
     use super::*;
 
     #[test]
-    fn core_terminal_capsule_timing_preserves_the_legacy_contract() {
-        assert_eq!(core_capsule_hide_delay(CapsuleState::Done), Some(2000));
+    fn core_terminal_capsule_timing_dismisses_done_immediately() {
+        assert_eq!(core_capsule_hide_delay(CapsuleState::Done), Some(0));
         assert_eq!(core_capsule_hide_delay(CapsuleState::Error), Some(2000));
         assert_eq!(core_capsule_hide_delay(CapsuleState::Cancelled), Some(0));
         assert_eq!(core_capsule_hide_delay(CapsuleState::Recording), None);

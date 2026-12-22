@@ -107,9 +107,9 @@ impl NoticeRenderer {
             vec2(dismiss_width, 28.0),
         );
         let dismiss_response =
-            ui.interact(dismiss_rect, ui.id().with("notice-dismiss"), Sense::click());
+            ui.interact(dismiss_rect, ui.scope_id().with("notice-dismiss"), Sense::click());
         let retry_response =
-            ui.interact(confirm_rect, ui.id().with("notice-retry"), Sense::click());
+            ui.interact(confirm_rect, ui.scope_id().with("notice-retry"), Sense::click());
         if dismiss_response.hovered() {
             painter.rect_filled(dismiss_rect, 14.0, Color32::from_gray(61));
         }
@@ -172,14 +172,16 @@ mod tests {
         let context = egui::Context::default();
         let mut renderer = NoticeRenderer::default();
         let mut frame = frame(CapsuleNoticeKind::VocabularyLearned);
-        let _ = context.run_ui(Default::default(), |ui| {
+        let mut output = context.run_ui(Default::default(), |ui| {
             renderer.show(ui, &frame);
         });
+        output.textures_delta.clear();
         assert!(renderer.pointer_region().is_none());
         frame.state.notice_kind = Some(CapsuleNoticeKind::Recovery);
-        let _ = context.run_ui(Default::default(), |ui| {
+        let mut output = context.run_ui(Default::default(), |ui| {
             renderer.show(ui, &frame);
         });
+        output.textures_delta.clear();
         let region = renderer.pointer_region().unwrap();
         assert!(region.contains(region.rect.center()));
         assert!(!region.contains(region.rect.min));
