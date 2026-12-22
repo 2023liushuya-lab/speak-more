@@ -11,6 +11,12 @@ tag="v$version"
 repo=2023liushuya-lab/speak-more-downloads
 notes="docs/releases/$version-release-notes.md"
 key=${SPEAK_MORE_SIGNING_KEY:-"$HOME/.tauri/speak-more/update.key"}
+local_identity=${SPEAK_MORE_LOCAL_SIGNING_IDENTITY:-}
+signing_mode=ad-hoc
+if [[ -n "$local_identity" ]]; then
+  [[ "$local_identity" =~ ^[0-9A-Fa-f]{40}$ ]] || { echo 'SPEAK_MORE_LOCAL_SIGNING_IDENTITY must be a 40-hex SHA-1 certificate fingerprint.' >&2; exit 1; }
+  signing_mode=local-certificate
+fi
 
 [[ $(uname -sm) = 'Darwin arm64' ]] || { echo 'Requires Apple Silicon macOS (Darwin arm64).' >&2; exit 1; }
 [[ -s "$notes" ]] || { echo "Missing or empty release notes: $notes" >&2; exit 1; }
@@ -46,6 +52,10 @@ unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH
 (cd "$app" && npm ci --prefer-offline --no-audit --no-fund && npm run tauri build -- --ci --bundles app --config src-tauri/tauri.macos.conf.json -- --locked)
 [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist") = "$version" ]]
 node "$app/scripts/sign-macos-dev.mjs" "$bundle"
+if [[ -n "$local_identity" ]]; then
+  node "$app/scripts/sign-macos-local.mjs" sign --identity "$local_identity" "$bundle"
+  echo "Signed release bundle with local certificate identity $local_identity (notarized=false)."
+fi
 codesign --verify --strict --deep "$bundle"
 mkdir "$out/volume"
 ditto "$bundle" "$out/volume/Speak More.app"
@@ -64,14 +74,14 @@ fi
 COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$(dirname "$bundle")" 'Speak More.app'
 "$app/node_modules/.bin/tauri" signer sign --app-version "$version" -f "$key" "$out/$archive" >/dev/null
 git archive --format=tar.gz --prefix="SpeakMore-$version/" -o "$out/$source" HEAD -- LICENSE UPSTREAM.md RELEASING.md scripts openless-all/app "$notes"
-node - "$out" "$version" "$repo" "$archive" "$notes" "$commit" <<'JS'
+node - "$out" "$version" "$repo" "$archive" "$notes" "$commit" "$signing_mode" <<'JS'
 const fs = require('node:fs');
-const [dir,version,repo,archive,notes,commit] = process.argv.slice(2);
+const [dir,version,repo,archive,notes,commit,signing] = process.argv.slice(2);
 const manifest = {version, notes:fs.readFileSync(notes,'utf8').trim(), pub_date:new Date().toISOString(), platforms:{
   'darwin-aarch64': {url:`https://github.com/${repo}/releases/download/v${version}/${archive}`, signature:fs.readFileSync(`${dir}/${archive}.sig`,'utf8').trim()}
 }};
 fs.writeFileSync(`${dir}/latest.json`, JSON.stringify(manifest,null,2)+'\n');
-fs.writeFileSync(`${dir}/BUILD_INFO.json`,JSON.stringify({version,commit,arch:'arm64',signing:'ad-hoc',notarized:false},null,2)+'\n');
+fs.writeFileSync(`${dir}/BUILD_INFO.json`,JSON.stringify({version,commit,arch:'arm64',signing,notarized:false},null,2)+'\n');
 JS
 (cd "$out" && shasum -a 256 "$dmg" "$archive" "$archive.sig" "$source" latest.json BUILD_INFO.json > SHA256SUMS.txt)
 node "$app/scripts/verify-release-update.mjs" "$out"
