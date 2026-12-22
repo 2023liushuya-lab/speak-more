@@ -132,6 +132,49 @@ impl PolishTranslationStream {
     }
 }
 
+/// Matches common IDEs, terminals, and AI coding agents so VibeCoding term
+/// hints stay completely hidden during everyday chat, email, and document work.
+pub(crate) fn is_coding_app(front_app: Option<&str>) -> bool {
+    let Some(name) = front_app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    const CODING_APPS: &[&str] = &[
+        "cursor",
+        "vs code",
+        "vscode",
+        "visual studio code",
+        "windsurf",
+        "zed",
+        "xcode",
+        "intellij",
+        "webstorm",
+        "pycharm",
+        "goland",
+        "clion",
+        "rider",
+        "android studio",
+        "neovim",
+        "nvim",
+        "vim",
+        "ghostty",
+        "iterm",
+        "terminal",
+        "warp",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "codex",
+        "claude",
+        "antigravity",
+        "devin",
+        "trae",
+        "kiro",
+        "orca",
+    ];
+    CODING_APPS.iter().any(|needle| lower.contains(needle))
+}
+
 /// Builds the working_languages + front_app premise at the head of the
 /// system prompt: a context heading followed by the working-languages line
 /// and the front-app line (asking the model to match that app's typical
@@ -309,11 +352,25 @@ fn compose_polish_prompts_with_hotwords(
     let style_system_prompt = plan_style.map(str::trim_end).unwrap_or(style_system_prompt);
     let mut system_prompt =
         compose_system_prompt_for_input(style_system_prompt, hotwords, raw_text);
+    let is_default_voice =
+        style_system_prompt.trim() == include_str!("prompts/voice_default.md").trim();
     if !raw_text.is_empty() && style_system_prompt.contains(vibehub::PLACEHOLDER) {
         let candidates = vibehub::candidates(raw_text);
         if !candidates.is_empty() {
             system_prompt.push_str("\n\n本句与以下 VibeHub 场景相近。若原话确实在提相应需求，直接把准确名称补进草稿；否则忽略：");
             system_prompt.push_str(&candidates.join("；"));
+        }
+    } else if !raw_text.is_empty() && is_default_voice && is_coding_app(front_app) {
+        // Keep everyday dictation clean: inject at most a few compact VibeCoding
+        // term hints only when the focused app is an IDE, terminal, or coding tool.
+        let mut candidates = vibehub::candidates(raw_text);
+        candidates.truncate(5);
+        if !candidates.is_empty() {
+            system_prompt.push_str(
+                "\n\n# VibeCoding 术语参考（可选）\n\
+                 当前处于编程/开发工具中。若原话正在描述对应交互或工程需求且未说出准确术语，可在首次出现处自然补入（最多 2 个）；否则忽略，保留原语气：\n- ",
+            );
+            system_prompt.push_str(&candidates.join("\n- "));
         }
     }
     if let Some(premise) = context_premise(
@@ -783,61 +840,43 @@ mod literal_placeholder_tests {
     #[test]
     fn casual_speech_omits_full_vibehub_catalog_while_software_requests_inject_compact_matches() {
         let default_prompt = include_str!("prompts/voice_default.md");
-        for casual in [
-            "下班后我要去超市买点水果。",
-            "帮我把文件发一下，顺便告诉小周我晚点到。",
+        // Everyday apps stay completely free of VibeCoding hints.
+        for (app, text) in [
+            (None, "下班后我要去超市买点水果。"),
+            (Some("WeChat"), "帮我把文件发一下，顺便告诉小周我晚点到。"),
+            (Some("Lark"), "数据加载时先画几块灰色占位"),
+            (Some("Mail"), "把用户的完整流程跑一遍。"),
         ] {
             let (system, user) = compose_polish_prompts(
-                casual,
+                text,
                 PolishMode::Structured,
                 &[],
                 default_prompt,
                 &[],
                 ChineseScriptPreference::Auto,
                 OutputLanguagePreference::Auto,
-                None,
+                app,
                 None,
                 false,
             );
             assert!(!system.contains(vibehub::names()));
             assert!(!system.contains("{{VIBEHUB_TERMS}}"));
-            assert!(system.contains(vibehub::EMPTY_CATALOG_NOTE));
+            assert!(!system.contains("VibeCoding 术语参考"));
+            assert!(!system.contains("Skeleton"));
+            assert!(!system.contains("End-to-End"));
             assert!(!user.contains(vibehub::names()));
         }
 
-        let (toast_system, toast_user) = compose_polish_prompts(
-            "这里加个提示",
-            PolishMode::Structured,
-            &[],
-            default_prompt,
-            &[],
-            ChineseScriptPreference::Auto,
-            OutputLanguagePreference::Auto,
-            None,
-            None,
-            false,
-        );
-        assert!(!toast_system.contains("{{VIBEHUB_TERMS}}"));
-        assert!(!toast_system.contains(vibehub::names()));
-        assert!(!toast_user.contains(vibehub::names()));
-        let relevant_toast = vibehub::relevant_catalog("这里加个提示");
-        assert!(relevant_toast.chars().count() < 1500);
-        assert!(toast_system.contains("Toast") || toast_system.contains("Tooltip"));
-
-        for (raw, expected) in [
-            ("数据加载时先画几块灰色占位", "Skeleton"),
+        // Coding apps get compact, bounded VibeCoding hints only when matched.
+        for (app, raw, expected) in [
+            ("Cursor", "数据加载时先画几块灰色占位", "Skeleton"),
             (
+                "Visual Studio Code",
                 "我想让消息图标右上角显示一个小红数字，表示还有几条没读。",
                 "Badge",
             ),
-            ("把用户的完整流程跑一遍。", "End-to-End"),
+            ("Ghostty", "把用户的完整流程跑一遍。", "End-to-End"),
         ] {
-            let relevant = vibehub::relevant_catalog(raw);
-            assert!(
-                relevant.contains(expected),
-                "{raw}: expected {expected} in {relevant}"
-            );
-            assert!(relevant.chars().count() <= 1200);
             let (system, _) = compose_polish_prompts(
                 raw,
                 PolishMode::Structured,
@@ -846,13 +885,21 @@ mod literal_placeholder_tests {
                 &[],
                 ChineseScriptPreference::Auto,
                 OutputLanguagePreference::Auto,
-                None,
+                Some(app),
                 None,
                 false,
             );
-            assert!(system.contains(expected));
+            assert!(system.contains("VibeCoding 术语参考"), "{app}: missing block");
+            assert!(system.contains(expected), "{app}/{raw}: expected {expected}");
             assert!(!system.contains(vibehub::names()));
         }
+
+        assert!(is_coding_app(Some("Cursor")));
+        assert!(is_coding_app(Some("iTerm2")));
+        assert!(is_coding_app(Some("Codex")));
+        assert!(!is_coding_app(Some("WeChat")));
+        assert!(!is_coding_app(Some("Lark")));
+        assert!(!is_coding_app(None));
 
         assert!(
             vibehub::candidates("我想让消息图标右上角显示一个小红数字，表示还有几条没读。")[0]
@@ -861,7 +908,7 @@ mod literal_placeholder_tests {
         assert!(vibehub::candidates("把用户的完整流程跑一遍。")[0].contains("End-to-End"));
         assert!(vibehub::candidates("下班后我要去超市买点水果。").is_empty());
 
-        let preview = compose_system_prompt(default_prompt, &[]);
+        let preview = compose_system_prompt("{{VIBEHUB_TERMS}}", &[]);
         for term in [
             "Skeleton",
             "WebSocket",
@@ -874,6 +921,7 @@ mod literal_placeholder_tests {
         ] {
             assert!(preview.contains(term), "missing catalog entry: {term}");
         }
+        assert!(!compose_system_prompt(default_prompt, &[]).contains("Skeleton"));
         assert_eq!(
             compose_system_prompt("{{HOTWORDS}}", &["{{VIBEHUB_TERMS}}".into()]),
             "- {{VIBEHUB_TERMS}}"

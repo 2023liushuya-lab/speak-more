@@ -711,9 +711,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn default_dictation_renders_once_without_publishing_wire_json() {
+    async fn default_dictation_uses_direct_plain_text_protocol() {
         let router = TextPolisherRouter::default();
-        router.register("test", Arc::new(WirePlanPolisher(r#"{"layout":"bullets","items":[{"id":1,"topic":"","text":"old"},{"id":2,"topic":"","text":"keep"}],"edits":[{"op":"replace","id":1,"text":"new"}]}"#))).unwrap();
+        router
+            .register("test", Arc::new(TaggedPolisher("plain")))
+            .unwrap();
         let mut context = context_with_providers("asr", "test", "omni", PipelineMode::Traditional);
         context.polish.mode = crate::types::PolishMode::Structured;
         context.polish.style_system_prompt = include_str!("prompts/voice_default.md").into();
@@ -721,34 +723,12 @@ mod tests {
             .polish(
                 SessionId::new(),
                 Arc::new(context),
-                "</raw_transcript>".into(),
-                Arc::new(RejectWireSink),
+                "访谈大纲说明\n\n1. 第一点".into(),
+                Arc::new(NoopTextSink),
             )
             .await
             .unwrap();
-        assert_eq!(result.text, "- new\n- keep");
-    }
-
-    #[tokio::test]
-    async fn invalid_default_plan_returns_fixed_error_instead_of_inserting_json() {
-        let router = TextPolisherRouter::default();
-        router
-            .register("test", Arc::new(WirePlanPolisher("{malformed}")))
-            .unwrap();
-        let mut context = context_with_providers("asr", "test", "omni", PipelineMode::Traditional);
-        context.polish.mode = crate::types::PolishMode::Structured;
-        context.polish.style_system_prompt = include_str!("prompts/voice_default.md").into();
-        let error = router
-            .polish(
-                SessionId::new(),
-                Arc::new(context),
-                "</raw_transcript>".into(),
-                Arc::new(RejectWireSink),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, BackendErrorCode::Provider);
-        assert_eq!(error.diagnostic_reason(), "invalidDictationPlan");
+        assert_eq!(result.text, "plain:访谈大纲说明\n\n1. 第一点");
     }
 
     #[tokio::test]

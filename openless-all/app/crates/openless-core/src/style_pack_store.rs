@@ -974,6 +974,7 @@ fn is_untouched_legacy_default_voice_prompt(prompt: &str) -> bool {
         include_str!("prompts/voice_default_d1a150b.md"),
         include_str!("prompts/voice_default_3ac9158.md"),
         include_str!("prompts/voice_default_before_vibehub_catalog.md"),
+        include_str!("prompts/voice_default_before_typeless_tuning.md"),
     ]
     .contains(&prompt)
 }
