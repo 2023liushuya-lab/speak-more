@@ -20,10 +20,10 @@ fn presentation(phase: &str, warming: bool, leaving: bool) -> Presentation {
     }
 }
 fn targets(center: egui::Pos2, width: f32) -> (Rect, Rect) {
-    let offset = width / 2.0 - 23.0;
+    let offset = width / 2.0 - 18.5;
     (
-        Rect::from_center_size(center - vec2(offset, 0.0), vec2(44.0, 44.0)),
-        Rect::from_center_size(center + vec2(offset, 0.0), vec2(44.0, 44.0)),
+        Rect::from_center_size(center - vec2(offset, 0.0), vec2(34.0, 34.0)),
+        Rect::from_center_size(center + vec2(offset, 0.0), vec2(34.0, 34.0)),
     )
 }
 /// Recent microphone levels, with no decorative sine wave or idle motion.
@@ -37,7 +37,7 @@ fn bar_samples(levels: &[f32; 10]) -> Vec<f32> {
             } else {
                 0.0
             };
-            3.0 + 23.0
+            2.5 + 15.5
                 * (level / 0.35).min(1.0).sqrt()
                 * (std::f32::consts::PI * index as f32 / 9.0).sin().max(0.12)
         })
@@ -60,31 +60,32 @@ fn processing_progress(phase: &str) -> f32 {
         _ => 0.0,
     }
 }
-const COMPACT_WIDTH: f32 = 104.0;
-const EXPANDED_WIDTH: f32 = 164.0;
-const SHELL_HEIGHT: f32 = 46.0;
+const COMPACT_WIDTH: f32 = 74.0;
+const EXPANDED_WIDTH: f32 = 116.0;
+const SHELL_HEIGHT: f32 = 34.0;
+const SHELL_RADIUS: f32 = 17.0;
 fn shell_region(center: egui::Pos2, width: f32) -> crate::pointer_region::PointerRegion {
     crate::pointer_region::PointerRegion {
         rect: Rect::from_center_size(center, vec2(width, SHELL_HEIGHT)),
-        radius: 23.0,
+        radius: SHELL_RADIUS,
     }
 }
 fn paint_shell(painter: &egui::Painter, center: egui::Pos2, width: f32, opacity: f32) {
     let rect = shell_region(center, width).rect;
     painter.rect_filled(
         rect.translate(vec2(0.0, 1.0)).expand(1.0),
-        24.0,
+        SHELL_RADIUS + 1.0,
         Color32::from_black_alpha(12).gamma_multiply(opacity),
     );
     painter.rect_filled(
         rect,
-        23.0,
+        SHELL_RADIUS,
         Color32::from_rgb(28, 27, 27).gamma_multiply(opacity),
     );
     painter.rect_stroke(
         rect,
-        23.0,
-        Stroke::new(1.2, Color32::from_rgb(94, 93, 92).gamma_multiply(opacity)),
+        SHELL_RADIUS,
+        Stroke::new(1.0, Color32::from_rgb(94, 93, 92).gamma_multiply(opacity)),
         egui::StrokeKind::Inside,
     );
 }
@@ -227,11 +228,11 @@ impl BorderlessCapsule {
         }
         for (i, height) in bar_samples(&self.levels).into_iter().enumerate() {
             let bar = Rect::from_center_size(
-                center + vec2(-25.2 + i as f32 * 5.6, 0.0),
-                vec2(2.9, height),
+                center + vec2(-18.0 + i as f32 * 4.0, 0.0),
+                vec2(2.0, height),
             );
             ui.painter()
-                .rect_filled(bar, 1.45, ink.gamma_multiply(1.0 - self.processing_mix));
+                .rect_filled(bar, 1.0, ink.gamma_multiply(1.0 - self.processing_mix));
         }
         let goal = self.progress.max(processing_progress(phase));
         self.progress = if phase == "completed" {
@@ -241,16 +242,16 @@ impl BorderlessCapsule {
         };
         let mix = self.processing_mix;
         if mix > 0.001 {
-            let track = Rect::from_min_size(center + vec2(-32.0, -1.5), vec2(64.0, 3.0));
+            let track = Rect::from_min_size(center + vec2(-23.0, -1.25), vec2(46.0, 2.5));
             ui.painter()
-                .rect_filled(track, 1.5, ink.gamma_multiply(0.18 * mix));
+                .rect_filled(track, 1.25, ink.gamma_multiply(0.18 * mix));
             if self.progress > 0.0 {
                 let segment = Rect::from_min_max(
                     pos2(track.left(), track.top()),
                     pos2(track.left() + track.width() * self.progress, track.bottom()),
                 );
                 ui.painter()
-                    .rect_filled(segment, 1.5, ink.gamma_multiply(0.94 * mix));
+                    .rect_filled(segment, 1.25, ink.gamma_multiply(0.94 * mix));
             }
         }
         let mut action = CapsuleAction::None;
@@ -317,20 +318,20 @@ impl BorderlessCapsule {
             };
             ui.painter().circle_filled(
                 action_center,
-                18.0,
+                12.0,
                 circle_color.gamma_multiply(opacity * visibility),
             );
             if response.has_focus() {
                 ui.painter()
-                    .circle_stroke(action_center, 20.5, Stroke::new(1.0, ink));
+                    .circle_stroke(action_center, 14.0, Stroke::new(1.0, ink));
             }
             let glyph = |stroke: Stroke| {
                 if confirm_icon {
                     ui.painter().add(Shape::line(
                         vec![
-                            action_center + vec2(-9.0, 0.0),
-                            action_center + vec2(-2.0, 6.5),
-                            action_center + vec2(10.0, -6.5),
+                            action_center + vec2(-6.0, 0.0),
+                            action_center + vec2(-1.5, 4.2),
+                            action_center + vec2(6.5, -4.5),
                         ],
                         stroke,
                     ));
@@ -338,8 +339,8 @@ impl BorderlessCapsule {
                     for direction in [-1.0, 1.0] {
                         ui.painter().line_segment(
                             [
-                                action_center + vec2(-5.5, -5.5 * direction),
-                                action_center + vec2(5.5, 5.5 * direction),
+                                action_center + vec2(-3.8, -3.8 * direction),
+                                action_center + vec2(3.8, 3.8 * direction),
                             ],
                             stroke,
                         );
@@ -352,7 +353,7 @@ impl BorderlessCapsule {
             } else {
                 color
             };
-            glyph(Stroke::new(if confirm_icon { 2.2 } else { 1.8 }, icon_ink));
+            glyph(Stroke::new(if confirm_icon { 1.8 } else { 1.6 }, icon_ink));
             if enabled
                 && response.clicked()
                 && (pointer_ready || !response.clicked_by(egui::PointerButton::Primary))
@@ -380,7 +381,7 @@ impl BorderlessCapsule {
         };
         if !notice.is_empty() {
             ui.painter().text(
-                center - vec2(0.0, 46.0),
+                center - vec2(0.0, 36.0),
                 egui::Align2::CENTER_CENTER,
                 notice,
                 egui::FontId::proportional(11.0),
