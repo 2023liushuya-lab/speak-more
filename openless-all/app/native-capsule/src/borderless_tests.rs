@@ -15,7 +15,7 @@ fn presentation_disables_submit_before_microphone_and_during_processing() {
 }
 #[test]
 fn bars_follow_recent_real_audio_without_idle_animation() {
-    assert_eq!(bar_samples(&[0.0; 10]), vec![2.5; 10]);
+    assert_eq!(bar_samples(&[0.0; 10]), [2.5; 10]);
     let mut levels = [0.0; 10];
     levels[5] = 0.5;
     let bars = bar_samples(&levels);
@@ -26,13 +26,13 @@ fn bars_follow_recent_real_audio_without_idle_animation() {
 fn phase_switch_settles_continuously_and_reduced_motion_is_immediate() {
     let mut blend = 0.0;
     for _ in 0..18 {
-        let next = approach(blend, 1.0, 1.0 / 60.0, false);
+        let next = approach_tau(blend, 1.0, 1.0 / 60.0, 0.12, false);
         assert!(next > blend && next - blend < 0.14);
         blend = next;
     }
     assert!(blend > 0.9 && blend < 1.0);
-    assert_eq!(approach(0.0, 1.0, 0.016, true), 1.0);
-    assert_eq!(approach(0.0, 1.0, 0.0, false), 0.0);
+    assert_eq!(approach_tau(0.0, 1.0, 0.016, 0.12, true), 1.0);
+    assert_eq!(approach_tau(0.0, 1.0, 0.0, 0.12, false), 0.0);
 }
 #[test]
 fn action_targets_match_shell_height_and_do_not_overlap() {
@@ -450,58 +450,59 @@ fn renderer_uses_one_stable_shell_and_bars_in_all_active_phases() {
                 10
             );
         } else {
-            assert!(
-                output.shapes.iter().any(|s| match &s.shape {
-                    Shape::Rect(r) =>
-                        (r.rect.width() - 46.0).abs() < 0.1 && (r.rect.height() - 2.5).abs() < 0.1,
-                    _ => false,
-                }),
-                "{phase} paints a continuous progress track"
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|s| match &s.shape {
+                        Shape::Circle(c) =>
+                            (c.center.y - 120.0).abs() < 4.0 && c.radius >= 1.8 && c.radius <= 3.0,
+                        _ => false,
+                    })
+                    .count(),
+                3,
+                "{phase} paints three processing dots"
             );
         }
     }
 }
 
 #[test]
-fn progress_is_left_anchored_monotonic_and_completes_only_on_success() {
+fn processing_phases_show_three_dots_and_reset_on_next_session() {
     let ctx = egui::Context::default();
     let mut capsule = BorderlessCapsule::default();
     let mut frame = sample_frame();
-    let mut previous = 0.0;
     for phase in ["transcribing", "polishing", "inserting", "completed"] {
         frame.state.phase = phase.into();
-        for _ in 0..3 {
-            let output = openless_capsule::run_pass(
-                &ctx,
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    capsule.show(ui, &frame, false, true);
-                },
-            );
-            assert!(capsule.progress >= previous);
-            assert_eq!(capsule.progress, processing_progress(phase));
-            assert_eq!(capsule.progress == 1.0, phase == "completed");
-            assert!(output.shapes.iter().any(|s| match &s.shape {
-                Shape::Rect(r) =>
-                    (r.rect.left() - 207.0).abs() < 0.1
-                        && (r.rect.width() - 46.0 * capsule.progress).abs() < 0.1
-                        && (r.rect.height() - 2.5).abs() < 0.1,
-                _ => false,
-            }));
-            previous = capsule.progress;
-        }
+        let output = openless_capsule::run_pass(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(460.0, 158.0))),
+                ..Default::default()
+            },
+            |ui| {
+                capsule.show(ui, &frame, false, true);
+            },
+        );
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .filter(|s| match &s.shape {
+                    Shape::Circle(c) =>
+                        (c.center.y - 120.0).abs() < 4.0 && c.radius >= 1.8 && c.radius <= 3.0,
+                    _ => false,
+                })
+                .count(),
+            3,
+        );
     }
     frame.session_id = "next".into();
     frame.state.phase = "recording".into();
     openless_capsule::run_pass(&ctx, Default::default(), |ui| {
         capsule.show(ui, &frame, false, true);
     });
-    assert_eq!(capsule.progress, 0.0);
-    assert_eq!(processing_progress("failed"), 0.0);
-    assert_eq!(processing_progress("cancelled"), 0.0);
+    assert_eq!(capsule.processing_mix, 0.0);
 }
 
 #[test]
